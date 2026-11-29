@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 from researchclaw.config import CodeAgentConfig
@@ -45,6 +46,7 @@ from researchclaw.pipeline.codegen_evidence import (
     symbol_contract_block,
 )
 from researchclaw.pipeline.repair_trace import record as _record_repair_trace
+from researchclaw.pipeline import patch_edit
 from researchclaw.pipeline.entrypoint_contract import (
     ENTRYPOINT_MAX_TOKENS,
     ENTRYPOINT_RETRY_MAX_TOKENS,
@@ -106,6 +108,23 @@ _YAML_REPAIR_SUFFIX = (
     "- Keep the same keys, file names and generation_order values.\n"
 )
 
+_BLUEPRINT_SIZE_SUFFIX = (
+    "\n\n---\n"
+    "Your previous blueprint exceeds the single-file generation budget: one "
+    "answer must fit in one model response, and a file over {max_lines} lines "
+    "(~{max_tokens} output tokens) is truncated by the generator.\n"
+    "Oversized files:\n{offenders}\n"
+    "Re-emit the SAME blueprint as valid YAML only, with those files split.\n"
+    "Rules:\n"
+    "- Output exactly one ```yaml fenced block and nothing else.\n"
+    "- Keep every other file unchanged (name, generation_order, purpose).\n"
+    "- Split each oversized file into 2+ modules of at most {max_lines} lines "
+    "each (moving a class to its own module is a valid split).\n"
+    "- Give every new module `max_lines` (integer <= {max_lines}).\n"
+    "- Keep dependencies acyclic; imported modules come first in "
+    "generation_order.\n"
+)
+
 # B-34 M4: modules whose job is wiring/formatting rather than algorithm
 # design.  These get a lower thinking effort so the budget goes to code.
 _MECHANICAL_FILE_HINTS = (
@@ -120,6 +139,17 @@ _MECHANICAL_FILE_HINTS = (
     "io",
     "loader",
 )
+
+# P-238 (D-4 of arc-stage10-skeleton-generation): one model response must fit
+# one file.  P-237 measured ~400 lines as the practical ceiling before output
+# truncates; 12k output tokens is the token-side equivalent.  Exceeding either
+# at planning time is a split signal, never a hard gate (P-210 D-6).
+BLUEPRINT_MAX_FILE_LINES = 400
+BLUEPRINT_MAX_OUTPUT_TOKENS = 12_000
+# Estimator calibration for blueprints that omit ``max_lines``: a top-level
+# unit (class/function/method) costs ~12 lines, plus the pseudocode it carries.
+_ESTIMATED_LINES_PER_UNIT = 12
+_ESTIMATED_FILE_OVERHEAD = 20
 
 
 def _fold_trailing_colon_items(lines: list[str]) -> list[str]:
@@ -201,6 +231,112 @@ def _count_changed_lines(before: str, after: str) -> int:
         for line in diff
         if (line.startswith("+") or line.startswith("-"))
         and not line.startswith(("+++", "---"))
+    )
+
+
+def _splice_continuation(partial: str, cont: Any) -> tuple[Any, bool]:
+    """P-235 (C-4): merge a continuation onto the truncated prefix."""
+    text = str(partial or "") + str(getattr(cont, "content", "") or "")
+    still = bool(getattr(cont, "truncated", False)) or (
+        getattr(cont, "finish_reason", "") == "length"
+    )
+    merged = SimpleNamespace(
+        content=text,
+        truncated=still,
+        finish_reason="length" if still else "stop",
+        model=str(getattr(cont, "model", "") or ""),
+        prompt_tokens=int(getattr(cont, "prompt_tokens", 0) or 0),
+        completion_tokens=int(getattr(cont, "completion_tokens", 0) or 0),
+        total_tokens=int(getattr(cont, "total_tokens", 0) or 0),
+    )
+    return merged, still
+
+
+def _top_level_names(code: str) -> set[str]:
+    """Top-level class/function names defined by one module (P-235 C-3)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    return {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def _top_level_spans(code: str) -> list[tuple[str, int, int]]:
+    """``(name, start_line, end_line)`` for top-level definitions (P-236 D-4)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    return [
+        (node.name, int(node.lineno), int(getattr(node, "end_lineno", node.lineno)))
+        for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+
+def _pseudocode_lines(value: Any) -> int:
+    """Non-empty lines of every ``pseudocode`` string in a file spec (P-238)."""
+    if isinstance(value, dict):
+        total = 0
+        for key, item in value.items():
+            if key == "pseudocode":
+                total += len(
+                    [line for line in str(item).splitlines() if line.strip()]
+                )
+            else:
+                total += _pseudocode_lines(item)
+        return total
+    if isinstance(value, list):
+        return sum(_pseudocode_lines(item) for item in value)
+    return 0
+
+
+def _declared_units(file_spec: dict[str, Any]) -> int:
+    """Top-level units a blueprint promises for one file (P-238)."""
+    units = 0
+    for key in ("classes", "functions"):
+        items = file_spec.get(key)
+        if not isinstance(items, list):
+            continue
+        units += sum(1 for item in items if isinstance(item, (dict, str)))
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            methods = item.get("methods")
+            if isinstance(methods, list):
+                units += sum(1 for m in methods if isinstance(m, (dict, str)))
+    methods = file_spec.get("methods")
+    if isinstance(methods, list):
+        units += sum(1 for item in methods if isinstance(item, (dict, str)))
+    for key in ("symbols", "required_symbols"):
+        items = file_spec.get(key)
+        if isinstance(items, list):
+            units += len(items)
+    return units
+
+
+def _estimate_module_lines(file_spec: dict[str, Any]) -> int:
+    """Estimated line count for one blueprint module (P-238).
+
+    A declared ``max_lines`` is the model's own estimate and wins; otherwise
+    the promise is priced from its class/function/method count plus the
+    pseudocode attached to them.
+    """
+    explicit = file_spec.get("max_lines")
+    try:
+        if explicit is not None:
+            return max(1, int(explicit))
+    except (TypeError, ValueError):
+        pass
+    return max(
+        1,
+        _ESTIMATED_FILE_OVERHEAD
+        + _ESTIMATED_LINES_PER_UNIT * _declared_units(file_spec)
+        + _pseudocode_lines(file_spec),
     )
 
 
@@ -541,6 +677,33 @@ class CodeAgent:
             # P-230 (B-1): replace the raw transport YAML with canonical
             # serialization so downstream gates can always parse it.
             self._write_canonical_blueprint(blueprint)
+            # P-238 (D-4): a file that cannot fit one response is split before
+            # any generation budget is spent.  Best-effort only.
+            if self._cfg.sequential_generation:
+                signals = self._blueprint_size_signals(blueprint)
+                if signals:
+                    self._codegen_diag["oversize_planned"] = signals
+                    self._log_event(
+                        "  Blueprint over per-file budget: "
+                        + ", ".join(
+                            f"{s['file']} ~{s['est_lines']}L" for s in signals
+                        )
+                    )
+                    split_text, split_bp = self._split_oversized_blueprint(
+                        sp.system,
+                        sp.user,
+                        signals=signals,
+                        inputs_digest=_blueprint_inputs_digest(
+                            topic, exp_plan, metric,
+                        ),
+                        prompt_version=getattr(sp, "version", ""),
+                    )
+                    if split_bp is not None:
+                        arch_spec, blueprint = split_text, split_bp
+                        self._codegen_diag["blueprint_size_split"] = "applied"
+                    else:
+                        self._codegen_diag["blueprint_size_split"] = "failed"
+            self._write_blueprint_size(blueprint)
         else:
             self._log_event("  WARNING: Could not parse blueprint YAML")
 
@@ -613,6 +776,82 @@ class CodeAgent:
         self._blueprint_source = "repaired"
         self._write_canonical_blueprint(blueprint)
         self._log_event("  YAML repair parsed successfully")
+        return repaired, blueprint
+
+    def _split_oversized_blueprint(
+        self,
+        system: str,
+        user: str,
+        *,
+        signals: list[dict[str, Any]],
+        inputs_digest: str,
+        prompt_version: str,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Ask for one module split; keep the original on any failure (P-238).
+
+        The split is best-effort by design: P-210 D-6 made the line budget a
+        prompt hint, and P-237 D-4 only moves the size check earlier.  A
+        failed or still-oversized split must leave the blueprint untouched
+        rather than block generation.
+        """
+        self._codegen_diag["blueprint_size_split_attempted"] = True
+        offenders = "\n".join(
+            f"- {s['file']}: ~{s['est_lines']} lines" for s in signals
+        )
+        self._log_event(
+            "  Blueprint over the per-file budget — requesting a module split "
+            f"({len(signals)} file(s))"
+        )
+        try:
+            resp = self._chat(
+                system,
+                user
+                + _BLUEPRINT_SIZE_SUFFIX.format(
+                    max_lines=BLUEPRINT_MAX_FILE_LINES,
+                    max_tokens=BLUEPRINT_MAX_OUTPUT_TOKENS,
+                    offenders=offenders,
+                ),
+                max_tokens=32768,
+            )
+        except Exception as exc:  # noqa: BLE001 - split is best-effort
+            logger.warning("Blueprint size split call failed: %s", exc)
+            return "", None
+
+        text = str(getattr(resp, "content", "") or "")
+        match = re.search(r"```ya?ml\s*\n(.*?)(?:```|\Z)", text, re.DOTALL)
+        if match:
+            repaired = match.group(1).strip()
+        else:
+            repaired = text.strip()
+            anchor = re.search(r"^files:[ \t]*$", repaired, re.MULTILINE)
+            if anchor:
+                repaired = repaired[anchor.start():].strip()
+        if not repaired:
+            return "", None
+
+        blueprint = self._parse_blueprint(repaired)
+        if blueprint is None or not self._is_valid_blueprint(blueprint):
+            self._log_event("  Blueprint split did not parse — keeping original")
+            return "", None
+        remaining = self._blueprint_size_signals(blueprint)
+        if remaining:
+            # The model ignored the cap or split the wrong module.  Keeping
+            # the original is safer than shipping a rewrite that still cannot
+            # fit one response.
+            self._codegen_diag["oversize_after_split"] = remaining
+            self._log_event(
+                "  Blueprint split still oversized — keeping original"
+            )
+            return "", None
+
+        self._persist_blueprint(
+            repaired,
+            variant="size_split",
+            inputs_digest=inputs_digest,
+            prompt_version=prompt_version,
+        )
+        self._write_canonical_blueprint(blueprint)
+        self._log_event("  Blueprint split parsed successfully")
         return repaired, blueprint
 
     def _record_codegen_decision(
@@ -809,6 +1048,40 @@ class CodeAgent:
             f"source={self._blueprint_source})"
         )
 
+    def _write_blueprint_size(self, blueprint: dict[str, Any]) -> None:
+        """Persist planning/actual size telemetry (P-238 D-5 evidence)."""
+        payload: dict[str, Any] = {
+            "max_lines": BLUEPRINT_MAX_FILE_LINES,
+            "max_output_tokens": BLUEPRINT_MAX_OUTPUT_TOKENS,
+            "files": [
+                {
+                    "file": str(spec.get("name") or ""),
+                    "est_lines": _estimate_module_lines(spec),
+                }
+                for spec in blueprint.get("files", []) or []
+                if isinstance(spec, dict)
+            ],
+        }
+        for key in (
+            "oversize_planned",
+            "blueprint_size_split",
+            "oversize_after_split",
+            "oversize_actual",
+        ):
+            if key in self._codegen_diag:
+                payload[key] = self._codegen_diag[key]
+        try:
+            self._stage_dir.mkdir(parents=True, exist_ok=True)
+            path = self._stage_dir / "blueprint_size.json"
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            tmp.replace(path)
+        except OSError as exc:  # noqa: BLE001 - telemetry must not break codegen
+            logger.warning("could not record blueprint size telemetry: %s", exc)
+
     def _build_domain_context(self) -> str:
         """Build domain-specific context for injection into prompts.
 
@@ -979,6 +1252,37 @@ class CodeAgent:
         except (TypeError, ValueError):
             value = int(self._cfg.file_max_lines)
         return max(40, value)
+
+    @staticmethod
+    def _blueprint_size_signals(
+        blueprint: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Files whose planned size cannot fit one generation response (P-238)."""
+        signals: list[dict[str, Any]] = []
+        for file_spec in blueprint.get("files", []) or []:
+            if not isinstance(file_spec, dict):
+                continue
+            name = str(file_spec.get("name") or "").strip()
+            if not name:
+                continue
+            lines = _estimate_module_lines(file_spec)
+            if lines > BLUEPRINT_MAX_FILE_LINES:
+                signals.append({"file": name, "est_lines": lines})
+        return signals
+
+    def _record_actual_module_size(self, file_name: str, code: str) -> None:
+        """Flag a generated module that blew the planned budget (P-238)."""
+        lines = code.count("\n") + (0 if code.endswith("\n") else 1)
+        tokens = (len(code) + 3) // 4
+        if (
+            lines > BLUEPRINT_MAX_FILE_LINES
+            or tokens > BLUEPRINT_MAX_OUTPUT_TOKENS
+        ):
+            self._codegen_diag.setdefault("oversize_actual", []).append({
+                "file": file_name,
+                "lines": lines,
+                "est_tokens": tokens,
+            })
 
     def _thinking_extra(self, file_name: str) -> dict[str, Any]:
         """Per-module thinking controls (B-34 M4).
@@ -1207,6 +1511,7 @@ class CodeAgent:
                     )
 
             generated_files[file_name] = code
+            self._record_actual_module_size(file_name, code)
 
             # B-33 L1 extension: a successful module used to be invisible in
             # steps.jsonl (only failures were journalled), so a 40-minute
@@ -1232,6 +1537,10 @@ class CodeAgent:
                 f"  {file_name}: {len(code.split(chr(10)))} lines, "
                 f"{len(code_memory[file_name].get('classes', []))} classes"
             )
+
+        # P-238: record what each module actually cost, so D-5's reopen
+        # criterion has evidence from real runs.
+        self._write_blueprint_size(blueprint)
 
         # Verify we have main.py
         # B-29: never promote another file to main.py — renaming config.py
@@ -1696,6 +2005,13 @@ class CodeAgent:
 
         if not affected_files:
             affected_files.update(f for f in files if f.endswith(".py"))
+        # P-236 (D-8): an issue may name a module the project does not have
+        # (renamed or flattened by the blueprint).  Treat that as "all files"
+        # rather than allowing no file at all.
+        if not {name for name in affected_files if name in files}:
+            affected_files = {
+                name for name in files if name.endswith(".py")
+            } or set(files)
 
         # P-228 (G-1): touched files stay complete; the rest become CodeMem
         # summaries once the raw context exceeds the budget.
@@ -1711,6 +2027,26 @@ class CodeAgent:
             if blueprint else ""
         ) or arch_spec[:4000]
         affected_list = ", ".join(sorted(affected_files))
+
+        # P-236 (D-1): a file at or above 400 lines is never rewritten whole —
+        # the reply would grow with the file and truncate, which is what ran
+        # O–S into empty shells.  Large files switch to the edit protocol.
+        _large = {
+            name for name in affected_files
+            if name in files
+            and patch_edit.protocol_for(files[name]) == "block_edit"
+        }
+        if _large:
+            return self._repair_by_edits(
+                files,
+                affected_files,
+                _large,
+                issues_text,
+                contract_ctx,
+                blueprint,
+                attempt=attempt,
+                max_attempts=max_attempts,
+            )
 
         def _prompt_for(ctx: str) -> str:
             return (
@@ -1768,13 +2104,19 @@ class CodeAgent:
                 resp = self._chat(sys_prompt, prompt, max_tokens=16384)
             else:
                 raise
+        _continuations = 0
         if getattr(resp, "truncated", False) or (
             getattr(resp, "finish_reason", "") == "length"
         ):
-            # A truncated repair reply usually ends mid-string; one retry at
-            # the module budget is cheaper than merging broken code.
-            self._log_event("  Repair response truncated — retrying with 32768")
-            resp = self._chat(sys_prompt, prompt, max_tokens=32768)
+            # P-235 (C-4): continue the partial reply instead of resending the
+            # same prompt — run S re-sent it four times and truncated each time.
+            self._log_event("  Repair response truncated — continuing")
+            _partial = str(getattr(resp, "content", "") or "")
+            _cont = self._chat_continued(
+                sys_prompt, prompt, _partial, max_tokens=32768,
+            )
+            resp, _ = _splice_continuation(_partial, _cont)
+            _continuations = 1
 
         # P-228 (G-4): still truncated after the escalation means the budget
         # is exhausted by reasoning, not by visible output.  Treat the round
@@ -1783,6 +2125,7 @@ class CodeAgent:
             getattr(resp, "finish_reason", "") == "length"
         )
         _split_mode = False
+        _proto_meta: dict[str, Any] = {}
         if _still_truncated:
             # P-231 (D-6): the same prompt at the same size returns the same
             # truncated reply, so hammering it a third time buys nothing.
@@ -1796,34 +2139,54 @@ class CodeAgent:
             candidates: dict[str, str] = dict(fixed)
             _split_mode = True
         else:
-            candidates = self._extract_files(resp.content)
-            if (
-                "main.py" not in files
-                and set(candidates) == {"main.py"}
-                and len(affected_files) == 1
-            ):
-                # P-231: the extractor names a single block "main.py".  When
-                # exactly one file was affected and main.py is not part of the
-                # project, the reply belongs to that file.
-                only = next(iter(affected_files))
-                if only != "main.py":
-                    rescued = _extract_named_block(resp.content, only)
-                    if rescued is not None:
-                        candidates = {only: rescued}
-            fixed, rejected_reasons = self._accept_repair_files(
-                files, candidates, blueprint,
+            # P-236 (D-9): strip fences/preamble and reject prose replies
+            # before extraction — run T read a preamble as code and reported
+            # ``main.py ... invalid syntax (line 1)``.
+            _clean, _preamble = patch_edit.strip_reply_protocol(resp.content)
+            _kind, _proto_err, _proto_meta = patch_edit.classify_reply(
+                resp.content,
             )
+            _proto_meta["preamble_stripped"] = bool(
+                _preamble or _proto_meta.get("preamble_stripped")
+            )
+            if _proto_err:
+                candidates = {}
+                fixed, rejected_reasons = {}, {
+                    name: _proto_err for name in affected_files if name in files
+                }
+            else:
+                candidates = self._extract_files(_clean)
+                if (
+                    not candidates
+                    and _kind == "code"
+                    and len(affected_files) == 1
+                    and next(iter(affected_files)) in files
+                ):
+                    # D-9 allows a bare code reply (first line is code) for a
+                    # single affected file; the extractor only understands
+                    # ``filename:`` fences.
+                    candidates = {next(iter(affected_files)): _clean}
+                if (
+                    "main.py" not in files
+                    and set(candidates) == {"main.py"}
+                    and len(affected_files) == 1
+                ):
+                    # P-231: the extractor names a single block "main.py".  When
+                    # exactly one file was affected and main.py is not part of
+                    # the project, the reply belongs to that file.
+                    only = next(iter(affected_files))
+                    if only != "main.py":
+                        rescued = _extract_named_block(_clean, only)
+                        if rescued is not None:
+                            candidates = {only: rescued}
+                fixed, rejected_reasons = self._accept_repair_files(
+                    files, candidates, blueprint, allowed=affected_files,
+                )
         # P-226 (D-1): only consecutive identical failures count.  An accepted
         # fix clears the file's streak, and a new reason starts at 1, so a
         # model that keeps alternating failure modes still gets the full
         # budget instead of being stopped for the wrong cause.
-        previous = getattr(self, "_reject_streak", {})
-        streak: dict[tuple[str, str], int] = {}
-        for name, why in rejected_reasons.items():
-            code = why.split(":", 1)[0].strip()
-            key = (name, code)
-            streak[key] = previous.get(key, 0) + 1
-        self._reject_streak = streak
+        self._note_rejections(rejected_reasons)
         for name, why in sorted(rejected_reasons.items()):
             self._log_event(f"  Repair rejected {name}: {why}")
         _usage = {
@@ -1837,11 +2200,18 @@ class CodeAgent:
             "summary_mode": len(files_ctx) < sum(
                 len(v) for v in files.values()
             ),
+            # P-236 (D-7/D-8): protocol, stripped preamble and a short reply
+            # excerpt distinguish "budget", "non-compliance" and "bad anchor".
+            "protocol": "whole_file",
+            "response_excerpt": patch_edit.excerpt(resp.content),
+            "preamble_stripped": bool(_proto_meta.get("preamble_stripped")),
         }
         if rejected_reasons:
             _extra["rejected_reasons"] = rejected_reasons
         if _split_mode:
             _extra["split_per_file"] = sorted(affected_files)
+        if _continuations:
+            _extra["continuations"] = _continuations
         if fixed:
             # P-231 (D-7): minimal-edit reading — how much each accepted file
             # actually changed.  A value far above the issue count means the
@@ -1885,6 +2255,331 @@ class CodeAgent:
             self._log_event("  WARNING: Repair produced no extractable files")
         return files
 
+    def _note_rejections(self, rejected: dict[str, str]) -> None:
+        """P-226 streak update, excluding the D-8 noise reasons.
+
+        An ``unaffected_file`` rejection says the model returned a file the
+        issue did not name; counting it would stop repair because an unchanged
+        main.py appeared in every reply (run T).
+        """
+        previous = getattr(self, "_reject_streak", {})
+        streak: dict[tuple[str, str], int] = {}
+        for name, why in rejected.items():
+            code = why.split(":", 1)[0].strip()
+            if code == "unaffected_file":
+                continue
+            key = (name, code)
+            streak[key] = previous.get(key, 0) + 1
+        self._reject_streak = streak
+
+    def _repair_by_edits(
+        self,
+        files: dict[str, str],
+        affected: set[str],
+        large: set[str],
+        issues_text: str,
+        contract_ctx: str,
+        blueprint: dict[str, Any] | None,
+        *,
+        attempt: int = 0,
+        max_attempts: int = 0,
+    ) -> dict[str, str]:
+        """P-236: repair large files with anchored edits, never a rewrite.
+
+        The reply carries ``@@EDIT`` / ``@@INSERT`` blocks (D-2/D-5).  They are
+        applied in memory, each result still passes the P-222 guardrails, and
+        only then is it merged (D-3).  A failed anchor is retried once with the
+        current file's definition index (D-4); a second failure falls back to
+        the legacy one-whole-file-per-request path (D-6).
+        """
+        self._log_event(
+            f"  Edit-protocol repair for {', '.join(sorted(large))}"
+        )
+        allowed = {name for name in affected if name in files}
+        shown = sorted(allowed)
+        system = self._pm.system("code_generation")
+        base_prompt = (
+            "Your generated code has CRITICAL issues. Return ONLY edits for "
+            "the files below — never rewrite a whole file.\n\n"
+            "## Critical Issues\n"
+            f"{issues_text}\n\n"
+            "## Architecture Blueprint — symbol contract\n"
+            f"{contract_ctx}\n\n"
+            "## Current files (copy OLD lines verbatim from here)\n"
+            + "\n\n".join(
+                f"```filename:{name}\n{files[name]}\n```" for name in shown
+            )
+            + "\n\n## Output protocol (mandatory)\n"
+            "@@EDIT <file>\n---OLD---\n<exact current lines>\n---NEW---\n"
+            "<replacement>\n@@END\n\n"
+            "Use `@@EDIT <file> replace_all` when the same block appears more "
+            "than once. To add a missing top-level definition:\n"
+            "@@INSERT <file> after=<existing top-level name>\n---NEW---\n"
+            "<definition>\n@@END\n\n"
+            "## Rules\n"
+            "1. OLD must be copied verbatim from the current file, including "
+            "indentation\n"
+            "2. Each edit must cover a complete function/class or a minimal "
+            "statement group — no fragments\n"
+            "3. Change nothing else: no reformatting, no renames, no "
+            "unrelated rewrites\n"
+            "4. If no change is needed, reply exactly: NO_CHANGE\n"
+        )
+
+        accepted: dict[str, str] = {}
+        rejected: dict[str, str] = {}
+        edits_requested = 0
+        applied_total = 0
+        levels: list[str] = []
+        anchor_fallbacks = 0
+        excerpt_text = ""
+        usage: dict[str, Any] = {}
+        protocol_err = ""
+        resp: Any = None
+        anchor_failed = False
+        anchor_events: list[dict[str, Any]] = []
+
+        def _finish(fixed: dict[str, str], reason: str, *,
+                    fallback: bool = False) -> dict[str, str]:
+            for name in fixed:
+                rejected.pop(name, None)
+            merged = dict(files)
+            merged.update(fixed)
+            if fixed:
+                self._log_event(
+                    f"  Repair updated {len(fixed)} file(s): "
+                    f"{', '.join(sorted(fixed))}"
+                )
+            else:
+                self._log_event(
+                    "  WARNING: Edit repair produced no usable change"
+                )
+            for name, why in sorted(rejected.items()):
+                self._log_event(f"  Repair rejected {name}: {why}")
+            self._note_rejections(rejected)
+            extra: dict[str, Any] = {
+                "usage": usage,
+                "protocol": "block_edit",
+                "edits_requested": edits_requested,
+                "edits_applied": applied_total,
+                "anchor_fallbacks": anchor_fallbacks,
+                "bytes_before": sum(
+                    len(files[n]) for n in shown if n in files
+                ),
+                "bytes_after": sum(
+                    len(merged.get(n, "")) for n in shown if n in files
+                ),
+                "changed_lines": {
+                    n: _count_changed_lines(files.get(n, ""), merged.get(n, ""))
+                    for n in sorted(fixed)
+                },
+                "anchor_missing": sorted(
+                    n for n, why in rejected.items()
+                    if why.startswith(("anchor_missing", "multiple_matches"))
+                ),
+                "anchor_events": list(anchor_events),
+                "response_excerpt": excerpt_text,
+                "fallback_whole_file": fallback,
+            }
+            if rejected:
+                extra["rejected_reasons"] = dict(rejected)
+            if protocol_err:
+                extra["protocol_error"] = protocol_err
+            _record_repair_trace(
+                self._stage_dir,
+                phase="agent_repair",
+                attempt=attempt,
+                max_attempts=max_attempts,
+                prompt=base_prompt,
+                response=excerpt_text,
+                model=str(getattr(resp, "model", "") or ""),
+                truncated=None,
+                accepted=sorted(fixed),
+                rejected=sorted(set(shown) - set(fixed)),
+                reason=reason,
+                extra=extra,
+            )
+            return merged
+
+        if len(base_prompt) > 140000:
+            self._log_event(
+                "  Edit prompt over hard cap — falling back to per-file repair"
+            )
+            fixed, why = self._repair_files_individually(
+                files, allowed, issues_text, contract_ctx, blueprint,
+            )
+            rejected.update(why)
+            return _finish(fixed, "prompt_too_large")
+
+        for round_no in range(2):
+            prompt = base_prompt
+            if round_no:
+                prompt += self._anchor_retry_block(files, shown)
+            resp = self._chat(system, prompt, max_tokens=8192)
+            usage = {
+                "prompt_tokens": int(getattr(resp, "prompt_tokens", 0) or 0),
+                "completion_tokens": int(
+                    getattr(resp, "completion_tokens", 0) or 0
+                ),
+                "total_tokens": int(getattr(resp, "total_tokens", 0) or 0),
+                "finish_reason": str(
+                    getattr(resp, "finish_reason", "") or ""
+                ),
+            }
+            excerpt_text = patch_edit.excerpt(resp.content)
+            if getattr(resp, "truncated", False) or (
+                getattr(resp, "finish_reason", "") == "length"
+            ):
+                # P-236 (D-6): an edit reply is small; truncation means the
+                # model ignored the protocol.  Do not continue a rewrite.
+                rejected.update({
+                    name: "truncated_after_escalation" for name in allowed
+                })
+                break
+            if (
+                str(resp.content).strip().strip("`").strip().upper()
+                == "NO_CHANGE"
+            ):
+                rejected.update({name: "no_change" for name in allowed})
+                break
+            clean, preamble = patch_edit.strip_reply_protocol(resp.content)
+            _kind, err, meta = patch_edit.classify_reply(resp.content)
+            meta["preamble_stripped"] = bool(
+                preamble or meta.get("preamble_stripped")
+            )
+            if err:
+                protocol_err = err
+                rejected.update({name: err for name in allowed})
+                break
+            if meta.get("preamble_stripped"):
+                self._log_event(
+                    "  Stripped prose/fence preamble from repair reply"
+                )
+            has_edits = patch_edit.has_edit_markers(clean)
+            if not has_edits:
+                candidates = self._extract_files(clean)
+                if set(candidates) == {"main.py"}:
+                    # The extractor renames a single block to main.py; recover
+                    # the real name from the ``filename:`` marker.
+                    recovered = {}
+                    for name in sorted(allowed):
+                        block = _extract_named_block(clean, name)
+                        if block is not None:
+                            recovered[name] = block
+                    if recovered:
+                        candidates = recovered
+                for name in list(candidates):
+                    if name in large:
+                        # D-8: a large file answered whole is a protocol
+                        # violation, not a fix.
+                        protocol_err = (
+                            "protocol_violation: whole file returned for a "
+                            "large file"
+                        )
+                        rejected[name] = protocol_err
+                        candidates.pop(name)
+                accepted_now, why = self._accept_repair_files(
+                    files, candidates, blueprint, allowed=allowed,
+                )
+                rejected.update(why)
+                accepted.update(accepted_now)
+                if not candidates:
+                    rejected.update({
+                        name: "protocol_violation: no edit block"
+                        for name in allowed if name not in accepted
+                    })
+                break
+            try:
+                specs = patch_edit.parse_edit_reply(clean)
+            except patch_edit.PatchError as exc:
+                protocol_err = f"protocol_violation: {exc.detail}"
+                rejected.update({
+                    name: protocol_err
+                    for name in allowed if name not in accepted
+                })
+                break
+            edits_requested += len(specs)
+            by_file: dict[str, list[patch_edit.EditSpec]] = {}
+            for spec in specs:
+                target = spec.file.replace("\\", "/").split("/")[-1]
+                by_file.setdefault(target, []).append(spec)
+            for name, group in sorted(by_file.items()):
+                if name not in files:
+                    rejected[name] = "unknown_file"
+                    continue
+                if name not in allowed:
+                    # D-8: run T rewrote data.py while only models/main were
+                    # affected; an out-of-scope edit is never applied.
+                    rejected[name] = "unaffected_file: not in affected set"
+                    continue
+                try:
+                    result = patch_edit.apply_edits(
+                        files[name], group, file_name=name,
+                    )
+                except patch_edit.PatchError as exc:
+                    why = exc.code + (
+                        f": {exc.detail}" if exc.detail else ""
+                    )
+                    rejected[name] = why
+                    if exc.code in ("anchor_missing", "multiple_matches"):
+                        anchor_failed = True
+                        anchor_events.append({
+                            "round": round_no, "file": name, "reason": why,
+                        })
+                    continue
+                accepted_now, why = self._accept_repair_files(
+                    files, {name: result.text}, blueprint, allowed={name},
+                )
+                rejected.update(why)
+                if name in accepted_now:
+                    accepted[name] = accepted_now[name]
+                    applied_total += result.applied
+                    levels.extend(result.levels)
+            if accepted:
+                break
+            if not anchor_failed:
+                break
+            # D-4: re-anchor against the current file and try once more.
+            anchor_fallbacks += 1
+            self._log_event(
+                "  Edit anchor did not match — retrying with the current "
+                "definition index"
+            )
+
+        if accepted:
+            return _finish(accepted, "block_edit")
+        # D-6: after two failed anchors, allow one whole-file request per file.
+        self._log_event(
+            "  Edit protocol produced no usable edit — falling back to one "
+            "whole-file request per file"
+        )
+        fixed, why = self._repair_files_individually(
+            files, allowed, issues_text, contract_ctx, blueprint,
+        )
+        rejected.update(why)
+        return _finish(
+            fixed,
+            "fallback_whole_file" if fixed else "rejected_all",
+            fallback=True,
+        )
+
+    @staticmethod
+    def _anchor_retry_block(files: dict[str, str], names: list[str]) -> str:
+        """P-236 (D-4): show definition line ranges for a failed anchor."""
+        lines = [
+            "\n## Anchor retry", "",
+            "The previous OLD block did not match the current file. Re-read it "
+            "above and copy OLD verbatim (including indentation).",
+        ]
+        for name in names:
+            spans = _top_level_spans(files.get(name, ""))
+            if not spans:
+                continue
+            lines.append(f"\n### {name} — exact definition ranges")
+            for symbol, start, end in spans[:60]:
+                lines.append(f"- {symbol}: lines {start}-{end}")
+        return "\n".join(lines) + "\n"
+
     def _repair_files_individually(
         self,
         files: dict[str, str],
@@ -1923,10 +2618,12 @@ class CodeAgent:
                 getattr(resp, "finish_reason", "") == "length"
             )
             if truncated:
-                resp = self._chat(system, prompt, max_tokens=32768)
-                truncated = bool(getattr(resp, "truncated", False)) or (
-                    getattr(resp, "finish_reason", "") == "length"
+                # P-235 (C-4): continue the partial reply rather than resend.
+                _partial = str(getattr(resp, "content", "") or "")
+                _cont = self._chat_continued(
+                    system, prompt, _partial, max_tokens=32768,
                 )
+                resp, truncated = _splice_continuation(_partial, _cont)
             if truncated:
                 rejected[name] = "truncated_after_escalation"
                 continue
@@ -1937,13 +2634,19 @@ class CodeAgent:
                 rescued = _extract_named_block(resp.content, name)
                 if rescued is not None:
                     candidates = {name: rescued}
-            accepted, why = self._accept_repair_files(files, candidates, blueprint)
+            accepted, why = self._accept_repair_files(
+                files, candidates, blueprint, allowed={name},
+            )
             if accepted:
                 fixed.update(accepted)
             if why:
                 rejected.update(why)
-            else:
-                rejected.setdefault(name, "not_returned")
+            if name not in fixed and name not in rejected:
+                # P-233: an accepted file must never be recorded as rejected.
+                # The P-231 version marked every accepted file "not_returned",
+                # so P-226 stopped a repair round that had fixed all five
+                # files (run Q, 16:26:15Z).
+                rejected[name] = "not_returned"
         return fixed, rejected
 
     def _accept_repair_files(
@@ -1951,6 +2654,8 @@ class CodeAgent:
         files: dict[str, str],
         candidates: dict[str, str],
         blueprint: dict[str, Any] | None,
+        *,
+        allowed: set[str] | None = None,
     ) -> tuple[dict[str, str], dict[str, str]]:
         """Keep only repair files that cannot make the project worse (P-222).
 
@@ -1962,12 +2667,28 @@ class CodeAgent:
         later.  Rejecting the file keeps the last known-good version, so the
         next validation round reports the original issue instead of a new
         one.
+
+        P-236 (D-8): ``allowed`` is the affected set.  A file outside it is
+        ``unaffected_file`` even if the model returned it unchanged; run T
+        merged data.py while only models/main were affected.  A byte-identical
+        candidate is ``no_change`` so it cannot count as a repair.
         """
         accepted: dict[str, str] = {}
         rejected: dict[str, str] = {}
         for name, code in candidates.items():
             if name not in files and name != "main.py":
                 rejected[name] = "unknown_file"
+                continue
+            if allowed is not None and name not in allowed and not (
+                name == "main.py" and name not in files
+            ):
+                # D-8 rejects out-of-scope *existing* files; creating the
+                # missing entrypoint is a real fix, not scope creep.
+                rejected[name] = "unaffected_file: not in affected set"
+                continue
+            before_code = files.get(name, "")
+            if before_code.strip() and before_code.strip() == str(code).strip():
+                rejected[name] = "no_change"
                 continue
             if name.endswith(".py"):
                 try:
@@ -1997,13 +2718,24 @@ class CodeAgent:
                         "symbol_contract: loses " + ", ".join(lost[:6])
                     )
                     continue
-            before_code = files.get(name, "")
             before_lines = [l for l in before_code.splitlines() if l.strip()]
             after_lines = [l for l in code.splitlines() if l.strip()]
             if before_lines and len(after_lines) * 2 < len(before_lines):
                 rejected[name] = (
                     f"catastrophic_rewrite: kept {len(after_lines)}/"
                     f"{len(before_lines)} non-blank lines"
+                )
+                continue
+            # P-235 (C-3): line count alone misses a hollowed file whose
+            # remaining code is verbose.  A module that had several top-level
+            # definitions must keep at least 80% of them (run S shipped
+            # monitors.py as 2.8 KB with 0 of 5 classes).
+            before_top = _top_level_names(before_code)
+            after_top = _top_level_names(code)
+            if len(before_top) >= 3 and len(after_top) * 5 < len(before_top) * 4:
+                rejected[name] = (
+                    f"definition_coverage: kept {len(after_top)}/"
+                    f"{len(before_top)} top-level definitions"
                 )
                 continue
             accepted[name] = code
@@ -2474,6 +3206,32 @@ class CodeAgent:
         if extra_body:
             kwargs["extra_body"] = extra_body
         return self._llm.chat(**kwargs)
+
+    def _chat_continued(
+        self,
+        system: str,
+        user: str,
+        partial: str,
+        *,
+        max_tokens: int = 32768,
+    ) -> Any:
+        """P-235 (C-4): ask for the remainder of a truncated reply."""
+        self._calls += 1
+        messages = [
+            {"role": "user", "content": user},
+            {"role": "assistant", "content": str(partial or "")},
+            {
+                "role": "user",
+                "content": (
+                    "Your previous response was cut off by the output limit. "
+                    "Continue from exactly where it stopped and output ONLY "
+                    "the remaining text. Do not repeat what you already wrote."
+                ),
+            },
+        ]
+        return self._llm.chat(
+            messages=messages, system=system, max_tokens=max_tokens,
+        )
 
     def _get_or_create_sandbox(self) -> _SandboxLike:
         """Lazily create a single sandbox instance for all validation runs."""

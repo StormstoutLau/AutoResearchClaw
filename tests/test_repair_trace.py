@@ -142,7 +142,6 @@ class TestAgentRepairTracing:
             "```filename:a.py\nx = 1\n```\n"
         )
         agent = self._agent(tmp_path, content)
-        expected = sorted(agent._extract_files(content))
         agent._repair_critical_issues(
             {"a.py": "x = 0\n", "main.py": main},
             ["[a.py] boom"], "t", "p", "m", "",
@@ -154,7 +153,10 @@ class TestAgentRepairTracing:
         ]
         assert rows[0]["attempt"] == 1 and rows[0]["max_attempts"] == 4
         assert rows[0]["issues"] == ["[a.py] boom"]
-        assert rows[1]["accepted"] == expected
+        # P-236 (D-8): only the affected file may be merged; the model also
+        # returned an unchanged main.py, which is now out of scope.
+        assert rows[1]["accepted"] == ["a.py"]
+        assert "unaffected_file" in rows[1]["rejected_reasons"]["main.py"]
         assert rows[1]["reason"] == "merged"
 
     def test_agent_repair_without_files_is_recorded(

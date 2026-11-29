@@ -160,7 +160,10 @@ class TestRepairGuardrailFixture:
         _report("symbol_regression", len(llm.calls), out["data.py"] == GOOD_DATA, False)
 
     def test_04_truncated_reply_escalates_once(self, tmp_path: Path) -> None:
-        good_reply = _named("main.py", MAIN_OK) + _named("data.py", GOOD_DATA)
+        # P-236 (D-8): a byte-identical reply is now ``no_change`` and is not
+        # merged, so the continuation fixture returns a real edit.
+        continued = GOOD_DATA.replace("return 2", "return 3")
+        good_reply = _named("main.py", MAIN_OK) + _named("data.py", continued)
         llm = _FakeLLM(
             [_named("data.py", "def load_data():\n    return 1\n"), good_reply],
             truncated=[True, False],
@@ -171,7 +174,7 @@ class TestRepairGuardrailFixture:
         )
 
         assert [call["max_tokens"] for call in llm.calls] == [16384, 32768]
-        assert out["data.py"] == GOOD_DATA.strip()
+        assert out["data.py"] == continued.strip()
         _report("truncation", len(llm.calls), True, False)
 
     def test_05_unknown_module_is_not_merged(self, tmp_path: Path) -> None:
@@ -238,13 +241,22 @@ class TestRepairGuardrailFixture:
         assert len(rounds) == 5
 
     def test_08_alternating_reasons_keep_the_budget(self, tmp_path: Path) -> None:
-        """A different reason is not a repeated rejection."""
-        syntax = _named("main.py", MAIN_OK) + _named("data.py", "def broken(:\n")
-        symbols = (
-            _named("main.py", MAIN_OK)
-            + _named("data.py", "def load_data():\n    return 1\n")
+        """A different reason is not a repeated rejection.
+
+        P-236 (D-8): the fixture no longer returns an unchanged ``main.py``
+        (out-of-scope files are rejected).  An accepted data.py variant keeps
+        the validation loop alive, so the rejections still alternate with
+        acceptances and the stop-loss must not fire.
+        """
+        syntax = _named("data.py", "def broken(:\n")
+        variant = _named(
+            "data.py",
+            "def run(flag):\n"
+            "    if flag:\n"
+            "        other = 1\n"
+            "    return other\n",
         )
-        llm = _FakeLLM([syntax, symbols, syntax, symbols])
+        llm = _FakeLLM([syntax, variant, syntax, variant])
         agent = _agent(tmp_path, llm)
 
         agent._hard_validate_and_repair(

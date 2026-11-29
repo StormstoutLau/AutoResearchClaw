@@ -38,6 +38,7 @@ from researchclaw.pipeline.step_journal import (
 )
 from researchclaw.pipeline._helpers import (
     StageResult,
+    _chat_continuation,
     _chat_with_prompt,
     _ensure_sandbox_deps,
     _extract_code_block,
@@ -58,11 +59,16 @@ from researchclaw.pipeline.entrypoint_contract import (
     patch_entrypoint_guard,
     synthesize_entrypoint,
 )
+from researchclaw.pipeline import patch_edit
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 from researchclaw.utils.paths import safe_join
 
 logger = logging.getLogger(__name__)
+
+# P-235 (C-1): a file above either threshold cannot round-trip in one reply.
+LARGE_FILE_BYTES = 12000
+LARGE_FILE_SYMBOLS = 3
 
 
 def _quarantine_stale(
@@ -266,6 +272,58 @@ def _contract_issues(
     return list(dict.fromkeys(problems))
 
 
+def _parses(code: str) -> bool:
+    try:
+        ast.parse(code)
+    except SyntaxError:
+        return False
+    return True
+
+
+def _new_contract_issues(
+    before: dict[str, str],
+    after: dict[str, str],
+    blueprint: dict[str, Any] | None,
+) -> list[str]:
+    """P-234: contract problems *introduced* by a change.
+
+    Run R's attempt 1 rejected two valid ``main.py`` repairs because an
+    unrelated ``data.py`` was already syntactically broken and missing nine
+    declared symbols.  Blocking on inherited problems turns every later fix
+    into a no-op; only regressions should block a write.  Symbols are compared
+    per file so a partial improvement is never reported as a regression.
+    """
+    problems: list[str] = []
+    for name, code in sorted(after.items()):
+        if not name.endswith(".py") or not str(code).strip():
+            continue
+        try:
+            ast.parse(code)
+        except SyntaxError as exc:
+            if not _parses(before.get(name, "")):
+                continue  # already broken before this change
+            problems.append(
+                f"{name}: syntax error ({exc.msg}, line {exc.lineno})"
+            )
+    before_entry = set(_entrypoint_issues(before.get("main.py", "")))
+    for issue in _entrypoint_issues(after.get("main.py", "")):
+        if issue not in before_entry:
+            problems.append(f"main.py: {issue}")
+    if blueprint:
+        for name in sorted(set(before) | set(after)):
+            if not name.endswith(".py"):
+                continue
+            lost = sorted(
+                set(missing_symbols(blueprint, name, after.get(name, "")))
+                - set(missing_symbols(blueprint, name, before.get(name, "")))
+            )
+            if lost:
+                problems.append(
+                    f"symbol contract: {name} loses {', '.join(lost[:6])}"
+                )
+    return problems
+
+
 def _smoke_modules(
     files: dict[str, str], exp_dir: Path, *, timeout: int = 120,
 ) -> tuple[list[str], list[str]]:
@@ -451,10 +509,13 @@ def _ensure_entrypoint(
             )
             return files
 
-    # P-231 (D-4): validate the candidate on the whole file set before writing.
+    # P-231 (D-4) / P-234: validate the candidate before writing, but only
+    # reject issues the candidate *introduced*.  Run R's attempt 1 threw away
+    # two valid main.py repairs because an unrelated data.py was already
+    # broken, which cost 5 h 21 min.
     candidate = dict(files)
     candidate["main.py"] = code
-    problems = _contract_issues(candidate, blueprint)
+    problems = _new_contract_issues(files, candidate, blueprint)
     if problems:
         logger.error(
             "Stage 10: entrypoint candidate rejected before write (%s) — "
@@ -497,6 +558,55 @@ def _missing_symbols_by_file(
     return missing
 
 
+def _is_large_file(code: str, symbols: list[str] | None = None) -> bool:
+    """P-235 (C-1): files whose whole-file round trip cannot fit one reply."""
+    if len(str(code or "")) > LARGE_FILE_BYTES:
+        return True
+    return len(symbols or ()) >= LARGE_FILE_SYMBOLS
+
+
+def _continue_truncated(
+    llm: LLMClient,
+    system: str,
+    prompt: str,
+    resp: Any,
+    *,
+    max_tokens: int = 32768,
+) -> tuple[Any, bool]:
+    """P-235 (C-4): splice a continuation onto a truncated reply.
+
+    Returns ``(merged_response, still_truncated)``.
+    """
+    partial = str(getattr(resp, "content", "") or "")
+    cont = _chat_continuation(
+        llm, system, prompt, partial, max_tokens=max_tokens,
+    )
+    text = partial + str(getattr(cont, "content", "") or "")
+    still = bool(getattr(cont, "truncated", False)) or (
+        getattr(cont, "finish_reason", "") == "length"
+    )
+    merged = _ResponseView(
+        content=text,
+        truncated=still,
+        finish_reason="length" if still else "stop",
+        model=str(getattr(cont, "model", "") or ""),
+        prompt_tokens=int(getattr(resp, "prompt_tokens", 0) or 0)
+        + int(getattr(cont, "prompt_tokens", 0) or 0),
+        completion_tokens=int(getattr(resp, "completion_tokens", 0) or 0)
+        + int(getattr(cont, "completion_tokens", 0) or 0),
+        total_tokens=int(getattr(resp, "total_tokens", 0) or 0)
+        + int(getattr(cont, "total_tokens", 0) or 0),
+    )
+    return merged, still
+
+
+class _ResponseView:
+    """Minimal stand-in for an LLM response after continuation splicing."""
+
+    def __init__(self, **fields: Any) -> None:
+        self.__dict__.update(fields)
+
+
 def _valid_single_file(name: str, code: str) -> bool:
     """Syntax + entrypoint validation for a single per-file repair reply."""
     if not str(code or "").strip():
@@ -517,6 +627,127 @@ def _valid_single_file(name: str, code: str) -> bool:
             )
             return False
     return True
+
+
+def _top_level_defs(code: str) -> list[tuple[str, int, int]]:
+    """``(name, start_line, end_line)`` for insertion anchors (P-236 D-5)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    return [
+        (node.name, int(node.lineno),
+         int(getattr(node, "end_lineno", node.lineno)))
+        for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+
+def _repair_large_file_for_symbols(
+    name: str,
+    files: dict[str, str],
+    symbols: list[str],
+    contract_block: str,
+    *,
+    stage_dir: Path,
+    llm: LLMClient,
+    pm: PromptManager,
+) -> str | None:
+    """P-236 (D-5): add missing definitions with ``@@INSERT``, never rewrite.
+
+    Run S's 33.9 KB monitors.py truncated on every whole-file round.  Adding
+    only the missing definitions keeps the reply proportional to the fix and
+    leaves every existing byte untouched.
+    """
+    source = files[name]
+    spans = _top_level_defs(source)
+    anchors = "\n".join(
+        f"- {symbol}: lines {start}-{end}" for symbol, start, end in spans
+    ) or "- (none — the file has no top-level definition)"
+    prompt = (
+        f"The file `{name}` is large. Do NOT rewrite it; add only the missing "
+        "top-level definitions.\n\n"
+        "## Symbol contract\n"
+        f"{contract_block}\n\n"
+        f"## Missing in `{name}`\n"
+        f"- {name}: {', '.join(symbols)}\n\n"
+        "## Current top-level definitions (pick one insertion anchor)\n"
+        f"{anchors}\n\n"
+        "## Output protocol (mandatory)\n"
+        f"@@INSERT {name} after=<one of the names above>\n---NEW---\n"
+        "<complete definition with a real implementation>\n@@END\n\n"
+        "## Rules\n"
+        "1. Output only @@INSERT blocks; never return the whole file\n"
+        "2. Add every missing symbol with a real implementation\n"
+        "3. Do not modify existing code, imports or names\n"
+    )
+    system = pm.system("code_generation")
+    resp = _chat_with_prompt(llm, system, prompt, max_tokens=8192)
+    code: str | None = None
+    reason = "unusable_reply"
+    edits_requested = 0
+    truncated = bool(getattr(resp, "truncated", False)) or (
+        getattr(resp, "finish_reason", "") == "length"
+    )
+    if truncated:
+        reason = "truncated_after_escalation"
+    else:
+        clean, _preamble = patch_edit.strip_reply_protocol(resp.content)
+        _kind, err, _meta = patch_edit.classify_reply(resp.content)
+        if err is None and patch_edit.has_edit_markers(clean):
+            try:
+                specs = [
+                    spec
+                    for spec in patch_edit.parse_edit_reply(clean)
+                    if spec.file.replace("\\", "/").split("/")[-1] == name
+                ]
+                edits_requested = len(specs)
+                allowed_anchors = {symbol for symbol, _, _ in spans}
+                specs = [spec for spec in specs if spec.after in allowed_anchors]
+                if specs:
+                    result = patch_edit.apply_edits(
+                        source, specs, file_name=name,
+                    )
+                    if _valid_single_file(name, result.text):
+                        code = result.text
+                        reason = "repaired"
+                else:
+                    reason = "anchor_missing"
+            except patch_edit.PatchError as exc:
+                reason = exc.code + (
+                    f": {exc.detail}" if exc.detail else ""
+                )
+        elif err is None:
+            reason = "protocol_violation: whole file returned for a large file"
+    try:
+        _record_repair_trace(
+            stage_dir,
+            phase="symbol_contract",
+            file=name,
+            prompt=prompt,
+            response=resp.content,
+            model=str(getattr(resp, "model", "") or ""),
+            truncated=getattr(resp, "truncated", None),
+            accepted=[name] if code else [],
+            rejected=[] if code else [name],
+            reason=reason,
+            extra={
+                "missing": {name: symbols},
+                "target_bytes": len(source),
+                "large_file": True,
+                "protocol": "block_edit",
+                "edits_requested": edits_requested,
+                "response_excerpt": patch_edit.excerpt(resp.content),
+            },
+        )
+    except Exception:  # noqa: BLE001 - trace is best-effort
+        logger.debug("could not record large symbol repair", exc_info=True)
+    if code is None:
+        logger.error(
+            "Stage 10: large symbol repair for %s produced no usable edit (%s)",
+            name, reason,
+        )
+    return code
 
 
 def _repair_one_file_for_symbols(
@@ -553,19 +784,29 @@ def _repair_one_file_for_symbols(
         f"4. Output ONLY `{name}` as one ```filename:{name}``` block\n"
     )
     system = pm.system("code_generation")
+    _large = _is_large_file(files[name], symbols)
+    if _large:
+        # P-236 (D-5): a large file gets @@INSERT definitions, not a rewrite.
+        return _repair_large_file_for_symbols(
+            name, files, symbols, contract_block,
+            stage_dir=stage_dir, llm=llm, pm=pm,
+        )
     resp = _chat_with_prompt(llm, system, prompt, max_tokens=16384)
     truncated = bool(getattr(resp, "truncated", False)) or (
         getattr(resp, "finish_reason", "") == "length"
     )
+    continuations = 0
     if truncated:
+        # P-235 (C-4): continue the partial reply instead of resending the
+        # same prompt — run S re-sent it four times and truncated each time.
         logger.warning(
-            "Stage 10: symbol repair for %s truncated — escalating to 32768",
-            name,
+            "Stage 10: symbol repair for %s truncated — continuing from %d "
+            "chars", name, len(str(getattr(resp, "content", "") or "")),
         )
-        resp = _chat_with_prompt(llm, system, prompt, max_tokens=32768)
-        truncated = bool(getattr(resp, "truncated", False)) or (
-            getattr(resp, "finish_reason", "") == "length"
+        resp, truncated = _continue_truncated(
+            llm, system, prompt, resp, max_tokens=32768,
         )
+        continuations = 1
     code = None
     if not truncated:
         # P-231: a reply without the requested ``filename:`` marker (or a
@@ -590,7 +831,12 @@ def _repair_one_file_for_symbols(
                 else "repaired" if code
                 else "unusable_reply"
             ),
-            extra={"missing": {name: symbols}},
+            extra={
+                "missing": {name: symbols},
+                "target_bytes": len(files[name]),
+                "large_file": _large,
+                "continuations": continuations,
+            },
         )
     except Exception:  # noqa: BLE001 - trace is best-effort
         logger.debug("could not record symbol repair", exc_info=True)
@@ -652,9 +898,20 @@ def _ensure_symbol_contract(
         if code is not None:
             repaired[name] = code
 
-    merged = _merge_repair_files(files, repaired)
+    # P-234: accept each repaired file on its own merits.  Run R's attempt 1
+    # threw away a fully repaired main.py because an unrelated data.py still
+    # missed nine symbols, so no fix could ever land.
+    accepted: dict[str, str] = {}
+    for name, code in repaired.items():
+        if missing_symbols(blueprint, name, code):
+            continue
+        if name == "main.py" and _entrypoint_issues(code):
+            continue
+        accepted[name] = code
+
+    merged = _merge_repair_files(files, accepted)
     remaining = check_symbol_contract(blueprint, merged)
-    if remaining:
+    if not accepted:
         detail = "; ".join(
             str(getattr(item, "detail", "")) for item in remaining
         )
@@ -663,8 +920,8 @@ def _ensure_symbol_contract(
                 stage_dir,
                 phase="symbol_contract",
                 reason="still_missing",
-                accepted=sorted(repaired),
-                rejected=sorted(affected - set(repaired)),
+                accepted=[],
+                rejected=sorted(affected),
                 extra={"remaining": detail},
             )
         except Exception:  # noqa: BLE001 - trace is best-effort
@@ -674,16 +931,30 @@ def _ensure_symbol_contract(
             detail,
         )
         return files
-    # P-231 (D-4): a symbol fix must not break the entrypoint contract —
-    # run O's 21:35 repair reply was rejected exactly this way.
-    entry_problems = _entrypoint_issues(merged.get("main.py", ""))
-    if entry_problems:
-        logger.error(
-            "Stage 10: symbol repair broke the entrypoint contract (%s) — "
-            "keeping the previous files",
-            "; ".join(entry_problems),
+    if remaining:
+        detail = "; ".join(
+            str(getattr(item, "detail", "")) for item in remaining
         )
-        return files
+        try:
+            _record_repair_trace(
+                stage_dir,
+                phase="symbol_contract",
+                reason="partially_repaired",
+                accepted=sorted(accepted),
+                rejected=sorted(affected - set(accepted)),
+                extra={"remaining": detail},
+            )
+        except Exception:  # noqa: BLE001 - trace is best-effort
+            logger.debug("could not record symbol summary", exc_info=True)
+        logger.warning(
+            "Stage 10: symbol contract partially repaired (%s); still "
+            "missing elsewhere: %s",
+            ", ".join(sorted(accepted)), detail,
+        )
+        repaired = accepted
+    # P-231 (D-4): a symbol fix must not break the entrypoint contract —
+    # P-234: the entrypoint contract is now checked per accepted file (above),
+    # so a pre-existing main.py problem elsewhere no longer voids the write.
     for name, code in repaired.items():
         try:
             exp_dir.mkdir(parents=True, exist_ok=True)
@@ -693,7 +964,8 @@ def _ensure_symbol_contract(
                 "Stage 10: could not write symbol repair for %s: %s", name, exc,
             )
     logger.info(
-        "Stage 10: symbol contract restored by targeted repair (%s)",
+        "Stage 10: symbol contract %s by targeted repair (%s)",
+        "partially restored" if remaining else "restored",
         ", ".join(sorted(repaired)),
     )
     return merged
@@ -2544,7 +2816,7 @@ def _execute_code_generation(
                         pm=_pm,
                         topic=config.research.topic,
                     )
-                    _regen_problems = _contract_issues(files, _bp)
+                    _regen_problems = _new_contract_issues(_before, files, _bp)
                     if _regen_problems:
                         logger.error(
                             "Stage 10: regen attempt %d rejected (%s) — "

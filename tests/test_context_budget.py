@@ -107,7 +107,9 @@ class TestFormatFilesBudget:
 
 class TestRepairTelemetry:
     def test_usage_and_summary_mode_are_recorded(self, tmp_path: Path) -> None:
-        reply = _named("main.py", MAIN) + _named("data.py", SMALL)
+        # P-236 (D-8): the repaired file must change, otherwise it is a no-op.
+        changed = "def load_data():\n    return 2\n"
+        reply = _named("main.py", MAIN) + _named("data.py", changed)
         llm = _FakeLLM(
             [reply],
             usage={"prompt_tokens": 1234, "completion_tokens": 567,
