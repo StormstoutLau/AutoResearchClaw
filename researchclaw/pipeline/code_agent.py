@@ -46,6 +46,7 @@ from researchclaw.pipeline.codegen_evidence import (
     symbol_contract_block,
 )
 from researchclaw.pipeline.repair_trace import record as _record_repair_trace
+from researchclaw.pipeline import patch_edit
 from researchclaw.pipeline.entrypoint_contract import (
     ENTRYPOINT_MAX_TOKENS,
     ENTRYPOINT_RETRY_MAX_TOKENS,
@@ -234,6 +235,19 @@ def _top_level_names(code: str) -> set[str]:
         for node in tree.body
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
     }
+
+
+def _top_level_spans(code: str) -> list[tuple[str, int, int]]:
+    """``(name, start_line, end_line)`` for top-level definitions (P-236 D-4)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    return [
+        (node.name, int(node.lineno), int(getattr(node, "end_lineno", node.lineno)))
+        for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
 
 
 @dataclass
@@ -1728,6 +1742,13 @@ class CodeAgent:
 
         if not affected_files:
             affected_files.update(f for f in files if f.endswith(".py"))
+        # P-236 (D-8): an issue may name a module the project does not have
+        # (renamed or flattened by the blueprint).  Treat that as "all files"
+        # rather than allowing no file at all.
+        if not {name for name in affected_files if name in files}:
+            affected_files = {
+                name for name in files if name.endswith(".py")
+            } or set(files)
 
         # P-228 (G-1): touched files stay complete; the rest become CodeMem
         # summaries once the raw context exceeds the budget.
@@ -1743,6 +1764,26 @@ class CodeAgent:
             if blueprint else ""
         ) or arch_spec[:4000]
         affected_list = ", ".join(sorted(affected_files))
+
+        # P-236 (D-1): a file at or above 400 lines is never rewritten whole —
+        # the reply would grow with the file and truncate, which is what ran
+        # O–S into empty shells.  Large files switch to the edit protocol.
+        _large = {
+            name for name in affected_files
+            if name in files
+            and patch_edit.protocol_for(files[name]) == "block_edit"
+        }
+        if _large:
+            return self._repair_by_edits(
+                files,
+                affected_files,
+                _large,
+                issues_text,
+                contract_ctx,
+                blueprint,
+                attempt=attempt,
+                max_attempts=max_attempts,
+            )
 
         def _prompt_for(ctx: str) -> str:
             return (
@@ -1821,6 +1862,7 @@ class CodeAgent:
             getattr(resp, "finish_reason", "") == "length"
         )
         _split_mode = False
+        _proto_meta: dict[str, Any] = {}
         if _still_truncated:
             # P-231 (D-6): the same prompt at the same size returns the same
             # truncated reply, so hammering it a third time buys nothing.
@@ -1834,34 +1876,54 @@ class CodeAgent:
             candidates: dict[str, str] = dict(fixed)
             _split_mode = True
         else:
-            candidates = self._extract_files(resp.content)
-            if (
-                "main.py" not in files
-                and set(candidates) == {"main.py"}
-                and len(affected_files) == 1
-            ):
-                # P-231: the extractor names a single block "main.py".  When
-                # exactly one file was affected and main.py is not part of the
-                # project, the reply belongs to that file.
-                only = next(iter(affected_files))
-                if only != "main.py":
-                    rescued = _extract_named_block(resp.content, only)
-                    if rescued is not None:
-                        candidates = {only: rescued}
-            fixed, rejected_reasons = self._accept_repair_files(
-                files, candidates, blueprint,
+            # P-236 (D-9): strip fences/preamble and reject prose replies
+            # before extraction — run T read a preamble as code and reported
+            # ``main.py ... invalid syntax (line 1)``.
+            _clean, _preamble = patch_edit.strip_reply_protocol(resp.content)
+            _kind, _proto_err, _proto_meta = patch_edit.classify_reply(
+                resp.content,
             )
+            _proto_meta["preamble_stripped"] = bool(
+                _preamble or _proto_meta.get("preamble_stripped")
+            )
+            if _proto_err:
+                candidates = {}
+                fixed, rejected_reasons = {}, {
+                    name: _proto_err for name in affected_files if name in files
+                }
+            else:
+                candidates = self._extract_files(_clean)
+                if (
+                    not candidates
+                    and _kind == "code"
+                    and len(affected_files) == 1
+                    and next(iter(affected_files)) in files
+                ):
+                    # D-9 allows a bare code reply (first line is code) for a
+                    # single affected file; the extractor only understands
+                    # ``filename:`` fences.
+                    candidates = {next(iter(affected_files)): _clean}
+                if (
+                    "main.py" not in files
+                    and set(candidates) == {"main.py"}
+                    and len(affected_files) == 1
+                ):
+                    # P-231: the extractor names a single block "main.py".  When
+                    # exactly one file was affected and main.py is not part of
+                    # the project, the reply belongs to that file.
+                    only = next(iter(affected_files))
+                    if only != "main.py":
+                        rescued = _extract_named_block(_clean, only)
+                        if rescued is not None:
+                            candidates = {only: rescued}
+                fixed, rejected_reasons = self._accept_repair_files(
+                    files, candidates, blueprint, allowed=affected_files,
+                )
         # P-226 (D-1): only consecutive identical failures count.  An accepted
         # fix clears the file's streak, and a new reason starts at 1, so a
         # model that keeps alternating failure modes still gets the full
         # budget instead of being stopped for the wrong cause.
-        previous = getattr(self, "_reject_streak", {})
-        streak: dict[tuple[str, str], int] = {}
-        for name, why in rejected_reasons.items():
-            code = why.split(":", 1)[0].strip()
-            key = (name, code)
-            streak[key] = previous.get(key, 0) + 1
-        self._reject_streak = streak
+        self._note_rejections(rejected_reasons)
         for name, why in sorted(rejected_reasons.items()):
             self._log_event(f"  Repair rejected {name}: {why}")
         _usage = {
@@ -1875,6 +1937,11 @@ class CodeAgent:
             "summary_mode": len(files_ctx) < sum(
                 len(v) for v in files.values()
             ),
+            # P-236 (D-7/D-8): protocol, stripped preamble and a short reply
+            # excerpt distinguish "budget", "non-compliance" and "bad anchor".
+            "protocol": "whole_file",
+            "response_excerpt": patch_edit.excerpt(resp.content),
+            "preamble_stripped": bool(_proto_meta.get("preamble_stripped")),
         }
         if rejected_reasons:
             _extra["rejected_reasons"] = rejected_reasons
@@ -1924,6 +1991,331 @@ class CodeAgent:
         else:
             self._log_event("  WARNING: Repair produced no extractable files")
         return files
+
+    def _note_rejections(self, rejected: dict[str, str]) -> None:
+        """P-226 streak update, excluding the D-8 noise reasons.
+
+        An ``unaffected_file`` rejection says the model returned a file the
+        issue did not name; counting it would stop repair because an unchanged
+        main.py appeared in every reply (run T).
+        """
+        previous = getattr(self, "_reject_streak", {})
+        streak: dict[tuple[str, str], int] = {}
+        for name, why in rejected.items():
+            code = why.split(":", 1)[0].strip()
+            if code == "unaffected_file":
+                continue
+            key = (name, code)
+            streak[key] = previous.get(key, 0) + 1
+        self._reject_streak = streak
+
+    def _repair_by_edits(
+        self,
+        files: dict[str, str],
+        affected: set[str],
+        large: set[str],
+        issues_text: str,
+        contract_ctx: str,
+        blueprint: dict[str, Any] | None,
+        *,
+        attempt: int = 0,
+        max_attempts: int = 0,
+    ) -> dict[str, str]:
+        """P-236: repair large files with anchored edits, never a rewrite.
+
+        The reply carries ``@@EDIT`` / ``@@INSERT`` blocks (D-2/D-5).  They are
+        applied in memory, each result still passes the P-222 guardrails, and
+        only then is it merged (D-3).  A failed anchor is retried once with the
+        current file's definition index (D-4); a second failure falls back to
+        the legacy one-whole-file-per-request path (D-6).
+        """
+        self._log_event(
+            f"  Edit-protocol repair for {', '.join(sorted(large))}"
+        )
+        allowed = {name for name in affected if name in files}
+        shown = sorted(allowed)
+        system = self._pm.system("code_generation")
+        base_prompt = (
+            "Your generated code has CRITICAL issues. Return ONLY edits for "
+            "the files below — never rewrite a whole file.\n\n"
+            "## Critical Issues\n"
+            f"{issues_text}\n\n"
+            "## Architecture Blueprint — symbol contract\n"
+            f"{contract_ctx}\n\n"
+            "## Current files (copy OLD lines verbatim from here)\n"
+            + "\n\n".join(
+                f"```filename:{name}\n{files[name]}\n```" for name in shown
+            )
+            + "\n\n## Output protocol (mandatory)\n"
+            "@@EDIT <file>\n---OLD---\n<exact current lines>\n---NEW---\n"
+            "<replacement>\n@@END\n\n"
+            "Use `@@EDIT <file> replace_all` when the same block appears more "
+            "than once. To add a missing top-level definition:\n"
+            "@@INSERT <file> after=<existing top-level name>\n---NEW---\n"
+            "<definition>\n@@END\n\n"
+            "## Rules\n"
+            "1. OLD must be copied verbatim from the current file, including "
+            "indentation\n"
+            "2. Each edit must cover a complete function/class or a minimal "
+            "statement group — no fragments\n"
+            "3. Change nothing else: no reformatting, no renames, no "
+            "unrelated rewrites\n"
+            "4. If no change is needed, reply exactly: NO_CHANGE\n"
+        )
+
+        accepted: dict[str, str] = {}
+        rejected: dict[str, str] = {}
+        edits_requested = 0
+        applied_total = 0
+        levels: list[str] = []
+        anchor_fallbacks = 0
+        excerpt_text = ""
+        usage: dict[str, Any] = {}
+        protocol_err = ""
+        resp: Any = None
+        anchor_failed = False
+        anchor_events: list[dict[str, Any]] = []
+
+        def _finish(fixed: dict[str, str], reason: str, *,
+                    fallback: bool = False) -> dict[str, str]:
+            for name in fixed:
+                rejected.pop(name, None)
+            merged = dict(files)
+            merged.update(fixed)
+            if fixed:
+                self._log_event(
+                    f"  Repair updated {len(fixed)} file(s): "
+                    f"{', '.join(sorted(fixed))}"
+                )
+            else:
+                self._log_event(
+                    "  WARNING: Edit repair produced no usable change"
+                )
+            for name, why in sorted(rejected.items()):
+                self._log_event(f"  Repair rejected {name}: {why}")
+            self._note_rejections(rejected)
+            extra: dict[str, Any] = {
+                "usage": usage,
+                "protocol": "block_edit",
+                "edits_requested": edits_requested,
+                "edits_applied": applied_total,
+                "anchor_fallbacks": anchor_fallbacks,
+                "bytes_before": sum(
+                    len(files[n]) for n in shown if n in files
+                ),
+                "bytes_after": sum(
+                    len(merged.get(n, "")) for n in shown if n in files
+                ),
+                "changed_lines": {
+                    n: _count_changed_lines(files.get(n, ""), merged.get(n, ""))
+                    for n in sorted(fixed)
+                },
+                "anchor_missing": sorted(
+                    n for n, why in rejected.items()
+                    if why.startswith(("anchor_missing", "multiple_matches"))
+                ),
+                "anchor_events": list(anchor_events),
+                "response_excerpt": excerpt_text,
+                "fallback_whole_file": fallback,
+            }
+            if rejected:
+                extra["rejected_reasons"] = dict(rejected)
+            if protocol_err:
+                extra["protocol_error"] = protocol_err
+            _record_repair_trace(
+                self._stage_dir,
+                phase="agent_repair",
+                attempt=attempt,
+                max_attempts=max_attempts,
+                prompt=base_prompt,
+                response=excerpt_text,
+                model=str(getattr(resp, "model", "") or ""),
+                truncated=None,
+                accepted=sorted(fixed),
+                rejected=sorted(set(shown) - set(fixed)),
+                reason=reason,
+                extra=extra,
+            )
+            return merged
+
+        if len(base_prompt) > 140000:
+            self._log_event(
+                "  Edit prompt over hard cap — falling back to per-file repair"
+            )
+            fixed, why = self._repair_files_individually(
+                files, allowed, issues_text, contract_ctx, blueprint,
+            )
+            rejected.update(why)
+            return _finish(fixed, "prompt_too_large")
+
+        for round_no in range(2):
+            prompt = base_prompt
+            if round_no:
+                prompt += self._anchor_retry_block(files, shown)
+            resp = self._chat(system, prompt, max_tokens=8192)
+            usage = {
+                "prompt_tokens": int(getattr(resp, "prompt_tokens", 0) or 0),
+                "completion_tokens": int(
+                    getattr(resp, "completion_tokens", 0) or 0
+                ),
+                "total_tokens": int(getattr(resp, "total_tokens", 0) or 0),
+                "finish_reason": str(
+                    getattr(resp, "finish_reason", "") or ""
+                ),
+            }
+            excerpt_text = patch_edit.excerpt(resp.content)
+            if getattr(resp, "truncated", False) or (
+                getattr(resp, "finish_reason", "") == "length"
+            ):
+                # P-236 (D-6): an edit reply is small; truncation means the
+                # model ignored the protocol.  Do not continue a rewrite.
+                rejected.update({
+                    name: "truncated_after_escalation" for name in allowed
+                })
+                break
+            if (
+                str(resp.content).strip().strip("`").strip().upper()
+                == "NO_CHANGE"
+            ):
+                rejected.update({name: "no_change" for name in allowed})
+                break
+            clean, preamble = patch_edit.strip_reply_protocol(resp.content)
+            _kind, err, meta = patch_edit.classify_reply(resp.content)
+            meta["preamble_stripped"] = bool(
+                preamble or meta.get("preamble_stripped")
+            )
+            if err:
+                protocol_err = err
+                rejected.update({name: err for name in allowed})
+                break
+            if meta.get("preamble_stripped"):
+                self._log_event(
+                    "  Stripped prose/fence preamble from repair reply"
+                )
+            has_edits = patch_edit.has_edit_markers(clean)
+            if not has_edits:
+                candidates = self._extract_files(clean)
+                if set(candidates) == {"main.py"}:
+                    # The extractor renames a single block to main.py; recover
+                    # the real name from the ``filename:`` marker.
+                    recovered = {}
+                    for name in sorted(allowed):
+                        block = _extract_named_block(clean, name)
+                        if block is not None:
+                            recovered[name] = block
+                    if recovered:
+                        candidates = recovered
+                for name in list(candidates):
+                    if name in large:
+                        # D-8: a large file answered whole is a protocol
+                        # violation, not a fix.
+                        protocol_err = (
+                            "protocol_violation: whole file returned for a "
+                            "large file"
+                        )
+                        rejected[name] = protocol_err
+                        candidates.pop(name)
+                accepted_now, why = self._accept_repair_files(
+                    files, candidates, blueprint, allowed=allowed,
+                )
+                rejected.update(why)
+                accepted.update(accepted_now)
+                if not candidates:
+                    rejected.update({
+                        name: "protocol_violation: no edit block"
+                        for name in allowed if name not in accepted
+                    })
+                break
+            try:
+                specs = patch_edit.parse_edit_reply(clean)
+            except patch_edit.PatchError as exc:
+                protocol_err = f"protocol_violation: {exc.detail}"
+                rejected.update({
+                    name: protocol_err
+                    for name in allowed if name not in accepted
+                })
+                break
+            edits_requested += len(specs)
+            by_file: dict[str, list[patch_edit.EditSpec]] = {}
+            for spec in specs:
+                target = spec.file.replace("\\", "/").split("/")[-1]
+                by_file.setdefault(target, []).append(spec)
+            for name, group in sorted(by_file.items()):
+                if name not in files:
+                    rejected[name] = "unknown_file"
+                    continue
+                if name not in allowed:
+                    # D-8: run T rewrote data.py while only models/main were
+                    # affected; an out-of-scope edit is never applied.
+                    rejected[name] = "unaffected_file: not in affected set"
+                    continue
+                try:
+                    result = patch_edit.apply_edits(
+                        files[name], group, file_name=name,
+                    )
+                except patch_edit.PatchError as exc:
+                    why = exc.code + (
+                        f": {exc.detail}" if exc.detail else ""
+                    )
+                    rejected[name] = why
+                    if exc.code in ("anchor_missing", "multiple_matches"):
+                        anchor_failed = True
+                        anchor_events.append({
+                            "round": round_no, "file": name, "reason": why,
+                        })
+                    continue
+                accepted_now, why = self._accept_repair_files(
+                    files, {name: result.text}, blueprint, allowed={name},
+                )
+                rejected.update(why)
+                if name in accepted_now:
+                    accepted[name] = accepted_now[name]
+                    applied_total += result.applied
+                    levels.extend(result.levels)
+            if accepted:
+                break
+            if not anchor_failed:
+                break
+            # D-4: re-anchor against the current file and try once more.
+            anchor_fallbacks += 1
+            self._log_event(
+                "  Edit anchor did not match — retrying with the current "
+                "definition index"
+            )
+
+        if accepted:
+            return _finish(accepted, "block_edit")
+        # D-6: after two failed anchors, allow one whole-file request per file.
+        self._log_event(
+            "  Edit protocol produced no usable edit — falling back to one "
+            "whole-file request per file"
+        )
+        fixed, why = self._repair_files_individually(
+            files, allowed, issues_text, contract_ctx, blueprint,
+        )
+        rejected.update(why)
+        return _finish(
+            fixed,
+            "fallback_whole_file" if fixed else "rejected_all",
+            fallback=True,
+        )
+
+    @staticmethod
+    def _anchor_retry_block(files: dict[str, str], names: list[str]) -> str:
+        """P-236 (D-4): show definition line ranges for a failed anchor."""
+        lines = [
+            "\n## Anchor retry", "",
+            "The previous OLD block did not match the current file. Re-read it "
+            "above and copy OLD verbatim (including indentation).",
+        ]
+        for name in names:
+            spans = _top_level_spans(files.get(name, ""))
+            if not spans:
+                continue
+            lines.append(f"\n### {name} — exact definition ranges")
+            for symbol, start, end in spans[:60]:
+                lines.append(f"- {symbol}: lines {start}-{end}")
+        return "\n".join(lines) + "\n"
 
     def _repair_files_individually(
         self,
@@ -1979,7 +2371,9 @@ class CodeAgent:
                 rescued = _extract_named_block(resp.content, name)
                 if rescued is not None:
                     candidates = {name: rescued}
-            accepted, why = self._accept_repair_files(files, candidates, blueprint)
+            accepted, why = self._accept_repair_files(
+                files, candidates, blueprint, allowed={name},
+            )
             if accepted:
                 fixed.update(accepted)
             if why:
@@ -1997,6 +2391,8 @@ class CodeAgent:
         files: dict[str, str],
         candidates: dict[str, str],
         blueprint: dict[str, Any] | None,
+        *,
+        allowed: set[str] | None = None,
     ) -> tuple[dict[str, str], dict[str, str]]:
         """Keep only repair files that cannot make the project worse (P-222).
 
@@ -2008,12 +2404,28 @@ class CodeAgent:
         later.  Rejecting the file keeps the last known-good version, so the
         next validation round reports the original issue instead of a new
         one.
+
+        P-236 (D-8): ``allowed`` is the affected set.  A file outside it is
+        ``unaffected_file`` even if the model returned it unchanged; run T
+        merged data.py while only models/main were affected.  A byte-identical
+        candidate is ``no_change`` so it cannot count as a repair.
         """
         accepted: dict[str, str] = {}
         rejected: dict[str, str] = {}
         for name, code in candidates.items():
             if name not in files and name != "main.py":
                 rejected[name] = "unknown_file"
+                continue
+            if allowed is not None and name not in allowed and not (
+                name == "main.py" and name not in files
+            ):
+                # D-8 rejects out-of-scope *existing* files; creating the
+                # missing entrypoint is a real fix, not scope creep.
+                rejected[name] = "unaffected_file: not in affected set"
+                continue
+            before_code = files.get(name, "")
+            if before_code.strip() and before_code.strip() == str(code).strip():
+                rejected[name] = "no_change"
                 continue
             if name.endswith(".py"):
                 try:
@@ -2043,7 +2455,6 @@ class CodeAgent:
                         "symbol_contract: loses " + ", ".join(lost[:6])
                     )
                     continue
-            before_code = files.get(name, "")
             before_lines = [l for l in before_code.splitlines() if l.strip()]
             after_lines = [l for l in code.splitlines() if l.strip()]
             if before_lines and len(after_lines) * 2 < len(before_lines):

@@ -637,7 +637,9 @@ class TestRepairAcceptanceGate:
 
         assert out["data.py"] == self.GOOD_DATA
         trace = load_repair_trace(tmp_path)
-        assert trace[-1]["accepted"] == ["main.py"]
+        # P-236 (D-8): an unchanged, out-of-scope main.py is not merged.
+        assert trace[-1]["accepted"] == []
+        assert "unaffected_file" in trace[-1]["rejected_reasons"]["main.py"]
         assert "syntax_error" in trace[-1]["rejected_reasons"]["data.py"]
 
     def test_repair_that_breaks_entrypoint_is_rejected(
@@ -700,15 +702,18 @@ class TestRepairAcceptanceGate:
         assert out["main.py"] == MAIN_OK.strip()
 
     def test_truncated_repair_retries_at_32768(self, tmp_path: Path) -> None:
+        # P-236 (D-8): a byte-identical reply is ``no_change``; the continued
+        # round must return a real edit to be merged.
+        continued = self.GOOD_DATA.replace("return 2", "return 3")
         llm = _TruncatedOnceLLM([
             _named("data.py", "def broken(:\n"),
-            _named("main.py", MAIN_OK) + _named("data.py", self.GOOD_DATA),
+            _named("main.py", MAIN_OK) + _named("data.py", continued),
         ])
         out = self._repair(
             tmp_path, llm, {"data.py": self.GOOD_DATA, "main.py": MAIN_OK},
         )
 
-        assert out["data.py"] == self.GOOD_DATA.strip()
+        assert out["data.py"] == continued.strip()
         assert [call["max_tokens"] for call in llm.calls] == [16384, 32768]
 
 

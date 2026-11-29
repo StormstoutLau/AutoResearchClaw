@@ -59,6 +59,7 @@ from researchclaw.pipeline.entrypoint_contract import (
     patch_entrypoint_guard,
     synthesize_entrypoint,
 )
+from researchclaw.pipeline import patch_edit
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 from researchclaw.utils.paths import safe_join
@@ -628,6 +629,127 @@ def _valid_single_file(name: str, code: str) -> bool:
     return True
 
 
+def _top_level_defs(code: str) -> list[tuple[str, int, int]]:
+    """``(name, start_line, end_line)`` for insertion anchors (P-236 D-5)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    return [
+        (node.name, int(node.lineno),
+         int(getattr(node, "end_lineno", node.lineno)))
+        for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+
+def _repair_large_file_for_symbols(
+    name: str,
+    files: dict[str, str],
+    symbols: list[str],
+    contract_block: str,
+    *,
+    stage_dir: Path,
+    llm: LLMClient,
+    pm: PromptManager,
+) -> str | None:
+    """P-236 (D-5): add missing definitions with ``@@INSERT``, never rewrite.
+
+    Run S's 33.9 KB monitors.py truncated on every whole-file round.  Adding
+    only the missing definitions keeps the reply proportional to the fix and
+    leaves every existing byte untouched.
+    """
+    source = files[name]
+    spans = _top_level_defs(source)
+    anchors = "\n".join(
+        f"- {symbol}: lines {start}-{end}" for symbol, start, end in spans
+    ) or "- (none — the file has no top-level definition)"
+    prompt = (
+        f"The file `{name}` is large. Do NOT rewrite it; add only the missing "
+        "top-level definitions.\n\n"
+        "## Symbol contract\n"
+        f"{contract_block}\n\n"
+        f"## Missing in `{name}`\n"
+        f"- {name}: {', '.join(symbols)}\n\n"
+        "## Current top-level definitions (pick one insertion anchor)\n"
+        f"{anchors}\n\n"
+        "## Output protocol (mandatory)\n"
+        f"@@INSERT {name} after=<one of the names above>\n---NEW---\n"
+        "<complete definition with a real implementation>\n@@END\n\n"
+        "## Rules\n"
+        "1. Output only @@INSERT blocks; never return the whole file\n"
+        "2. Add every missing symbol with a real implementation\n"
+        "3. Do not modify existing code, imports or names\n"
+    )
+    system = pm.system("code_generation")
+    resp = _chat_with_prompt(llm, system, prompt, max_tokens=8192)
+    code: str | None = None
+    reason = "unusable_reply"
+    edits_requested = 0
+    truncated = bool(getattr(resp, "truncated", False)) or (
+        getattr(resp, "finish_reason", "") == "length"
+    )
+    if truncated:
+        reason = "truncated_after_escalation"
+    else:
+        clean, _preamble = patch_edit.strip_reply_protocol(resp.content)
+        _kind, err, _meta = patch_edit.classify_reply(resp.content)
+        if err is None and patch_edit.has_edit_markers(clean):
+            try:
+                specs = [
+                    spec
+                    for spec in patch_edit.parse_edit_reply(clean)
+                    if spec.file.replace("\\", "/").split("/")[-1] == name
+                ]
+                edits_requested = len(specs)
+                allowed_anchors = {symbol for symbol, _, _ in spans}
+                specs = [spec for spec in specs if spec.after in allowed_anchors]
+                if specs:
+                    result = patch_edit.apply_edits(
+                        source, specs, file_name=name,
+                    )
+                    if _valid_single_file(name, result.text):
+                        code = result.text
+                        reason = "repaired"
+                else:
+                    reason = "anchor_missing"
+            except patch_edit.PatchError as exc:
+                reason = exc.code + (
+                    f": {exc.detail}" if exc.detail else ""
+                )
+        elif err is None:
+            reason = "protocol_violation: whole file returned for a large file"
+    try:
+        _record_repair_trace(
+            stage_dir,
+            phase="symbol_contract",
+            file=name,
+            prompt=prompt,
+            response=resp.content,
+            model=str(getattr(resp, "model", "") or ""),
+            truncated=getattr(resp, "truncated", None),
+            accepted=[name] if code else [],
+            rejected=[] if code else [name],
+            reason=reason,
+            extra={
+                "missing": {name: symbols},
+                "target_bytes": len(source),
+                "large_file": True,
+                "protocol": "block_edit",
+                "edits_requested": edits_requested,
+                "response_excerpt": patch_edit.excerpt(resp.content),
+            },
+        )
+    except Exception:  # noqa: BLE001 - trace is best-effort
+        logger.debug("could not record large symbol repair", exc_info=True)
+    if code is None:
+        logger.error(
+            "Stage 10: large symbol repair for %s produced no usable edit (%s)",
+            name, reason,
+        )
+    return code
+
+
 def _repair_one_file_for_symbols(
     name: str,
     files: dict[str, str],
@@ -663,6 +785,12 @@ def _repair_one_file_for_symbols(
     )
     system = pm.system("code_generation")
     _large = _is_large_file(files[name], symbols)
+    if _large:
+        # P-236 (D-5): a large file gets @@INSERT definitions, not a rewrite.
+        return _repair_large_file_for_symbols(
+            name, files, symbols, contract_block,
+            stage_dir=stage_dir, llm=llm, pm=pm,
+        )
     resp = _chat_with_prompt(llm, system, prompt, max_tokens=16384)
     truncated = bool(getattr(resp, "truncated", False)) or (
         getattr(resp, "finish_reason", "") == "length"
