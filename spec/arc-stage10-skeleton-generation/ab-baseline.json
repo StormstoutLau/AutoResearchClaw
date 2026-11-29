@@ -1,0 +1,113 @@
+{
+  "model": "deepseek/deepseek-chat-v3.1",
+  "offline": false,
+  "reps": 1,
+  "contract": {
+    "classes": [
+      "BaseMonitor",
+      "LossMonitor",
+      "GradientMonitor",
+      "MetricMonitor",
+      "EarlyStoppingMonitor",
+      "LRMonitor",
+      "ThroughputMonitor",
+      "PerplexityMonitor",
+      "AUCMonitor"
+    ],
+    "functions": [
+      "create_monitors",
+      "aggregate",
+      "parse_metrics",
+      "format_table",
+      "should_warn"
+    ]
+  },
+  "runs": [
+    {
+      "arm": "whole_cont",
+      "rep": 0,
+      "calls": 1,
+      "truncations": 0,
+      "prompt_tokens": 600,
+      "completion_tokens": 1747,
+      "chars": 7405,
+      "wall_s": 38.66,
+      "ast_ok": true,
+      "contract_ok": true,
+      "smoke_ok": true,
+      "signature_drift": 0,
+      "units": 0,
+      "error": "",
+      "extra": {
+        "continuations": 0
+      }
+    },
+    {
+      "arm": "whole32",
+      "rep": 0,
+      "calls": 1,
+      "truncations": 0,
+      "prompt_tokens": 600,
+      "completion_tokens": 2089,
+      "chars": 8874,
+      "wall_s": 60.38,
+      "ast_ok": true,
+      "contract_ok": true,
+      "smoke_ok": false,
+      "signature_drift": 0,
+      "units": 0,
+      "error": "ValueError: Unknown format code 'f' for object of type 'str'",
+      "extra": {}
+    },
+    {
+      "arm": "skeleton",
+      "rep": 0,
+      "calls": 1,
+      "truncations": 0,
+      "prompt_tokens": 648,
+      "completion_tokens": 1758,
+      "chars": 8834,
+      "wall_s": 45.65,
+      "ast_ok": false,
+      "contract_ok": false,
+      "smoke_ok": false,
+      "signature_drift": 0,
+      "units": 0,
+      "error": "skeleton_syntax_error: unindent does not match any outer indentation level",
+      "extra": {}
+    }
+  ],
+  "summary": {
+    "whole_cont": {
+      "reps": 1,
+      "pass_rate": 1.0,
+      "smoke_rate": 1.0,
+      "truncations": 0,
+      "calls_mean": 1,
+      "completion_tokens_mean": 1747,
+      "wall_s_mean": 38.66,
+      "chars_mean": 7405
+    },
+    "whole32": {
+      "reps": 1,
+      "pass_rate": 0.0,
+      "smoke_rate": 0.0,
+      "truncations": 0,
+      "calls_mean": 1,
+      "completion_tokens_mean": 2089,
+      "wall_s_mean": 60.38,
+      "chars_mean": 8874
+    },
+    "skeleton": {
+      "reps": 1,
+      "pass_rate": 0.0,
+      "smoke_rate": 0.0,
+      "truncations": 0,
+      "calls_mean": 1,
+      "completion_tokens_mean": 1758,
+      "wall_s_mean": 45.65,
+      "chars_mean": 8834
+    }
+  },
+  "generated_at": "2026-11-30T02:16:09+0800"
+}

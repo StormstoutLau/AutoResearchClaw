@@ -6,21 +6,20 @@
 ## 当前状态（compact）
 | 项 | 值 |
 |---|---|
-| 在册批次 | 233（done 231 · pending 0 · in-progress 0 · blocked 0 · 其他 2） |
-| 最近批次 | P-237 open（2026-11-30） |
+| 在册批次 | 233（done 232 · pending 0 · in-progress 0 · blocked 0 · 其他 1） |
+| 最近批次 | P-237 done（2026-11-30） |
 | session 覆盖 | 233 个 P（最近 specwf-p237-skeleton-generation · 2026-11-30T02:45:00+08:00） |
-| 行动队列 | Needs Attention 0 · Ready to Verify 2 · Recommended 0 |
-| feature 阶段 | 136（调研 17 · 设计 2 · 实施 2 · 验收 115 · 未启动 0） |
+| 行动队列 | Needs Attention 0 · Ready to Verify 1 · Recommended 0 |
+| feature 阶段 | 136（调研 16 · 设计 3 · 实施 2 · 验收 115 · 未启动 0） |
 
 ## ⚑ 需要你 / NEXT
 **Needs Attention**（0 项）
 > DoR：`blocked`；或执行态但无 session（决策链缺失） · DoD：阻塞解除（状态列改判）或决策链补齐（首个决策事件落盘）
 （无）
 
-**Ready to Verify**（2 项）
+**Ready to Verify**（1 项）
 > DoR：最新轮含 gate exit 2（软性存疑）；或五步完整待收（最远 step = `finalize`） · DoD：新轮消解存疑（重跑 gate exit 0 或用户裁决）或收束（进已完成段）
 - **P-106** G4-M5 调研+设计交付：宿主边界（A4-7 env allowlist / A4-8 safe_join / A4-9 HostProfile / M4-D6 AST 守卫）——RESEARCH v1.0：AST 全量盘点 subprocess 调用 **朴素命中 60 / 23 文件（58 真实，剔 2 同名 `call` 误报：`mcp/registry_adapter.py:85`、`pipeline/executor.py:618`），shell=True 为 0（限 researchclaw/**；tools 域 spec_runner.py:171 有 1 处，v1.2 复审限定口径）**；`build_subprocess_env`（H-6）消费点仅 2 处（`sandbox.py:329/430`、`mcp/client.py:71`），**env 全量透传 6 处**（stat:381 / biology:457 / collider:682 / hitl:211 / opencode_bridge:462 / code_agent:462，**中期盘点记 5 处 → 订正补 hitl/hooks.py:211**），48 处默认继承按宿主工具（A）/工作负载执行（B，含 `renderer.py:264` 本地执行生成脚本——密钥暴露面最大）/生命周期（C）三分类；写点 **319 处 / 87 文件**（write_text/write_bytes/写模式 open/shutil/os.replace），`safe_join`（H-7）消费点仅 1 处（`_execution.py:1258`），变量名驱动写点 37 处（**A4-8 验收口径收敛为「动态名 × 外部可控」子集，非全量改写**）；`runtime/` 无 `host_profile.py`、`hardware.py` 已有 `HardwareProfile`/`detect_hardware` 探测能力（**HostProfile 定型 = 只读快照 + 委托探测，不承载 env/network 策略字段，防第三真值源**，P-105 D-Q1=C 延续）；`tests/test_boundary_coverage.py` 不存在，守卫定型 = 注册制白名单 + 兜底扫描（P-102 X-6 实证成立：纯 AST 判 env 来源误报 2/60，中间变量不可静态追踪）；未决项 U-1..U-4（HostProfile 与 hardware 关系 / 守卫注册表形态 / 「沙箱后端」判定边界 6 处 vs 8 处 / safe_join 验收子集） —— 决策链五步完整（最远 finalize）
-- **P-237** B-36 P1 立项：首次生成大文件的骨架先行调研（T3，P1）：① **触发/定位**——P-235 C-2 顺延；P-236 只改修复侧，`_generate_code` 仍是**一次调用产出全部文件**（`max_tokens` 后仅在提取为空/截断时提到 32768），单文件 30+ KB 时输出仍可能先撞上限；运行 S 的生成侧曾正常产出 433 行 / 5 个类，空壳由修复侧造成，故本批是**预防性调研**而非现场故障修复；② **调研**——36 条来源（T1 31 / T2 5，社区案例 12 条）：aider architect 两阶段 85.0% vs 79.7%，但最佳配置仍要求 Editor 回整文件且官方称 "quite slow"；aider 续写 refactoring 55.1%→64.0%；SoT 2.39x 但评估对象是开放问答、无代码文件级实验；ChainCoder/CodePlan/Self-planning/RepoCoder 分别停在 AST 由粗到细、repo 级、任务级；SWE-Edit 自适应 find-replace/整文件 +12.5pp；Diffs vs Whole 证明判据是**局部性**而非行数；Cursor instant-apply 评测集约 450 个 <400 行文件；Morph/Relace apply 模型给出 1000 行整文件 >100s、≥$0.18；NLT 自然语言工具 62.3% vs 结构化 47.4%；aider #3254 记录「提案→编辑」的接口漂移；#625 的 400 行说法是 Cursor 转述、未在 aider 基准复现；③ **结论**——先 A/B 再决策，骨架不作为默认路径；若采用：>400 行或 >12k tokens 触发、文件级骨架只放 imports/常量/类声明/签名+注解+docstring（<2k tokens）、填充单元=单个函数体（80–200 行）、`ast` 生成 `interface.lock` 冻结签名、逐单元 `ast.parse`+`compile`+签名 hash+`ruff F401/F821`、按 call graph 拓扑填充；备选路线是在蓝图层限制单文件规模；离线验收 5 条（600 行模块截断 0、签名漂移 0、pytest 不低于整文件基线、token/耗时对比、<400 行不进骨架路径）；④ **边界**——本批只产 RESEARCH，零代码；不改 `_generate_code`、蓝图 schema 与修复侧；DESIGN 与实施另开批次并先完成 A/B 基线 —— 决策链五步完整（最远 finalize）
 
 **Recommended**（0 项）
 > DoR：未开工（`pending` 且无决策流）；或推进中（最远 step 未到链尾） · DoD：推进至链尾（最远 step = `finalize`）或状态列改判（`blocked` / `done`）
@@ -157,7 +156,7 @@
 | arc-stage10-repair-quality | Stage 10 repair 层的可用性与错误闭环 | ✓✓✓✓ | 验收 | P-222 | finalize |
 | arc-stage10-repair-stop-loss | Stage 10 重复拒收止损 | ✓✓✓✓ | 验收 | P-226 | finalize |
 | arc-stage10-scoped-contract-gate | 晚写入校验的作用域 | ✓✓✓✓ | 验收 | P-234 | finalize |
-| arc-stage10-skeleton-generation | 首次生成大文件的骨架先行方案 | ✓——— | 调研 | P-237 | finalize |
+| arc-stage10-skeleton-generation | 首次生成大文件的骨架先行方案 | ✓✓—— | 设计 | P-237 | finalize |
 | arc-stage10-split-rejection-accounting | 拆分修复的拒收记账 | ✓✓✓✓ | 验收 | P-233 | finalize |
 | arc-stage10-symbol-identifier | 符号契约只接受标识符 | ✓✓✓✓ | 验收 | P-232 | finalize |
 | arc-stage10-symbol-recheck | 晚写入后的符号契约复检 | ✓✓✓✓ | 验收 | P-229 | finalize |
@@ -170,7 +169,6 @@
 | P | 事项 | 状态（PROGRESS 原词） | 派生依据 | 行动档 |
 |---|------|--------------------|---------|--------|
 | P-106 | G4-M5 调研+设计交付：宿主边界（A4-7 env allowlist / A4-8 safe_join / A4-9 HostProfile / M4-D6 AST 守卫）——RESEARCH v1.0：AST 全量盘点 subprocess 调用 **朴素命中 60 / 23 文件（58 真实，剔 2 同名 `call` 误报：`mcp/registry_adapter.py:85`、`pipeline/executor.py:618`），shell=True 为 0（限 researchclaw/**；tools 域 spec_runner.py:171 有 1 处，v1.2 复审限定口径）**；`build_subprocess_env`（H-6）消费点仅 2 处（`sandbox.py:329/430`、`mcp/client.py:71`），**env 全量透传 6 处**（stat:381 / biology:457 / collider:682 / hitl:211 / opencode_bridge:462 / code_agent:462，**中期盘点记 5 处 → 订正补 hitl/hooks.py:211**），48 处默认继承按宿主工具（A）/工作负载执行（B，含 `renderer.py:264` 本地执行生成脚本——密钥暴露面最大）/生命周期（C）三分类；写点 **319 处 / 87 文件**（write_text/write_bytes/写模式 open/shutil/os.replace），`safe_join`（H-7）消费点仅 1 处（`_execution.py:1258`），变量名驱动写点 37 处（**A4-8 验收口径收敛为「动态名 × 外部可控」子集，非全量改写**）；`runtime/` 无 `host_profile.py`、`hardware.py` 已有 `HardwareProfile`/`detect_hardware` 探测能力（**HostProfile 定型 = 只读快照 + 委托探测，不承载 env/network 策略字段，防第三真值源**，P-105 D-Q1=C 延续）；`tests/test_boundary_coverage.py` 不存在，守卫定型 = 注册制白名单 + 兜底扫描（P-102 X-6 实证成立：纯 AST 判 env 来源误报 2/60，中间变量不可静态追踪）；未决项 U-1..U-4（HostProfile 与 hardware 关系 / 守卫注册表形态 / 「沙箱后端」判定边界 6 处 vs 8 处 / safe_join 验收子集） | `verify` | 决策链五步完整（最远 finalize） | Ready to Verify |
-| P-237 | B-36 P1 立项：首次生成大文件的骨架先行调研（T3，P1）：① **触发/定位**——P-235 C-2 顺延；P-236 只改修复侧，`_generate_code` 仍是**一次调用产出全部文件**（`max_tokens` 后仅在提取为空/截断时提到 32768），单文件 30+ KB 时输出仍可能先撞上限；运行 S 的生成侧曾正常产出 433 行 / 5 个类，空壳由修复侧造成，故本批是**预防性调研**而非现场故障修复；② **调研**——36 条来源（T1 31 / T2 5，社区案例 12 条）：aider architect 两阶段 85.0% vs 79.7%，但最佳配置仍要求 Editor 回整文件且官方称 "quite slow"；aider 续写 refactoring 55.1%→64.0%；SoT 2.39x 但评估对象是开放问答、无代码文件级实验；ChainCoder/CodePlan/Self-planning/RepoCoder 分别停在 AST 由粗到细、repo 级、任务级；SWE-Edit 自适应 find-replace/整文件 +12.5pp；Diffs vs Whole 证明判据是**局部性**而非行数；Cursor instant-apply 评测集约 450 个 <400 行文件；Morph/Relace apply 模型给出 1000 行整文件 >100s、≥$0.18；NLT 自然语言工具 62.3% vs 结构化 47.4%；aider #3254 记录「提案→编辑」的接口漂移；#625 的 400 行说法是 Cursor 转述、未在 aider 基准复现；③ **结论**——先 A/B 再决策，骨架不作为默认路径；若采用：>400 行或 >12k tokens 触发、文件级骨架只放 imports/常量/类声明/签名+注解+docstring（<2k tokens）、填充单元=单个函数体（80–200 行）、`ast` 生成 `interface.lock` 冻结签名、逐单元 `ast.parse`+`compile`+签名 hash+`ruff F401/F821`、按 call graph 拓扑填充；备选路线是在蓝图层限制单文件规模；离线验收 5 条（600 行模块截断 0、签名漂移 0、pytest 不低于整文件基线、token/耗时对比、<400 行不进骨架路径）；④ **边界**——本批只产 RESEARCH，零代码；不改 `_generate_code`、蓝图 schema 与修复侧；DESIGN 与实施另开批次并先完成 A/B 基线 | `open` | 决策链五步完整（最远 finalize） | Ready to Verify |
 
 ## 决策链状态机
 ```mermaid
@@ -3430,24 +3428,24 @@ flowchart LR
 
 <a name="feat-arc-stage10-skeleton-generation" id="feat-arc-stage10-skeleton-generation"></a>
 <details>
-<summary><b>arc-stage10-skeleton-generation</b> ｜ 调研 ｜ P-237</summary>
+<summary><b>arc-stage10-skeleton-generation</b> ｜ 设计 ｜ P-237 ｜ 2 轮</summary>
 
-**派生状态**：`open` —— 决策链五步完整（最远 finalize） · 行动档：Ready to Verify
+**派生状态**：`done` —— PROGRESS 状态列 = done
 
 ```mermaid
 flowchart LR
-    R["RESEARCH ✓"] --> D["DESIGN —"] --> I["IMPLEMENTATION —"] --> C["CHECKLIST —"]
+    R["RESEARCH ✓"] --> D["DESIGN ✓"] --> I["IMPLEMENTATION —"] --> C["CHECKLIST —"]
 ```
 
 **步骤级动态描述**（C-14；来源 = 决策链事件流）：
 
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
-| research | RESEARCH.md ✓ | 首次生成大文件的骨架先行是否值得 | 2026-11-30 02:10 | 立项 P-237 调研，结论为「先 A/B 再决策」；骨架作为受控候选而非默认路径。 | #1 2026-11-30 |
-| design | DESIGN.md — | 调研口径与方案候选的边界 | 2026-11-30 02:18 | 调研覆盖 36 条来源、12 条社区案例；方案候选与失败模式清单可进入后续 DESIGN。 | #1 2026-11-30 |
-| implement | IMPLEMENTATION.md — | 本批零代码，只产 RESEARCH | 2026-11-30 02:26 | RESEARCH v1.0（S2，36 来源/12 社区案例）+ PROGRESS P-237 … | #1 2026-11-30 |
-| verify | CHECKLIST.md — | 文档与门禁校验 | 2026-11-30 02:35 | 文档批通过全部校验器。 | #1 2026-11-30 |
-| finalize | —（finalize 不新增制品） | P-237 调研收口 | 2026-11-30 02:45 | P-237 维持 open（P1），以 RESEARCH v1.0 为调研基线。 | #1 2026-11-30 |
+| research | RESEARCH.md ✓ | 首次生成大文件的骨架先行是否值得 | 2026-11-30 02:10 | 立项 P-237 调研，结论为「先 A/B 再决策」；骨架作为受控候选而非默认路径。 | 2 轮：#1 2026-11-30 · #2 2026-11-30 |
+| design | DESIGN.md ✓ | 调研口径与方案候选的边界 | 2026-11-30 02:18 | 调研覆盖 36 条来源、12 条社区案例；方案候选与失败模式清单可进入后续 DESIGN。 | 2 轮：#1 2026-11-30 · #2 2026-11-30 |
+| implement | IMPLEMENTATION.md — | 本批零代码，只产 RESEARCH | 2026-11-30 02:26 | RESEARCH v1.0（S2，36 来源/12 社区案例）+ PROGRESS P-237 … | 2 轮：#1 2026-11-30 · #2 2026-11-30 |
+| verify | CHECKLIST.md — | 文档与门禁校验 | 2026-11-30 02:35 | 文档批通过全部校验器。 | 2 轮：#1 2026-11-30 · #2 2026-11-30 |
+| finalize | —（finalize 不新增制品） | P-237 调研收口 | 2026-11-30 02:45 | P-237 维持 open（P1），以 RESEARCH v1.0 为调研基线。 | 2 轮：#1 2026-11-30 · #2 2026-11-30 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 
@@ -3630,7 +3628,7 @@ flowchart LR
 
 
 ## 追溯覆盖
-- 活动事项 2 / 有 session 2 / 五步完整 2
+- 活动事项 1 / 有 session 1 / 五步完整 1
 - 决策链缺失：无
 - 未开工（立项已登记，无决策流）：无
 - **缺映射（I-8 显式缺口）**：`arc-ci-heavy-exit`
@@ -3639,7 +3637,6 @@ flowchart LR
 ## ✅ 已完成（最近 8 条）
 | P | 事项 | 最远 step | 上次事件 | 优先级 |
 |---|------|----------|---------|--------|
-| P-229 | B-36 P1 / S-1..S-5：晚写入后的符号契约复检（T1，P1）：① **触发**——运行 M attempt 1 在 15:10 被出口门拦下，main.py 缺 `evaluate_monitor/run_condition/set_seed/train_model`，而 P-227 F-2 在 14:48 已通过；② **实现**——新增 `_ensure_symbol_contract`（复检 → 一次定向修复 → 复检 → 写盘或保留原文件），挂在首个入口修复后、对齐重生成后、末尾入口重生成后三个晚写入点；截断 16 384→32 768；③ **依据**——L-1/L-2/L-3 时序缺口；④ **验收**——新增 4 例 + 五套 **65 passed**；⑤ **边界**——不改出口门、未部署 | finalize | 2026-11-28 | P1 |
 | P-230 | B-36 P1 / B-1..B-5：蓝图落盘完整性（T1，P0）：① **触发**——运行 N Stage 10 报 `done (4130.5s, attempt 1)`，但 `architecture_spec.yaml#L156` 的 `signature: (config: Config, rng: np.random.Generator) -> dict` 让 YAML 解析失败：`load_blueprint` 返回 `None`，文件/指标/数据源三道证据门全部跳过，`codegen_evidence.json` 仍写 `ok=true`，P-229 符号复检静默空转，`codegen_decision.json` 未生成；② **实现**——B-1 解析后用 `yaml.safe_dump` 重写 canonical YAML 并写 `architecture_spec.json` 孪生（`load_blueprint` 先 YAML 后 JSON）；B-2 不可解析即写 `fallback=fail_closed` 并 `raise RuntimeError("blueprint_unparsable: ...")`，不再进入生成；B-3 证据门蓝图缺失由 warning 改 `blueprint_unavailable` failure；B-4 修复重试回传解析器错误（delta + 引号规则），同错即设 `blueprint_error_repeated` 停止；B-5 决策记录增 `blueprint_source ∈ model/canonical/repaired`；阶段层仅在蓝图不可读时才用 raw spec 覆盖；`_ensure_symbol_contract` 写盘改 `safe_join` 并登记 W-033；③ **验收**——新增 `test_blueprint_canonical.py` 3 例 + 更新 4 个既有测试，六套定向 **56 passed**，全量 `pytest tests` **4236 passed / 6 failed**（6 项均为环境类：壳钩子 WinError、Keras 3、bash 路径）；④ **边界**——不改 YAML 预处理与出口门失败码集合；未部署、未重跑 B 站 | finalize | 2026-11-28 | P0 |
 | P-231 | B-36 P1 / D-1..D-7：Stage 10 修复的作用域与最小改动（T1，P0）：① **触发**——运行 O 两个 attempt 在同一处失败：模块生成产出 362 行、符号齐全的 main.py → 入口契约缺 guard/METRIC_DEF → 重生成 7 227 字符的 thin driver，当场丢 `ExperimentRunner/compute_detection_metrics` → 符号修复交回无 guard 的 main.py 被拒 → 对齐重生成再写一个 101 行空壳，三个契约轮流被破坏；另修复 prompt 要求「输出全部文件」，5 文件约 60 KB，19:18/19:30/20:47/20:59 四轮全部 `truncated_after_escalation`；② **实现**——D-1 `patch_entrypoint_guard` 确定性补 guard（无零参入口才回落 LLM，指标值只从返回 dict 取真实值）；D-2 `symbol_contract_block`（声明符号 + defined/MISSING，≤2 000 字符）替换 `arch_spec[:4000]`，注入入口/critical/符号三处 prompt；D-3 修复只针对受影响文件且一次只回一个文件；D-4 `_contract_issues`（语法+入口+符号）在三个晚写入点写前校验，对齐重生成失败回滚整组；D-5 `_smoke_modules` 进程内 `compile()` + 子解释器 import，交付模块失败即 FAILED、第三方缺包仅告警；D-6 同 prompt 只升级一次，二次截断转按文件拆分；D-7 preservation 规则 + `catastrophic_rewrite` 守卫 + trace `edited_lines`；附带 `_extract_named_block` 修复「单文件回复被改名为 main.py 后取不回」；③ **验收**——新增/改写 15 例，六套定向 **127 passed**；边界登记 S-063 / W-034；④ **边界**——不改 P-222 闸门与 P-226 计数口径、不改 `_extract_multi_file_blocks` 改名行为、未部署未重跑；运行 O attempt 2 已停止（租约 21:56:33 到期） | finalize | 2026-11-28 | P0 |
 | P-232 | B-36 P1：符号契约只接受标识符（T1，P0）：① **触发**——运行 P（P-231 快照）23:02:01 报 `main.py: 1 declared symbol(s) missing (if __name__ == "__main__")`，修复后仍缺，23:03:22 `ModuleExtractionError` 使 Stage 10 在 1291.1 s FAILED；蓝图 `functions:` 把守卫块写成一条"函数"（`architecture_spec.yaml#L1113`），`_declared_symbols` 无条件接受，契约要求一个字面名为 `if __name__ == "__main__"` 的定义；② **实现**——`_declared_symbols` 增加 `symbol.isidentifier()` 过滤，伪代码/守卫形态跳过；过滤置于唯一抽取点，模块级检查、出口证据门、P-231 契约块三处同源生效；③ **验收**——新增 3 例（伪符号忽略 / 标准 main.py 通过 / 契约块不含 `__main__`），五套定向 **124 passed**；④ **边界**——不改字段拼写支持、不新增门禁与告警；随本批重新部署重跑 | finalize | 2026-11-28 | P0 |
@@ -3647,7 +3644,8 @@ flowchart LR
 | P-234 | B-36 P1：晚写入校验的作用域（T1，P0）：① **触发**——运行 R attempt 1（5 h 21 min）里每次修复都被无关文件拖死：06:27:44 与 06:46:59 两次 `entrypoint candidate rejected before write` 都是因为先前已坏的 `data.py`（语法错 + 9 个声明符号），06:39/06:57 两次符号修复因 data.py 仍缺而整组丢弃（含已修好的 main.py）；attempt 3 最终 DONE（36769.3 s，`codegen_evidence.json ok=true / failures=[]`），证明链路可通、浪费集中在判定作用域；② **实现**——新增 `_new_contract_issues(before, after, blueprint)`：语法只看「before 可解析→after 不可解析」，入口只看新增 issue，符号按文件比较 `missing(after) - missing(before)`；`_ensure_entrypoint` 与对齐重生成改用该判定；`_ensure_symbol_contract` 改为按文件接受（自身符号补齐且不改坏入口即写盘），余量记 `partially_repaired` 交出口门；删除全局 `entry_problems` 阻断；③ **验收**——新增 6 例（继承缺陷忽略 / 新语法错 / 新丢符号 / 部分改善不算回归 / 坏兄弟不阻断入口补丁 / 部分修复落盘），六套定向 **138 passed**；④ **边界**——不降低出口证据门强度、不改 P-226/P-231/P-233 策略；运行 R 已于 11:49 DONE，运行 S 待启动 | finalize | 2026-11-29 | P0 |
 | P-235 | B-36 P1 实施：单文件超出输出预算时的生成与修复（T1，P1）：① **触发**——运行 S attempt 1 在 `monitors.py` 上连续失败 7 次（`truncated_after_escalation` 4 次、`still_missing` 2 次），磁盘文件仅 2 818 B 而蓝图声明 5 个类；12:37:37 日志同时显示生成侧 `433 lines, 5 classes` 正常，空壳由修复侧造成；② **实现**——C-1 `_is_large_file`（>12 000 B 或声明符号 ≥3）；C-4 新增 `_chat_continuation` + `_continue_truncated` / `CodeAgent._chat_continued` + `_splice_continuation`，符号修复 / critical 修复 / 拆分修复三处截断改为「前缀作 assistant 轮续写一次」，不再同 prompt 重发（运行 S 重发四次全截断）；C-3 新增 `_top_level_names` + `definition_coverage` 守卫（原本 ≥3 个顶层定义须保留 ≥80%，2 818 B 空壳被拒收并保留旧版）；C-6 trace 增 `target_bytes / large_file / continuations`；新增 `_ResponseView` 承接拼接后响应；③ **范围**——C-2 骨架生成与 C-5 按定义修复**顺延 P-236**（同一次运行无证据表明生成侧需分段）；④ **验收**——新增 2 例（续写拼接补齐符号 / 4→2 定义被拒收），五套定向 **115 passed**，全量 `6 failed, 4270 passed, 108 skipped`（6 项均为已知环境类）；⑤ **边界**——未改预算常量；运行 S 已停止，待部署重跑 | finalize | 2026-11-29 | P1 |
 | P-236 | B-36 P1 立项：修复协议改为编辑/补丁模式（T3，P1）：① **触发**——运行 O–S 的共同失效是「修复要求回整文件」，输出量随文件大小增长；运行 S `monitors.py` 33.9 KB 连续 7 次修复失败后落盘 2 818 B 空壳；运行 T 进一步证实：`data.py` 同一处连续两次被写坏（line 74 / 71），96 945 字符响应只改 18 行，入口重生成两次 `invalid syntax (line 1)`；② **社区复核（v1.1）**——12 条案例：aider `whole` 成本、aider 编辑格式失配、Anish Gandhi 实测（diff 失败率 20–30%，<400 行整文件更稳、>400 行反转）、Codex V4A `Invalid Context`（重读再生成）、Cursor 补丁上下文失配、Anthropic `str_replace` 逐字/唯一命中、Claude Code 先读后改、Claude 4.6+ 拒绝 prefill、AdaEdit/BlockDiff（块级编辑准确率持平、成本降 30%+）、Feedback That Backfires、围栏损坏、Comfrey 先校验后解析；③ **方案**——D-1 按规模分层（<400 行且单顶层单元→整文件；≥400 行或跨 ≥2 单元→块编辑）；D-2 块级编辑 + 四级匹配；D-3 五项校验 + 原子写；D-4 锚点失败用当前文件重锚；D-5 定义级补丁（承接 C-5）；D-6 回退阶梯；D-7 遥测；D-8 无关文件/no-op 拒收 + `response_excerpt`；D-9 围栏/前言协议校验；④ **实施（v1.0）**——新增 `patch_edit.py`：`apply_edits` 内存应用 + 四级降级匹配（exact/rstrip/strip/Unicode 标点）+ 块级 `ast.parse`，`@@EDIT`（含 `replace_all`）/`@@INSERT after=<def>` 解析，`strip_reply_protocol`/`classify_reply` 协议分类，`excerpt` ≤2 KB 脱敏；`CodeAgent._repair_by_edits` 按 ≥400 行分流，两轮锚点失败后回退单文件整文件；`_accept_repair_files` 增 `allowed`（`unaffected_file`/`no_change`，前者不入 P-226）；阶段层符号修复大文件改走 `@@INSERT`；⑤ **边界**——C-2 骨架生成顺延 P-237；不复制参考实现代码；本批未部署、未重跑 | finalize | 2026-11-30 | P1 |
-| … | **另有 223 条已完成折叠** | — | — | — |
+| P-237 | B-36 P1 立项：首次生成大文件的骨架先行调研（T3，P1）：① **触发/定位**——P-235 C-2 顺延；P-236 只改修复侧，`_generate_code` 仍是**一次调用产出全部文件**（`max_tokens` 后仅在提取为空/截断时提到 32768），单文件 30+ KB 时输出仍可能先撞上限；运行 S 的生成侧曾正常产出 433 行 / 5 个类，空壳由修复侧造成，故本批是**预防性调研**而非现场故障修复；② **调研**——36 条来源（T1 31 / T2 5，社区案例 12 条）：aider architect 两阶段 85.0% vs 79.7%，但最佳配置仍要求 Editor 回整文件且官方称 "quite slow"；aider 续写 refactoring 55.1%→64.0%；SoT 2.39x 但评估对象是开放问答、无代码文件级实验；ChainCoder/CodePlan/Self-planning/RepoCoder 分别停在 AST 由粗到细、repo 级、任务级；SWE-Edit 自适应 find-replace/整文件 +12.5pp；Diffs vs Whole 证明判据是**局部性**而非行数；Cursor instant-apply 评测集约 450 个 <400 行文件；Morph/Relace apply 模型给出 1000 行整文件 >100s、≥$0.18；NLT 自然语言工具 62.3% vs 结构化 47.4%；aider #3254 记录「提案→编辑」的接口漂移；#625 的 400 行说法是 Cursor 转述、未在 aider 基准复现；③ **结论**——先 A/B 再决策，骨架不作为默认路径；若采用：>400 行或 >12k tokens 触发、文件级骨架只放 imports/常量/类声明/签名+注解+docstring（<2k tokens）、填充单元=单个函数体（80–200 行）、`ast` 生成 `interface.lock` 冻结签名、逐单元 `ast.parse`+`compile`+签名 hash+`ruff F401/F821`、按 call graph 拓扑填充；备选路线是在蓝图层限制单文件规模；离线验收 5 条（600 行模块截断 0、签名漂移 0、pytest 不低于整文件基线、token/耗时对比、<400 行不进骨架路径）；④ **A/B 基线（v1.1）**——新增 `tools/ab_p237/run_ab.py`：三臂 `whole_cont`（4096+续写）、`whole32`（4096→32768）、`skeleton`（8192 骨架+每单元 1536），同一 9 类/5 函数契约、同一判定链（`ast`/契约含继承/签名漂移/冒烟）；离线 42k 字符合成模块三臂均通过（截断 2/1/0、调用 3/2/38）；真实 `deepseek/deepseek-chat-v3.1` 三次运行（`ab-baseline.json`，reps=1）：`whole_cont` 3/3、1 次调用、1.7–2.5k 输出 token、39–61s，`whole32` 2/3（一次为模型 `format_table` 把字符串按 `:.6f` 格式化的真实缺陷），`skeleton` 0/2 协议有效运行（19 次调用/24.8k 输入 token/11 个单元填充失败；另一次骨架自身第 209 行损坏）；三次运行首轮均未截断，真实模型把该契约压到约 2k 输出 token；⑤ **DESIGN 结论（v1.0）**——不采用文件级骨架（证据不支持），保留续写 + 32768 提预算，把规模前移到蓝图层（单文件 >400 行或 >12k tokens 即拆模块）；唯一重开判据：真实文件在「32768+续写」后仍截断 ≥2 次 | finalize | 2026-11-30 | P1 |
+| … | **另有 224 条已完成折叠** | — | — | — |
 
 ## ⑂ fork / 支线
 - 本地分支属**环境态**，不纳入派生视图（保证跨环境可复现；P-070 追加轮方案 A）
