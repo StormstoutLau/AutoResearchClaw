@@ -266,6 +266,58 @@ def _contract_issues(
     return list(dict.fromkeys(problems))
 
 
+def _parses(code: str) -> bool:
+    try:
+        ast.parse(code)
+    except SyntaxError:
+        return False
+    return True
+
+
+def _new_contract_issues(
+    before: dict[str, str],
+    after: dict[str, str],
+    blueprint: dict[str, Any] | None,
+) -> list[str]:
+    """P-234: contract problems *introduced* by a change.
+
+    Run R's attempt 1 rejected two valid ``main.py`` repairs because an
+    unrelated ``data.py`` was already syntactically broken and missing nine
+    declared symbols.  Blocking on inherited problems turns every later fix
+    into a no-op; only regressions should block a write.  Symbols are compared
+    per file so a partial improvement is never reported as a regression.
+    """
+    problems: list[str] = []
+    for name, code in sorted(after.items()):
+        if not name.endswith(".py") or not str(code).strip():
+            continue
+        try:
+            ast.parse(code)
+        except SyntaxError as exc:
+            if not _parses(before.get(name, "")):
+                continue  # already broken before this change
+            problems.append(
+                f"{name}: syntax error ({exc.msg}, line {exc.lineno})"
+            )
+    before_entry = set(_entrypoint_issues(before.get("main.py", "")))
+    for issue in _entrypoint_issues(after.get("main.py", "")):
+        if issue not in before_entry:
+            problems.append(f"main.py: {issue}")
+    if blueprint:
+        for name in sorted(set(before) | set(after)):
+            if not name.endswith(".py"):
+                continue
+            lost = sorted(
+                set(missing_symbols(blueprint, name, after.get(name, "")))
+                - set(missing_symbols(blueprint, name, before.get(name, "")))
+            )
+            if lost:
+                problems.append(
+                    f"symbol contract: {name} loses {', '.join(lost[:6])}"
+                )
+    return problems
+
+
 def _smoke_modules(
     files: dict[str, str], exp_dir: Path, *, timeout: int = 120,
 ) -> tuple[list[str], list[str]]:
@@ -451,10 +503,13 @@ def _ensure_entrypoint(
             )
             return files
 
-    # P-231 (D-4): validate the candidate on the whole file set before writing.
+    # P-231 (D-4) / P-234: validate the candidate before writing, but only
+    # reject issues the candidate *introduced*.  Run R's attempt 1 threw away
+    # two valid main.py repairs because an unrelated data.py was already
+    # broken, which cost 5 h 21 min.
     candidate = dict(files)
     candidate["main.py"] = code
-    problems = _contract_issues(candidate, blueprint)
+    problems = _new_contract_issues(files, candidate, blueprint)
     if problems:
         logger.error(
             "Stage 10: entrypoint candidate rejected before write (%s) — "
@@ -652,9 +707,20 @@ def _ensure_symbol_contract(
         if code is not None:
             repaired[name] = code
 
-    merged = _merge_repair_files(files, repaired)
+    # P-234: accept each repaired file on its own merits.  Run R's attempt 1
+    # threw away a fully repaired main.py because an unrelated data.py still
+    # missed nine symbols, so no fix could ever land.
+    accepted: dict[str, str] = {}
+    for name, code in repaired.items():
+        if missing_symbols(blueprint, name, code):
+            continue
+        if name == "main.py" and _entrypoint_issues(code):
+            continue
+        accepted[name] = code
+
+    merged = _merge_repair_files(files, accepted)
     remaining = check_symbol_contract(blueprint, merged)
-    if remaining:
+    if not accepted:
         detail = "; ".join(
             str(getattr(item, "detail", "")) for item in remaining
         )
@@ -663,8 +729,8 @@ def _ensure_symbol_contract(
                 stage_dir,
                 phase="symbol_contract",
                 reason="still_missing",
-                accepted=sorted(repaired),
-                rejected=sorted(affected - set(repaired)),
+                accepted=[],
+                rejected=sorted(affected),
                 extra={"remaining": detail},
             )
         except Exception:  # noqa: BLE001 - trace is best-effort
@@ -674,16 +740,30 @@ def _ensure_symbol_contract(
             detail,
         )
         return files
-    # P-231 (D-4): a symbol fix must not break the entrypoint contract —
-    # run O's 21:35 repair reply was rejected exactly this way.
-    entry_problems = _entrypoint_issues(merged.get("main.py", ""))
-    if entry_problems:
-        logger.error(
-            "Stage 10: symbol repair broke the entrypoint contract (%s) — "
-            "keeping the previous files",
-            "; ".join(entry_problems),
+    if remaining:
+        detail = "; ".join(
+            str(getattr(item, "detail", "")) for item in remaining
         )
-        return files
+        try:
+            _record_repair_trace(
+                stage_dir,
+                phase="symbol_contract",
+                reason="partially_repaired",
+                accepted=sorted(accepted),
+                rejected=sorted(affected - set(accepted)),
+                extra={"remaining": detail},
+            )
+        except Exception:  # noqa: BLE001 - trace is best-effort
+            logger.debug("could not record symbol summary", exc_info=True)
+        logger.warning(
+            "Stage 10: symbol contract partially repaired (%s); still "
+            "missing elsewhere: %s",
+            ", ".join(sorted(accepted)), detail,
+        )
+        repaired = accepted
+    # P-231 (D-4): a symbol fix must not break the entrypoint contract —
+    # P-234: the entrypoint contract is now checked per accepted file (above),
+    # so a pre-existing main.py problem elsewhere no longer voids the write.
     for name, code in repaired.items():
         try:
             exp_dir.mkdir(parents=True, exist_ok=True)
@@ -693,7 +773,8 @@ def _ensure_symbol_contract(
                 "Stage 10: could not write symbol repair for %s: %s", name, exc,
             )
     logger.info(
-        "Stage 10: symbol contract restored by targeted repair (%s)",
+        "Stage 10: symbol contract %s by targeted repair (%s)",
+        "partially restored" if remaining else "restored",
         ", ".join(sorted(repaired)),
     )
     return merged
@@ -2544,7 +2625,7 @@ def _execute_code_generation(
                         pm=_pm,
                         topic=config.research.topic,
                     )
-                    _regen_problems = _contract_issues(files, _bp)
+                    _regen_problems = _new_contract_issues(_before, files, _bp)
                     if _regen_problems:
                         logger.error(
                             "Stage 10: regen attempt %d rejected (%s) — "

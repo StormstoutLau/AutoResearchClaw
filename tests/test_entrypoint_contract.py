@@ -341,6 +341,71 @@ class TestSmokeModules:
         assert warnings and "import smoke" in warnings[0]
 
 
+class TestNewContractIssues:
+    """P-234: only regressions may block a late write."""
+
+    def test_inherited_problems_are_ignored(self) -> None:
+        before = {"data.py": "def broken(:\n"}
+        after = {"data.py": "def broken(:\n", "config.py": "X = 1\n"}
+        assert _code_generation._new_contract_issues(before, after, None) == []
+
+    def test_new_syntax_error_is_reported(self) -> None:
+        before = {"main.py": RUNNABLE_MAIN, "data.py": "def broken(:\n"}
+        after = {"main.py": "def main(:\n", "data.py": "def broken(:\n"}
+        problems = _code_generation._new_contract_issues(before, after, None)
+        assert any(p.startswith("main.py: syntax error") for p in problems)
+        assert not any("data.py" in problem for problem in problems)
+
+    def test_new_missing_symbol_is_reported(self) -> None:
+        blueprint = {
+            "files": [{
+                "name": "main.py",
+                "generation_order": 1,
+                "symbols": ["run"],
+            }],
+        }
+        problems = _code_generation._new_contract_issues(
+            {"main.py": "def run():\n    return 1\n"},
+            {"main.py": "X = 1\n"},
+            blueprint,
+        )
+        assert any("main.py loses run" in problem for problem in problems)
+
+    def test_partial_symbol_improvement_is_not_a_regression(self) -> None:
+        blueprint = {
+            "files": [{
+                "name": "main.py",
+                "generation_order": 1,
+                "symbols": ["run", "train"],
+            }],
+        }
+        assert _code_generation._new_contract_issues(
+            {"main.py": "X = 1\n"},
+            {"main.py": "def run():\n    return 1\n"},
+            blueprint,
+        ) == []
+
+
+class TestEntrypointWithBrokenSibling:
+    def test_preexisting_broken_module_does_not_block(self, tmp_path: Path) -> None:
+        llm = _FakeLLM([_fenced(RUNNABLE_MAIN)])
+        files = {
+            "main.py": "def run():\n    return 1\n",
+            "data.py": "def broken(:\n",
+        }
+        out = _ensure_entrypoint(
+            files,
+            llm=llm,
+            pm=PromptManager(),
+            topic="t",
+            metric="accuracy",
+            exp_dir=tmp_path,
+        )
+        assert entrypoint_issues(out["main.py"]) == []
+        assert (tmp_path / "main.py").is_file()
+        assert llm.calls == []
+
+
 class TestSynthesizeEntrypoint:
     def test_builds_driver_over_entry_function(self) -> None:
         code = synthesize_entrypoint(

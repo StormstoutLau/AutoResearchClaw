@@ -256,3 +256,37 @@ def test_one_request_per_affected_file(tmp_path: Path) -> None:
     assert "def set_seed" in out["main.py"]
     rows = [r for r in load_repair_trace(stage) if r["phase"] == "symbol_contract"]
     assert {row["file"] for row in rows} == {"data.py", "main.py"}
+
+
+def test_partial_symbol_repair_is_kept(tmp_path: Path) -> None:
+    """P-234: a file fixed on its own must land even if another still fails.
+
+    Run R's attempt 1 discarded a fully repaired main.py because data.py
+    still missed nine symbols; every later fix became a no-op.
+    """
+    stage = tmp_path / "stage-10"
+    (stage / "experiment").mkdir(parents=True)
+    (stage / "architecture_spec.yaml").write_text(
+        TWO_FILE_BLUEPRINT, encoding="utf-8",
+    )
+    llm = _SeqLLM([
+        _reply("data.py", PARTIAL_DATA),      # still missing build_features
+        _reply("main.py", FIXED_MAIN_ONE),    # this one is complete
+    ])
+
+    out = _ensure_symbol_contract(
+        {"main.py": BROKEN_MAIN_ONE, "data.py": PARTIAL_DATA},
+        stage_dir=stage,
+        exp_dir=stage / "experiment",
+        llm=llm,
+        pm=_PM(),
+        topic="t",
+    )
+
+    assert "def set_seed" in out["main.py"]
+    assert out["data.py"] == PARTIAL_DATA
+    written = (stage / "experiment" / "main.py").read_text(encoding="utf-8")
+    assert "def set_seed" in written
+    rows = load_repair_trace(stage)
+    assert rows[-1]["reason"] == "partially_repaired"
+    assert rows[-1]["accepted"] == ["main.py"]
