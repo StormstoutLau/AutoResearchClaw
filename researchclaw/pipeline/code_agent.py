@@ -108,6 +108,23 @@ _YAML_REPAIR_SUFFIX = (
     "- Keep the same keys, file names and generation_order values.\n"
 )
 
+_BLUEPRINT_SIZE_SUFFIX = (
+    "\n\n---\n"
+    "Your previous blueprint exceeds the single-file generation budget: one "
+    "answer must fit in one model response, and a file over {max_lines} lines "
+    "(~{max_tokens} output tokens) is truncated by the generator.\n"
+    "Oversized files:\n{offenders}\n"
+    "Re-emit the SAME blueprint as valid YAML only, with those files split.\n"
+    "Rules:\n"
+    "- Output exactly one ```yaml fenced block and nothing else.\n"
+    "- Keep every other file unchanged (name, generation_order, purpose).\n"
+    "- Split each oversized file into 2+ modules of at most {max_lines} lines "
+    "each (moving a class to its own module is a valid split).\n"
+    "- Give every new module `max_lines` (integer <= {max_lines}).\n"
+    "- Keep dependencies acyclic; imported modules come first in "
+    "generation_order.\n"
+)
+
 # B-34 M4: modules whose job is wiring/formatting rather than algorithm
 # design.  These get a lower thinking effort so the budget goes to code.
 _MECHANICAL_FILE_HINTS = (
@@ -122,6 +139,17 @@ _MECHANICAL_FILE_HINTS = (
     "io",
     "loader",
 )
+
+# P-238 (D-4 of arc-stage10-skeleton-generation): one model response must fit
+# one file.  P-237 measured ~400 lines as the practical ceiling before output
+# truncates; 12k output tokens is the token-side equivalent.  Exceeding either
+# at planning time is a split signal, never a hard gate (P-210 D-6).
+BLUEPRINT_MAX_FILE_LINES = 400
+BLUEPRINT_MAX_OUTPUT_TOKENS = 12_000
+# Estimator calibration for blueprints that omit ``max_lines``: a top-level
+# unit (class/function/method) costs ~12 lines, plus the pseudocode it carries.
+_ESTIMATED_LINES_PER_UNIT = 12
+_ESTIMATED_FILE_OVERHEAD = 20
 
 
 def _fold_trailing_colon_items(lines: list[str]) -> list[str]:
@@ -248,6 +276,68 @@ def _top_level_spans(code: str) -> list[tuple[str, int, int]]:
         for node in tree.body
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
     ]
+
+
+def _pseudocode_lines(value: Any) -> int:
+    """Non-empty lines of every ``pseudocode`` string in a file spec (P-238)."""
+    if isinstance(value, dict):
+        total = 0
+        for key, item in value.items():
+            if key == "pseudocode":
+                total += len(
+                    [line for line in str(item).splitlines() if line.strip()]
+                )
+            else:
+                total += _pseudocode_lines(item)
+        return total
+    if isinstance(value, list):
+        return sum(_pseudocode_lines(item) for item in value)
+    return 0
+
+
+def _declared_units(file_spec: dict[str, Any]) -> int:
+    """Top-level units a blueprint promises for one file (P-238)."""
+    units = 0
+    for key in ("classes", "functions"):
+        items = file_spec.get(key)
+        if not isinstance(items, list):
+            continue
+        units += sum(1 for item in items if isinstance(item, (dict, str)))
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            methods = item.get("methods")
+            if isinstance(methods, list):
+                units += sum(1 for m in methods if isinstance(m, (dict, str)))
+    methods = file_spec.get("methods")
+    if isinstance(methods, list):
+        units += sum(1 for item in methods if isinstance(item, (dict, str)))
+    for key in ("symbols", "required_symbols"):
+        items = file_spec.get(key)
+        if isinstance(items, list):
+            units += len(items)
+    return units
+
+
+def _estimate_module_lines(file_spec: dict[str, Any]) -> int:
+    """Estimated line count for one blueprint module (P-238).
+
+    A declared ``max_lines`` is the model's own estimate and wins; otherwise
+    the promise is priced from its class/function/method count plus the
+    pseudocode attached to them.
+    """
+    explicit = file_spec.get("max_lines")
+    try:
+        if explicit is not None:
+            return max(1, int(explicit))
+    except (TypeError, ValueError):
+        pass
+    return max(
+        1,
+        _ESTIMATED_FILE_OVERHEAD
+        + _ESTIMATED_LINES_PER_UNIT * _declared_units(file_spec)
+        + _pseudocode_lines(file_spec),
+    )
 
 
 @dataclass
@@ -587,6 +677,33 @@ class CodeAgent:
             # P-230 (B-1): replace the raw transport YAML with canonical
             # serialization so downstream gates can always parse it.
             self._write_canonical_blueprint(blueprint)
+            # P-238 (D-4): a file that cannot fit one response is split before
+            # any generation budget is spent.  Best-effort only.
+            if self._cfg.sequential_generation:
+                signals = self._blueprint_size_signals(blueprint)
+                if signals:
+                    self._codegen_diag["oversize_planned"] = signals
+                    self._log_event(
+                        "  Blueprint over per-file budget: "
+                        + ", ".join(
+                            f"{s['file']} ~{s['est_lines']}L" for s in signals
+                        )
+                    )
+                    split_text, split_bp = self._split_oversized_blueprint(
+                        sp.system,
+                        sp.user,
+                        signals=signals,
+                        inputs_digest=_blueprint_inputs_digest(
+                            topic, exp_plan, metric,
+                        ),
+                        prompt_version=getattr(sp, "version", ""),
+                    )
+                    if split_bp is not None:
+                        arch_spec, blueprint = split_text, split_bp
+                        self._codegen_diag["blueprint_size_split"] = "applied"
+                    else:
+                        self._codegen_diag["blueprint_size_split"] = "failed"
+            self._write_blueprint_size(blueprint)
         else:
             self._log_event("  WARNING: Could not parse blueprint YAML")
 
@@ -659,6 +776,82 @@ class CodeAgent:
         self._blueprint_source = "repaired"
         self._write_canonical_blueprint(blueprint)
         self._log_event("  YAML repair parsed successfully")
+        return repaired, blueprint
+
+    def _split_oversized_blueprint(
+        self,
+        system: str,
+        user: str,
+        *,
+        signals: list[dict[str, Any]],
+        inputs_digest: str,
+        prompt_version: str,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Ask for one module split; keep the original on any failure (P-238).
+
+        The split is best-effort by design: P-210 D-6 made the line budget a
+        prompt hint, and P-237 D-4 only moves the size check earlier.  A
+        failed or still-oversized split must leave the blueprint untouched
+        rather than block generation.
+        """
+        self._codegen_diag["blueprint_size_split_attempted"] = True
+        offenders = "\n".join(
+            f"- {s['file']}: ~{s['est_lines']} lines" for s in signals
+        )
+        self._log_event(
+            "  Blueprint over the per-file budget — requesting a module split "
+            f"({len(signals)} file(s))"
+        )
+        try:
+            resp = self._chat(
+                system,
+                user
+                + _BLUEPRINT_SIZE_SUFFIX.format(
+                    max_lines=BLUEPRINT_MAX_FILE_LINES,
+                    max_tokens=BLUEPRINT_MAX_OUTPUT_TOKENS,
+                    offenders=offenders,
+                ),
+                max_tokens=32768,
+            )
+        except Exception as exc:  # noqa: BLE001 - split is best-effort
+            logger.warning("Blueprint size split call failed: %s", exc)
+            return "", None
+
+        text = str(getattr(resp, "content", "") or "")
+        match = re.search(r"```ya?ml\s*\n(.*?)(?:```|\Z)", text, re.DOTALL)
+        if match:
+            repaired = match.group(1).strip()
+        else:
+            repaired = text.strip()
+            anchor = re.search(r"^files:[ \t]*$", repaired, re.MULTILINE)
+            if anchor:
+                repaired = repaired[anchor.start():].strip()
+        if not repaired:
+            return "", None
+
+        blueprint = self._parse_blueprint(repaired)
+        if blueprint is None or not self._is_valid_blueprint(blueprint):
+            self._log_event("  Blueprint split did not parse — keeping original")
+            return "", None
+        remaining = self._blueprint_size_signals(blueprint)
+        if remaining:
+            # The model ignored the cap or split the wrong module.  Keeping
+            # the original is safer than shipping a rewrite that still cannot
+            # fit one response.
+            self._codegen_diag["oversize_after_split"] = remaining
+            self._log_event(
+                "  Blueprint split still oversized — keeping original"
+            )
+            return "", None
+
+        self._persist_blueprint(
+            repaired,
+            variant="size_split",
+            inputs_digest=inputs_digest,
+            prompt_version=prompt_version,
+        )
+        self._write_canonical_blueprint(blueprint)
+        self._log_event("  Blueprint split parsed successfully")
         return repaired, blueprint
 
     def _record_codegen_decision(
@@ -855,6 +1048,40 @@ class CodeAgent:
             f"source={self._blueprint_source})"
         )
 
+    def _write_blueprint_size(self, blueprint: dict[str, Any]) -> None:
+        """Persist planning/actual size telemetry (P-238 D-5 evidence)."""
+        payload: dict[str, Any] = {
+            "max_lines": BLUEPRINT_MAX_FILE_LINES,
+            "max_output_tokens": BLUEPRINT_MAX_OUTPUT_TOKENS,
+            "files": [
+                {
+                    "file": str(spec.get("name") or ""),
+                    "est_lines": _estimate_module_lines(spec),
+                }
+                for spec in blueprint.get("files", []) or []
+                if isinstance(spec, dict)
+            ],
+        }
+        for key in (
+            "oversize_planned",
+            "blueprint_size_split",
+            "oversize_after_split",
+            "oversize_actual",
+        ):
+            if key in self._codegen_diag:
+                payload[key] = self._codegen_diag[key]
+        try:
+            self._stage_dir.mkdir(parents=True, exist_ok=True)
+            path = self._stage_dir / "blueprint_size.json"
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            tmp.replace(path)
+        except OSError as exc:  # noqa: BLE001 - telemetry must not break codegen
+            logger.warning("could not record blueprint size telemetry: %s", exc)
+
     def _build_domain_context(self) -> str:
         """Build domain-specific context for injection into prompts.
 
@@ -1025,6 +1252,37 @@ class CodeAgent:
         except (TypeError, ValueError):
             value = int(self._cfg.file_max_lines)
         return max(40, value)
+
+    @staticmethod
+    def _blueprint_size_signals(
+        blueprint: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Files whose planned size cannot fit one generation response (P-238)."""
+        signals: list[dict[str, Any]] = []
+        for file_spec in blueprint.get("files", []) or []:
+            if not isinstance(file_spec, dict):
+                continue
+            name = str(file_spec.get("name") or "").strip()
+            if not name:
+                continue
+            lines = _estimate_module_lines(file_spec)
+            if lines > BLUEPRINT_MAX_FILE_LINES:
+                signals.append({"file": name, "est_lines": lines})
+        return signals
+
+    def _record_actual_module_size(self, file_name: str, code: str) -> None:
+        """Flag a generated module that blew the planned budget (P-238)."""
+        lines = code.count("\n") + (0 if code.endswith("\n") else 1)
+        tokens = (len(code) + 3) // 4
+        if (
+            lines > BLUEPRINT_MAX_FILE_LINES
+            or tokens > BLUEPRINT_MAX_OUTPUT_TOKENS
+        ):
+            self._codegen_diag.setdefault("oversize_actual", []).append({
+                "file": file_name,
+                "lines": lines,
+                "est_tokens": tokens,
+            })
 
     def _thinking_extra(self, file_name: str) -> dict[str, Any]:
         """Per-module thinking controls (B-34 M4).
@@ -1253,6 +1511,7 @@ class CodeAgent:
                     )
 
             generated_files[file_name] = code
+            self._record_actual_module_size(file_name, code)
 
             # B-33 L1 extension: a successful module used to be invisible in
             # steps.jsonl (only failures were journalled), so a 40-minute
@@ -1278,6 +1537,10 @@ class CodeAgent:
                 f"  {file_name}: {len(code.split(chr(10)))} lines, "
                 f"{len(code_memory[file_name].get('classes', []))} classes"
             )
+
+        # P-238: record what each module actually cost, so D-5's reopen
+        # criterion has evidence from real runs.
+        self._write_blueprint_size(blueprint)
 
         # Verify we have main.py
         # B-29: never promote another file to main.py — renaming config.py
