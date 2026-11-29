@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-large-file-generation-DESIGN
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-11-29
 depends: [arc-stage10-large-file-generation-RESEARCH]
@@ -9,6 +9,8 @@ upstream: arc-stage10-large-file-generation-RESEARCH
 ---
 
 # 设计：单文件超出输出预算时的生成与修复（P-235）
+
+> **v1.1（实施批）· 范围调整**：运行 S 的日志显示 `monitors.py: 433 lines, 5 classes`（12:37:37）——**生成阶段正常**，空壳是修复侧造成的（16:19 落盘仅 2 818 B）。因此实施批只落地 **C-1 判定 / C-3 覆盖校验 / C-4 续写 / C-6 遥测**；**C-2 骨架生成与 C-5 按定义修复顺延 P-236**，理由是同一次运行没有证据表明生成侧需要分段，先修已证实的失效面（修复把文件改空）与已证实的恢复手段（截断续写）。
 
 > 本批为立项批：只出方案与验收口径，不改代码。
 

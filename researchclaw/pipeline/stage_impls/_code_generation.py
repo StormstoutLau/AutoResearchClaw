@@ -38,6 +38,7 @@ from researchclaw.pipeline.step_journal import (
 )
 from researchclaw.pipeline._helpers import (
     StageResult,
+    _chat_continuation,
     _chat_with_prompt,
     _ensure_sandbox_deps,
     _extract_code_block,
@@ -63,6 +64,10 @@ from researchclaw.prompts import PromptManager
 from researchclaw.utils.paths import safe_join
 
 logger = logging.getLogger(__name__)
+
+# P-235 (C-1): a file above either threshold cannot round-trip in one reply.
+LARGE_FILE_BYTES = 12000
+LARGE_FILE_SYMBOLS = 3
 
 
 def _quarantine_stale(
@@ -552,6 +557,55 @@ def _missing_symbols_by_file(
     return missing
 
 
+def _is_large_file(code: str, symbols: list[str] | None = None) -> bool:
+    """P-235 (C-1): files whose whole-file round trip cannot fit one reply."""
+    if len(str(code or "")) > LARGE_FILE_BYTES:
+        return True
+    return len(symbols or ()) >= LARGE_FILE_SYMBOLS
+
+
+def _continue_truncated(
+    llm: LLMClient,
+    system: str,
+    prompt: str,
+    resp: Any,
+    *,
+    max_tokens: int = 32768,
+) -> tuple[Any, bool]:
+    """P-235 (C-4): splice a continuation onto a truncated reply.
+
+    Returns ``(merged_response, still_truncated)``.
+    """
+    partial = str(getattr(resp, "content", "") or "")
+    cont = _chat_continuation(
+        llm, system, prompt, partial, max_tokens=max_tokens,
+    )
+    text = partial + str(getattr(cont, "content", "") or "")
+    still = bool(getattr(cont, "truncated", False)) or (
+        getattr(cont, "finish_reason", "") == "length"
+    )
+    merged = _ResponseView(
+        content=text,
+        truncated=still,
+        finish_reason="length" if still else "stop",
+        model=str(getattr(cont, "model", "") or ""),
+        prompt_tokens=int(getattr(resp, "prompt_tokens", 0) or 0)
+        + int(getattr(cont, "prompt_tokens", 0) or 0),
+        completion_tokens=int(getattr(resp, "completion_tokens", 0) or 0)
+        + int(getattr(cont, "completion_tokens", 0) or 0),
+        total_tokens=int(getattr(resp, "total_tokens", 0) or 0)
+        + int(getattr(cont, "total_tokens", 0) or 0),
+    )
+    return merged, still
+
+
+class _ResponseView:
+    """Minimal stand-in for an LLM response after continuation splicing."""
+
+    def __init__(self, **fields: Any) -> None:
+        self.__dict__.update(fields)
+
+
 def _valid_single_file(name: str, code: str) -> bool:
     """Syntax + entrypoint validation for a single per-file repair reply."""
     if not str(code or "").strip():
@@ -608,19 +662,23 @@ def _repair_one_file_for_symbols(
         f"4. Output ONLY `{name}` as one ```filename:{name}``` block\n"
     )
     system = pm.system("code_generation")
+    _large = _is_large_file(files[name], symbols)
     resp = _chat_with_prompt(llm, system, prompt, max_tokens=16384)
     truncated = bool(getattr(resp, "truncated", False)) or (
         getattr(resp, "finish_reason", "") == "length"
     )
+    continuations = 0
     if truncated:
+        # P-235 (C-4): continue the partial reply instead of resending the
+        # same prompt — run S re-sent it four times and truncated each time.
         logger.warning(
-            "Stage 10: symbol repair for %s truncated — escalating to 32768",
-            name,
+            "Stage 10: symbol repair for %s truncated — continuing from %d "
+            "chars", name, len(str(getattr(resp, "content", "") or "")),
         )
-        resp = _chat_with_prompt(llm, system, prompt, max_tokens=32768)
-        truncated = bool(getattr(resp, "truncated", False)) or (
-            getattr(resp, "finish_reason", "") == "length"
+        resp, truncated = _continue_truncated(
+            llm, system, prompt, resp, max_tokens=32768,
         )
+        continuations = 1
     code = None
     if not truncated:
         # P-231: a reply without the requested ``filename:`` marker (or a
@@ -645,7 +703,12 @@ def _repair_one_file_for_symbols(
                 else "repaired" if code
                 else "unusable_reply"
             ),
-            extra={"missing": {name: symbols}},
+            extra={
+                "missing": {name: symbols},
+                "target_bytes": len(files[name]),
+                "large_file": _large,
+                "continuations": continuations,
+            },
         )
     except Exception:  # noqa: BLE001 - trace is best-effort
         logger.debug("could not record symbol repair", exc_info=True)

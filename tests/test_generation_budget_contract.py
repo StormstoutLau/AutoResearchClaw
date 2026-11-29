@@ -503,6 +503,82 @@ class TestBlueprintMetricPropagation:
         )
 
 
+class _ContinuationLLM(_FakeLLM):
+    """First reply is truncated; later calls are continuations."""
+
+    def chat(self, messages, **kwargs):  # noqa: ANN001, ANN003
+        resp = super().chat(messages, **kwargs)
+        if len(self.calls) == 1:
+            resp.truncated = True
+            resp.finish_reason = "length"
+        return resp
+
+
+class TestContinuationOnTruncation:
+    """P-235 (C-4): continue the partial reply instead of resending it."""
+
+    def test_continuation_stitches_partial_and_tail(self, tmp_path: Path) -> None:
+        prefix = "```filename:data.py\ndef load_data():\n    return 1\n"
+        tail = "\n\ndef build_features():\n    return 2\n```\n"
+        llm = _ContinuationLLM([prefix, tail])
+        agent = _agent(tmp_path, llm)
+
+        fixed, rejected = agent._repair_files_individually(
+            {"data.py": "def load_data():\n    return 0\n"},
+            {"data.py"}, "issue", "", None,
+        )
+
+        assert set(fixed) == {"data.py"}
+        assert "build_features" in fixed["data.py"]
+        assert rejected == {}
+        second = llm.calls[1]
+        assert second["messages"][1]["role"] == "assistant"
+        assert second["messages"][1]["content"] == prefix
+        assert "Continue" in second["messages"][2]["content"]
+
+
+class TestDefinitionCoverageGuard:
+    """P-235 (C-3): a hollowed module is rejected even if the lines survive."""
+
+    def test_lost_definitions_are_rejected(self, tmp_path: Path) -> None:
+        before = (
+            "def alpha():\n"
+            "    return 1\n"
+            "\n\n"
+            "def beta():\n"
+            "    return 2\n"
+            "\n\n"
+            "def gamma():\n"
+            "    return 3\n"
+            "\n\n"
+            "def delta():\n"
+            "    return 4\n"
+        )
+        # Two verbose functions keep the line count above 50% but drop half the
+        # top-level definitions.
+        after = (
+            "def alpha():\n"
+            "    value = 1\n"
+            "    value += 1\n"
+            "    return value\n"
+            "\n\n"
+            "def beta():\n"
+            "    value = 2\n"
+            "    value += 1\n"
+            "    return value\n"
+        )
+        llm = _FakeLLM([_named("data.py", after)])
+        agent = _agent(tmp_path, llm)
+
+        out = agent._repair_critical_issues(
+            {"data.py": before}, ["[data.py] issue"], "t", "p", "m", "",
+        )
+
+        assert out["data.py"] == before
+        trace = load_repair_trace(tmp_path)
+        assert "definition_coverage" in trace[-1]["rejected_reasons"]["data.py"]
+
+
 def _named(name: str, code: str) -> str:
     """A repair reply with an explicit filename marker."""
     return f"```filename:{name}\n{code}```\n"

@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 from researchclaw.config import CodeAgentConfig
@@ -202,6 +203,37 @@ def _count_changed_lines(before: str, after: str) -> int:
         if (line.startswith("+") or line.startswith("-"))
         and not line.startswith(("+++", "---"))
     )
+
+
+def _splice_continuation(partial: str, cont: Any) -> tuple[Any, bool]:
+    """P-235 (C-4): merge a continuation onto the truncated prefix."""
+    text = str(partial or "") + str(getattr(cont, "content", "") or "")
+    still = bool(getattr(cont, "truncated", False)) or (
+        getattr(cont, "finish_reason", "") == "length"
+    )
+    merged = SimpleNamespace(
+        content=text,
+        truncated=still,
+        finish_reason="length" if still else "stop",
+        model=str(getattr(cont, "model", "") or ""),
+        prompt_tokens=int(getattr(cont, "prompt_tokens", 0) or 0),
+        completion_tokens=int(getattr(cont, "completion_tokens", 0) or 0),
+        total_tokens=int(getattr(cont, "total_tokens", 0) or 0),
+    )
+    return merged, still
+
+
+def _top_level_names(code: str) -> set[str]:
+    """Top-level class/function names defined by one module (P-235 C-3)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    return {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    }
 
 
 @dataclass
@@ -1768,13 +1800,19 @@ class CodeAgent:
                 resp = self._chat(sys_prompt, prompt, max_tokens=16384)
             else:
                 raise
+        _continuations = 0
         if getattr(resp, "truncated", False) or (
             getattr(resp, "finish_reason", "") == "length"
         ):
-            # A truncated repair reply usually ends mid-string; one retry at
-            # the module budget is cheaper than merging broken code.
-            self._log_event("  Repair response truncated — retrying with 32768")
-            resp = self._chat(sys_prompt, prompt, max_tokens=32768)
+            # P-235 (C-4): continue the partial reply instead of resending the
+            # same prompt — run S re-sent it four times and truncated each time.
+            self._log_event("  Repair response truncated — continuing")
+            _partial = str(getattr(resp, "content", "") or "")
+            _cont = self._chat_continued(
+                sys_prompt, prompt, _partial, max_tokens=32768,
+            )
+            resp, _ = _splice_continuation(_partial, _cont)
+            _continuations = 1
 
         # P-228 (G-4): still truncated after the escalation means the budget
         # is exhausted by reasoning, not by visible output.  Treat the round
@@ -1842,6 +1880,8 @@ class CodeAgent:
             _extra["rejected_reasons"] = rejected_reasons
         if _split_mode:
             _extra["split_per_file"] = sorted(affected_files)
+        if _continuations:
+            _extra["continuations"] = _continuations
         if fixed:
             # P-231 (D-7): minimal-edit reading — how much each accepted file
             # actually changed.  A value far above the issue count means the
@@ -1923,10 +1963,12 @@ class CodeAgent:
                 getattr(resp, "finish_reason", "") == "length"
             )
             if truncated:
-                resp = self._chat(system, prompt, max_tokens=32768)
-                truncated = bool(getattr(resp, "truncated", False)) or (
-                    getattr(resp, "finish_reason", "") == "length"
+                # P-235 (C-4): continue the partial reply rather than resend.
+                _partial = str(getattr(resp, "content", "") or "")
+                _cont = self._chat_continued(
+                    system, prompt, _partial, max_tokens=32768,
                 )
+                resp, truncated = _splice_continuation(_partial, _cont)
             if truncated:
                 rejected[name] = "truncated_after_escalation"
                 continue
@@ -2008,6 +2050,18 @@ class CodeAgent:
                 rejected[name] = (
                     f"catastrophic_rewrite: kept {len(after_lines)}/"
                     f"{len(before_lines)} non-blank lines"
+                )
+                continue
+            # P-235 (C-3): line count alone misses a hollowed file whose
+            # remaining code is verbose.  A module that had several top-level
+            # definitions must keep at least 80% of them (run S shipped
+            # monitors.py as 2.8 KB with 0 of 5 classes).
+            before_top = _top_level_names(before_code)
+            after_top = _top_level_names(code)
+            if len(before_top) >= 3 and len(after_top) * 5 < len(before_top) * 4:
+                rejected[name] = (
+                    f"definition_coverage: kept {len(after_top)}/"
+                    f"{len(before_top)} top-level definitions"
                 )
                 continue
             accepted[name] = code
@@ -2478,6 +2532,32 @@ class CodeAgent:
         if extra_body:
             kwargs["extra_body"] = extra_body
         return self._llm.chat(**kwargs)
+
+    def _chat_continued(
+        self,
+        system: str,
+        user: str,
+        partial: str,
+        *,
+        max_tokens: int = 32768,
+    ) -> Any:
+        """P-235 (C-4): ask for the remainder of a truncated reply."""
+        self._calls += 1
+        messages = [
+            {"role": "user", "content": user},
+            {"role": "assistant", "content": str(partial or "")},
+            {
+                "role": "user",
+                "content": (
+                    "Your previous response was cut off by the output limit. "
+                    "Continue from exactly where it stopped and output ONLY "
+                    "the remaining text. Do not repeat what you already wrote."
+                ),
+            },
+        ]
+        return self._llm.chat(
+            messages=messages, system=system, max_tokens=max_tokens,
+        )
 
     def _get_or_create_sandbox(self) -> _SandboxLike:
         """Lazily create a single sandbox instance for all validation runs."""

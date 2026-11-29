@@ -865,6 +865,38 @@ def _chat_with_prompt(
     raise last_exc  # type: ignore[misc]  # unreachable but satisfies type checker
 
 
+def _chat_continuation(
+    llm: LLMClient,
+    system: str,
+    user: str,
+    partial: str,
+    *,
+    max_tokens: int | None = None,
+) -> Any:
+    """P-235 (C-4): continue a truncated reply instead of resending it.
+
+    Resending the same prompt at a larger budget is expected to stop at the
+    same place once the model's reasoning dominates; production engines hand
+    the partial answer back as an assistant turn and ask for the remainder.
+    """
+    messages = [
+        {"role": "user", "content": user},
+        {"role": "assistant", "content": str(partial or "")},
+        {
+            "role": "user",
+            "content": (
+                "Your previous response was cut off by the output limit. "
+                "Continue from exactly where it stopped and output ONLY the "
+                "remaining text. Do not repeat what you already wrote."
+            ),
+        },
+    ]
+    kwargs: dict[str, Any] = {"system": system}
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
+    return llm.chat(messages, **kwargs)
+
+
 def detect_data_origin(run_dir: Path, config: object | None = None) -> str:
     """Classify where a run's experiment numbers came from.
 
