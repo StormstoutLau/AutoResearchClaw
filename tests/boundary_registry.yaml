@@ -643,6 +643,16 @@ subprocess_calls:
     owner: P-106
     expires: null
 
+  - id: S-064
+    relpath: researchclaw/pipeline/integration_probe.py
+    qualname: run_probe
+    ordinal: 1
+    category: A
+    env: inherit
+    reason: "P-242 integration probe via the host Python interpreter (sys.executable probe.py ...)"
+    owner: P-106
+    expires: null
+
 write_sites:
   - id: W-001
     relpath: researchclaw/experiment/code_agent.py
