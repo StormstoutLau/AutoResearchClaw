@@ -46,6 +46,11 @@ upstream: arc-stage10-context-limits-compaction-IMPLEMENTATION
 | C-20 | 未改 cost_log schema | `cost_tracker.py` 无改动 | ✅ |
 | C-21 | 未部署重跑 | 只提交代码与测试 | ✅ |
 | C-22 | 无网络依赖测试 | 所有新用例 monkeypatch `urlopen` | ✅ |
+| C-23 | 部署冒烟 | 端点限额 1M/65,536/8,192；阶梯三档；`__main__` 被过滤 | ✅ B 站实测 |
+| C-24 | Stage 10 跑通 | `status=done`、`codegen_evidence.ok=true`、产物 4 项 | ✅ 5575.8s |
+| C-25 | 遥测落地 | `llm_calls.jsonl` 31 行，含 3 次 65,536 调用 | ✅ |
+| C-26 | 台账落地 | `attempt_summary.json` 记录 46→12→2 与 stop-loss | ✅ |
+| C-27 | 部署期缺陷修复 | `__main__` 伪符号 + `filename:` 围栏各一例回归 | ✅ 66 passed |
 
 ## 4. 门禁
 

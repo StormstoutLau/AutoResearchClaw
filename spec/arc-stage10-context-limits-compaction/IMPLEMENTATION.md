@@ -62,8 +62,21 @@ upstream: arc-stage10-context-limits-compaction-DESIGN
 - 定向回归 200 passed / 9 skipped（code_agent、blueprint、repair、client、config）。
 - 全量回归 **6 failed / 4337 passed / 108 skipped**（4337 = 4303 基线 + 34 新增）；6 项均为已知环境类（Win32 shell hook、Keras 3 / tf-keras、bash 路径）。
 
-## 5. 边界
+## 5. 部署与 Stage 10 实跑（2026-11-30）
 
-- 未部署 B 站、未重跑 Stage 10。
+- B 站部署 7 个运行时文件（limits / telemetry / attempt_ledger / client / config / code_agent / codegen_evidence）。
+- 冒烟：解析端点 `1,048,576 / 65,536 / 8,192`，阶梯 `[8192, 32768, 65536]`，蓝图 `__main__` 不再计入符号。
+- Stage 10（`--from-stage CODE_GENERATION --to-stage CODE_GENERATION`）：21:38 启动，23:11 完成，**5575.8s，status=done**，`codegen_evidence.json` 为 `{"ok": true, "failures": []}`。
+- 现场读数（`llm_calls.jsonl`）：31 次调用；`max_tokens` 分布 8,192×11 / 32,768×7 / 65,536×3 / 16,384×5 / 4,096×3；`finish_reason=length` 13 次；prompt 41.3 万 tokens、completion 41.5 万 tokens。
+- 蓝图路径完整走完三档：8,192 截断 → 32,768 截断 → 65,536 成功（40,751 字符 / 7 文件），是 W-2 的直接证据。
+- `attempt_summary.json`：硬校验轮次问题数 46 → 12 → 2，随后在 `monitors.py` 触发 stop-loss；台账可读且未被注入 prompt。
+- 实跑暴露并修复两处门禁缺陷：
+  1. 蓝图把 `if __name__ == "__main__"` 记为名为 `__main__` 的函数，符号门要求它存在 → 任何正确的 main.py 都会失败；`_declared_symbols` 现过滤 `__main__`。
+  2. 入口重生成若按仓库的 `filename:main.py` 围栏作答，`_extract_code_block` 会把标记行当代码，报 `invalid syntax (line 1)`；`_generate_entrypoint` 现先用 `_extract_named_block`。
+- 本次入口在 attempt 2 成功（5,665 字符），未依赖第 2 项修复；但该修复针对的是同一可复现失败（attempt 1），保留为护栏。
+
+## 6. 边界
+
 - 未改 P-238 规划阈值、P-236 块编辑、P-235 续写。
 - 限额探测为启动后首次调用时的 5 秒 GET；端点不可达时该次进程内所有调用使用保守档。
+- 未把 Stage 10 之后的阶段（11+）纳入本批验收。
