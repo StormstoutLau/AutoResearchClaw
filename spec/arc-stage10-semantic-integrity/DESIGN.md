@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-semantic-integrity-DESIGN
 type: design
-version: 1.0
+version: 1.1
 status: in-review
 date: 2026-11-30
 depends: [arc-stage10-semantic-integrity-RESEARCH]
@@ -20,25 +20,26 @@ upstream: arc-stage10-semantic-integrity-RESEARCH
 | D-1 | 探针位于 `_smoke_modules` 之后、`evaluate_stage10_evidence` 之前；失败即 Stage 10 FAILED | 作为 warning / 只在 Stage 12 暴露 | 与 C-1..C-4 对应；等到 Stage 12 已浪费数小时 |
 | D-2 | 探针是**确定性脚本**，由 ARC 生成并放进沙箱执行；不调用 LLM | 让模型生成 selfcheck | 探针本身必须可信，且不能增加一次不确定输出 |
 | D-3 | 探针直接调用模块，不经过 `main.py` | 只跑入口 | 本次入口 `_try` 吞错；跑入口等于没跑（C-3/C-4） |
-| D-4 | 数据入口白名单：`get_dataset` / `load_dataset` / `make_dataset` / `build_dataset`；接受 Mapping 或 tuple(≥2) 并归一化 | 只认 `get_dataset` + dict | 生成侧 API 有常见变体；归一化成本低 |
+| D-4 | 数据入口白名单：`get_dataset` / `load_dataset` / `make_dataset` / `build_dataset`（亦接受 `get_/load_/make_/build_` + `dataset` 前缀组合）；**先试 `fn(config)` 再试 `fn()`**；接受 Mapping 或 tuple(≥2)，Mapping 原样透传 | 只认 `get_dataset` + dict | 生成侧 API 有常见变体；`config=None` 回退可能 import 不存在模块，故 config 优先 |
 | D-5 | 模型入口白名单：`train_model` / `fit_model` / `train`；接受 `(config, dataset)` 或 `(dataset,)`；返回 model 或 `(model, history)` | 只认一种签名 | 与 `summarize_modules` 现状对齐，减少误伤 |
-| D-6 | 监视器按**能力发现**：任意模块中同时有 `fit_calibration` 与 `score` 的类；只接受 `(config)` 构造 | 接受 `(window)` / 猜参数 | `(window)` 正是本次静默失败来源；兼容 shim 会把缺陷藏起来 |
+| D-6 | 监视器按**能力发现**：任意模块中同时有 `fit_calibration` 与 `score` 的类；**排除方法体纯 `raise`/`pass`/`...` 的抽象基类，且只取叶子类**；只接受 `(config)` 构造 | 接受 `(window)` / 猜参数 | `(window)` 是本次静默失败来源；抽象基类会让健康项目误报 |
 | D-7 | 探针用**降规模配置代理**（epochs≤2、samples≤256、seq_len≤16、window≤8），不修改项目文件 | 用原配置跑满 | 控制 180s 预算；代理只覆盖显式存在的属性 |
-| D-8 | 硬断言只有 4 条：数据集非 None 且形状合法、训练不抛且产出可调用模型、每个发现的 monitor 产出有限且非常数分数、总耗时 ≤180s | 断言 AUROC/指标质量 | 质量归 R-3；探针只证"能连起来" |
-| D-9 | 失败后**只做一轮**探针驱动修复（traceback + 形状信息作为 issues），修复后再探针一次 | 无限重试 / 不修复 | 与 P-226 stop-loss 一致；一轮足够区分"可修"与"结构性错误" |
+| D-8 | 硬断言 **5 项**（A-1..A-5，含时间预算）：数据集非 None 且形状合法、训练不抛且产出可调用模型、每个发现的 monitor 产出有限且非常数分数、总耗时 ≤180s | 断言 AUROC/指标质量 | 质量归 R-3；探针只证"能连起来" |
+| D-9 | 失败后**只做一轮**探针驱动修复（traceback + 形状信息作为 issues），修复后再探针一次；修复目标以 **affected-files 白名单**强制（数据/模型/监视器文件，禁止 `main.py`） | 无限重试 / 不修复 | 与 P-226 stop-loss 一致；文字约束不足以防绕过 |
 | D-10 | 探针结果写 `integration_probe.json` 并计入 artifacts | 只写日志 | 失败可回查；与 `codegen_evidence.json` 同级 |
 | D-11 | 没有 monitor 类时跳过 monitor 断言（warning） | 判失败 | 简单实验可以只有 data+train；但 data/train 仍必须成立 |
-| D-12 | 没有**任何**数据入口 → 硬失败 | 降级为 warning | 无法证明数据路径；本次 C-1 正是这一类 |
+| D-12 | 没有**任何**数据入口 → 先一轮 fail-with-repair（提示白名单/返回 Mapping）；仍缺失才结构失败 | 直接硬失败 / 降级 warning | 类式数据管线合法；直接判死会误伤 |
 
 ## 2. 探针契约
 
 ```text
 加载：sys.path.insert(0, exp_dir)，按 AST 扫描 *.py 的顶层名字
-数据：fn = 首个命中白名单的零参/一参函数；ds = fn() 或 fn(config)
-      ds 归一化为 {"X","y_next","cal_mask","test_mask",...}
+数据：fn = 首个命中白名单的函数；先 fn(config)，失败再 fn()
+      Mapping：原样透传（不合成、不重命名任何键）
+      tuple(≥2)：按位置映射 X=t[0]、y_next=t[1]；不补 mask
 训练：fn = 首个命中白名单的 (config, ds) / (ds,)
       model = fn(...)；若返回 tuple，取第一个
-监控：classes = 同时有 fit_calibration/score 的类（非可选文件）
+监控：classes = 同时有 fit_calibration/score、方法体非纯 raise/pass/... 的叶子类
       m = cls(probe_config)；m.fit_calibration(model, ds)；s = m.score(model, ds)
 ```
 
@@ -46,10 +47,10 @@ upstream: arc-stage10-semantic-integrity-RESEARCH
 
 | ID | 断言 | 判据 |
 |---|---|---|
-| A-1 | 数据集存在 | `ds is not None`；Mapping 或 tuple(≥2) 可归一化 |
-| A-2 | 数据形状合法 | `X.ndim==2`、`T≥64`、`D≥1`、全 finite；`len(y_next)==T`；cal/test mask 各 ≥1 True |
+| A-1 | 数据集存在 | `ds is not None`；Mapping 或 tuple(≥2) 可读取 |
+| A-2 | 数据形状合法 | `X.ndim==2`、`T≥min_samples`（默认 64，域可配）、`D≥1`、全 finite；`len(y_next)==T`；cal/test mask 各 ≥1 True（tuple 数据集无 mask → 见 §3） |
 | A-3 | 训练可执行 | 不抛异常；返回对象有 `forward`（或 tuple 首元素有） |
-| A-4 | 监视器可打分 | 每个类：构造/fit/score 不抛；`len(s)>0`、全 finite、`std(s)>0` |
+| A-4 | 监视器可打分 | 每个叶子类：构造/fit/score 不抛；`len(s)>0`、全 finite、`std(s)>0` |
 | A-5 | 时间预算 | 单步 ≤60s，总计 ≤180s |
 
 ### 2.2 明确不判（交给 R-3 或人类）
@@ -63,7 +64,10 @@ upstream: arc-stage10-semantic-integrity-RESEARCH
 
 | 情形 | 判定 | 理由 |
 |---|---|---|
-| `get_dataset` 返回 tuple | **接受**（归一化） | 常见 API，不构成缺陷 |
+| `get_dataset` 返回 tuple | **接受**（位置映射，不补 mask） | 常见 API，不构成缺陷 |
+| tuple 数据集 + 存在 monitor | **fail-with-repair**（要求返回 Mapping + masks） | monitor 契约需要 mask；探针不得合成键 |
+| 类式数据管线（无白名单函数） | **先修复提示**（见 D-12） | 合法写法；不直接判死 |
+| 抽象基类（`fit/score` 方法体仅 raise） | **跳过** | 不是可实例化的监视器 |
 | `train_model` 返回 `(model, history)` | **接受** | P-235 起既有约定 |
 | 模块名不是 `data.py`/`models.py` | **接受**（全目录 AST 扫描） | 拆分后文件名可变 |
 | 没有 monitor 类 | **跳过** A-4（warning） | 简单实验合法 |
@@ -88,7 +92,7 @@ probe fail
 ```
 
 - 修复轮不计入 `hard_validation_max_repairs`，单独 1 轮，避免与符号修复互相挤占。
-- 修复只允许改数据/模型/监视器文件；不得改 `main.py` 来绕过（探针不经过 main）。
+- 修复目标以 **affected-files 白名单**强制：数据/模型/监视器文件；`main.py` 与评测入口不在白名单内（探针不经过 main，改它无效）。
 
 ## 5. 与 R-2/R-3 的分工
 
@@ -110,9 +114,26 @@ probe fail
 | A-4 | 无 monitor 项目：probe 通过（warning），不误杀 |
 | A-5 | monitor 构造 `(window)`：probe 失败并给出契约提示，不静默 |
 | A-6 | 探针总耗时 ≤180s，且不写项目目录 |
+| A-7 | 带 `BaseMonitor`（方法体纯 raise）的项目：探针跳过基类，不报 `NotImplementedError` |
+| A-8 | Mapping 数据集：探针透传同一对象，monitor 能读到 `vol_proxy` 等原键（不新建键） |
 
 ## 7. 非目标
 
 - 不做 R-2（入口反吞异常）与 R-3（指标有效性）的判据。
 - 不评价科学正确性、不替代 Stage 11/12。
 - 不默认引入 jaxtyping/beartype（R-6 观察项）。
+
+## 8. 修订记录（v1.1，2026-12-01）
+
+异构复审提出 3 项 Major 与 5 项 Minor，本版处置：
+
+| 项 | 处置 |
+|---|---|
+| Mj-1 抽象基类误报 | D-6 / §2：排除纯 `raise`/`pass` 的抽象类，只取叶子类 |
+| Mj-2 合成键重演 C-3 | §2 / §3：Mapping 原样透传；tuple 只做位置映射、不补 mask |
+| Mj-3 类式管线误伤 | D-12 / §3：先一轮 fail-with-repair，仍缺失才结构失败 |
+| Mn-3 `T≥64` 属时序假设 | A-2 改为可配置 `min_samples`（默认 64） |
+| Mn-4 修复范围仅文字约束 | D-9 / §4：affected-files 白名单强制 |
+| Mn-5 ledger 截断首轮问题 | 记入 R-1 实现待办（`issues_count` 字段） |
+| O-3 断言计数不一致 | D-8 改为 5 项（A-1..A-5） |
+| O-4 零参回退可能炸出假错误 | D-4 明确 `fn(config)` 先于 `fn()` |

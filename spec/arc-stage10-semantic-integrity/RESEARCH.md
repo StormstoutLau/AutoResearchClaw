@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-semantic-integrity-RESEARCH
 type: design
-version: 1.0
+version: 1.1
 status: in-review
 date: 2026-11-30
 depends: [arc-stage10-context-limits-compaction-IMPLEMENTATION]
@@ -29,27 +29,28 @@ upstream: arc-stage10-context-limits-compaction-DESIGN
 
 ### 1.2 产物规模（蓝图 7 文件）
 
-| 文件 | 实际行数 | 蓝图估算 | 备注 |
+| 文件 | 实际行数（`wc -l`） | 蓝图估算 | 备注 |
 |---|---|---|---|
-| config.py | 74 | 80 | `Config` 仅属性容器 |
-| data.py | 341 | 230 | **`get_dataset` 无 return** |
-| models.py | 352 | 250 | readout 维度错误 |
-| monitors.py | 341 | 360 | GMM + KL 实现 |
-| monitors_adjoint.py | 333 | 380 | Fréchet + Hutchinson |
-| evaluate.py | 186 | 180 | AUROC/F1/延迟/误报 |
-| main.py | 115 | 280 | 被入口重生成缩成驱动器 |
+| config.py | 73 | 80 | `Config` 仅属性容器 |
+| data.py | 340 | 230 | **`get_dataset` 无 return** |
+| models.py | 351 | 250 | readout 维度错误 |
+| monitors.py | 340 | 360 | GMM + KL 实现 |
+| monitors_adjoint.py | 332 | 380 | Fréchet + Hutchinson |
+| evaluate.py | 185 | 180 | AUROC/F1/延迟/误报 |
+| main.py | 114 | 280 | 被入口重生成缩成驱动器 |
 | 合计 | **1,735** | 1,760 | 单文件均 ≤400 行 |
 
 ### 1.3 调用与成本（`llm_calls.jsonl`）
 
 | 输出档 | 调用 | 截断 | 耗时 | 平均输出 |
 |---|---|---|---|---|
+| 4,096 | 3 | **3** | 3.3 min | 4,096 |
 | 8,192 | 11 | 4 | 16.9 min | 5,960 |
 | 16,384 | 5 | **4** | 18.4 min | 16,034 |
 | 32,768 | 7 | 2 | 36.8 min | 25,717 |
 | 65,536 | 3 | 0 | 17.0 min | 25,373 |
 
-合计 31 次调用、LLM 时间 **92.6 分钟**（占总时长 99%）；蓝图 8k/32k 均截断，65k 成功（40,751 字符 / 7 文件）。
+合计 31 次调用（另含 200×1、1,024×1 的 preflight/辅助调用）、**13 次截断**、LLM 时间 **92.6 分钟**（占总时长 99%）；蓝图 8k/32k 均截断，65k 成功（40,751 字符 / 7 文件）。
 
 ### 1.4 修复与台账
 
@@ -183,3 +184,18 @@ exec-fix 只执行 `main.py` 并看退出码/stdout。由于 C-3 的吞异常设
 - 本批不写代码、不改门禁、不重跑 Stage 10。
 - 不把"指标非零"当作科学正确性证明。
 - 不引入新的运行时依赖（jaxtyping/beartype 仅在 R-6 评估）。
+
+## 8. 异构复审记录（2026-12-01）
+
+独立复审（换模型、重新取证）确认因果链与遥测可复现，同时发现 3 项 Major 与 5 项 Minor，已在本文件 v1.1 与 [DESIGN v1.1](./DESIGN.md) 修订：
+
+| 级别 | 项 | 处置 |
+|---|---|---|
+| Major | Mj-1 监视器发现会命中抽象基类（`BaseMonitor.fit_calibration/score` 方法体仅 `raise NotImplementedError`） | D-6：排除方法体纯 `raise`/`pass`/`...` 的抽象类，只取叶子类 |
+| Major | Mj-2 归一化若合成 dataset 键，会重演 C-3 | §2：Mapping 原样透传、不合成键；tuple 只做位置映射 |
+| Major | Mj-3 无白名单数据入口直接硬失败会误杀类式管线 | D-12：先 fail-with-repair 一轮，仍缺失才结构失败 |
+| Minor | 行数口径混用（`splitlines` vs `wc -l`） | §1.2 统一为 `wc -l` |
+| Minor | §1.3 漏 4,096 档，表内合计与正文不符 | §1.3 补行并加脚注 |
+| Minor | `T≥64` 是时序假设，表格类实验会误伤 | A-2 改为可配置 `min_samples` |
+| Minor | "修复不得改 `main.py`"仅是文字约束 | D-9 改为 affected-files 白名单强制 |
+| Minor | 台账 `MAX_ISSUES=12` 截断首轮 46 条问题 | 记入 R-1 实现待办（加 `issues_count`） |
