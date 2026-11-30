@@ -42,7 +42,7 @@ upstream: arc-stage10-context-budget-compaction-IMPLEMENTATION
 | C-16 | 工作项可执行 | W-1..W-7 均有落点与优先级 | ✅ DESIGN §1、IMPLEMENTATION §3 |
 | C-17 | 探针可执行 | A/B/C/D/E 有做法与门槛 | ✅ DESIGN §3 |
 | C-18 | 零代码改动 | `git diff` 仅文档/会话/PROGRESS | ✅ |
-| C-19 | 未跑探针 | 所有结论标注"待验证" | ✅ |
+| C-19 | 探针已跑 | A–E 全部执行，读数与局限记录在 IMPLEMENTATION §4 | ✅ 40 次调用 |
 | C-20 | 不与既有机制冲突 | 明确 P-238/P-235/P-236 优先 | ✅ D-8 |
 
 ## 4. 门禁
@@ -58,11 +58,19 @@ upstream: arc-stage10-context-budget-compaction-IMPLEMENTATION
 | repo_stats --check | 一致 |
 | pre-commit | 全绿 |
 
-## 5. 未完成（明确留待下一批）
+## 5. 探针核验（2026-11-30）
 
-- 65,536 输出探针（A1/A2）。
-- 输入预算探针（B1）。
-- 摘要等价物探针（C1）。
-- 长上下文位置探针（D1）。
-- 1M 实用边界（E1）。
-- 任何代码实现。
+| ID | 检查项 | 判据 | 结果 |
+|---|---|---|---|
+| C-21 | A 类可复现 | 真实蓝图与模块 prompt 各 3 次，65,536 档 0 截断 | ✅ A1 0/3、A2 0/3；32,768 为 2/3、3/3 |
+| C-22 | B 类可复现 | 同一修复轮 140k/250k/400k 字符 | ✅ 0 例 prompt-too-long；输出均在 8,192 截断 |
+| C-23 | C 类可复现 | 5 轮全历史 vs 摘要+最近 2 轮 | ✅ 25,350→11,048 tokens（−56%），契约 2/2 |
+| C-24 | D/E 类可复现 | 位置与规模读数 | ✅ D1 9/9 全命中；E1 78.3 万 tokens 539s |
+| C-25 | 原始记录可回查 | 调用级 JSONL + 聚合 JSON 入库 | ✅ `probes/calls.jsonl`、`probes/summary.json` |
+| C-26 | 零 pipeline 改动 | `git diff` 无 `researchclaw/` 变更 | ✅ 仅文档、探针工具与结果 |
+
+## 6. 未完成（明确留待下一批）
+
+- W-1..W-7 的任何代码实现。
+- 生产侧 thinking 参数下的输出长度分布复测。
+- 真实修复输入的 B1/C1 重放（当前输入未落盘，只能用合成上下文）。

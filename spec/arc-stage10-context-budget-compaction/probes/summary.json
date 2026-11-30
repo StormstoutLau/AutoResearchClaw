@@ -1,0 +1,823 @@
+{
+  "calls": 40,
+  "groups": {
+    "A1/max_32768": {
+      "n": 3,
+      "errors": 0,
+      "truncated": 2,
+      "truncation_rate": 0.667,
+      "prompt_tokens": [
+        2789,
+        2789,
+        2789
+      ],
+      "completion_tokens": [
+        31702,
+        32768,
+        32768
+      ],
+      "latency_sec": [
+        468.71,
+        492.06,
+        475.71
+      ],
+      "parse_ok_rate": 0.667,
+      "checks": [
+        {
+          "parse_ok": false,
+          "error": "ScannerError: mapping values are not allowed here\n  in \"<unicode string>\", line 80, column 25:\n            signature: (seed: int) -> None\n                            ^"
+        },
+        {
+          "parse_ok": true,
+          "files": 5,
+          "total_max_lines": 1610
+        },
+        {
+          "parse_ok": true,
+          "files": 8,
+          "total_max_lines": 2570
+        }
+      ]
+    },
+    "A1/max_65536": {
+      "n": 3,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        2789,
+        2789,
+        2789
+      ],
+      "completion_tokens": [
+        42429,
+        38409,
+        37543
+      ],
+      "latency_sec": [
+        606.31,
+        555.62,
+        548.66
+      ],
+      "parse_ok_rate": 1.0,
+      "checks": [
+        {
+          "parse_ok": true,
+          "files": 8,
+          "total_max_lines": 2460
+        },
+        {
+          "parse_ok": true,
+          "files": 8,
+          "total_max_lines": 2290
+        },
+        {
+          "parse_ok": true,
+          "files": 8,
+          "total_max_lines": 2390
+        }
+      ]
+    },
+    "A2/max_32768": {
+      "n": 3,
+      "errors": 0,
+      "truncated": 3,
+      "truncation_rate": 1.0,
+      "prompt_tokens": [
+        21201,
+        21201,
+        21201
+      ],
+      "completion_tokens": [
+        32768,
+        32768,
+        32768
+      ],
+      "latency_sec": [
+        443.46,
+        417.29,
+        440.71
+      ],
+      "parse_ok_rate": 0.667,
+      "checks": [
+        {
+          "parse_ok": true,
+          "lines": 549,
+          "classes": [
+            "BaseDriftMonitor",
+            "HiddenStateTauKLMonitor",
+            "FrechetAdjointStateMonitor",
+            "HierarchicalTauKLFrechetMonitor"
+          ],
+          "functions": [
+            "_to_numpy",
+            "_cfg_int",
+            "_cfg_float",
+            "_cfg_list",
+            "_fit_gaussian",
+            "_log_gaussian",
+            "_sample_gaussian",
+            "_gaussian_kl_from_params",
+            "gaussian_kl_mc",
+            "frechet_distance",
+            "first_sustained_crossing",
+            "zscore_series",
+            "_align_series",
+            "_basic_controls",
+            "_extract_states",
+            "_compute_pressure",
+            "_ridge_fit",
+            "_ridge_predict"
+          ],
+          "defs": 22,
+          "has_needle_symbol": false
+        },
+        {
+          "parse_ok": false,
+          "error": "SyntaxError: '(' was never closed (line 414)",
+          "lines": 414
+        },
+        {
+          "parse_ok": true,
+          "lines": 422,
+          "classes": [
+            "_GaussianMixture",
+            "_Ridge",
+            "BaseDriftMonitor",
+            "HiddenStateTauKLMonitor"
+          ],
+          "functions": [
+            "_as_np",
+            "_logsumexp",
+            "_fit_gmm_cached",
+            "gaussian_kl_mc",
+            "frechet_distance",
+            "first_sustained_crossing",
+            "zscore_series",
+            "_pad_end",
+            "_data_len",
+            "_infer_tau",
+            "_extract_states",
+            "_compute_adjoint_pressure"
+          ],
+          "defs": 16,
+          "has_needle_symbol": false
+        }
+      ]
+    },
+    "A2/max_65536": {
+      "n": 3,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        21201,
+        21201,
+        21201
+      ],
+      "completion_tokens": [
+        33187,
+        34978,
+        28726
+      ],
+      "latency_sec": [
+        425.03,
+        452.04,
+        362.02
+      ],
+      "parse_ok_rate": 1.0,
+      "checks": [
+        {
+          "parse_ok": true,
+          "lines": 802,
+          "classes": [
+            "_GaussianMixture",
+            "_Ridge",
+            "BaseDriftMonitor",
+            "HiddenStateTauKLMonitor",
+            "FrechetAdjointStateMonitor",
+            "HierarchicalTauKLFrechetMonitor",
+            "ControlAdjustedAdjointMonitor",
+            "MultiScaleDriftLocalizationMonitor",
+            "JointTauKLFrechetDiagnosisMonitor"
+          ],
+          "functions": [
+            "_as_2d_float",
+            "_align_series",
+            "_align_matrix",
+            "_safe_mean_std",
+            "_test_len",
+            "_calib_len",
+            "_fit_gmm_cached",
+            "gaussian_kl_mc",
+            "frechet_distance",
+            "first_sustained_crossing",
+            "zscore_series",
+            "_infer_tau",
+            "_compute_adjoint_pressure",
+            "_with_frechet_window"
+          ],
+          "defs": 23,
+          "has_needle_symbol": false
+        },
+        {
+          "parse_ok": true,
+          "lines": 761,
+          "classes": [
+            "BaseDriftMonitor",
+            "HiddenStateTauKLMonitor",
+            "FrechetAdjointStateMonitor",
+            "HierarchicalTauKLFrechetMonitor",
+            "ControlAdjustedAdjointMonitor",
+            "MultiScaleDriftLocalizationMonitor",
+            "JointTauKLFrechetDiagnosisMonitor"
+          ],
+          "functions": [
+            "_to_numpy",
+            "_as_2d",
+            "_state",
+            "_data_len",
+            "_align_series",
+            "_align_2d",
+            "_extract_states",
+            "_fit_gmm",
+            "_fit_gmm_cached",
+            "_sample_gmm",
+            "_logpdf_gmm",
+            "gaussian_kl_mc",
+            "frechet_distance",
+            "first_sustained_crossing",
+            "zscore_series",
+            "_compute_pressure",
+            "_ridge_fit",
+            "_ridge_predict"
+          ],
+          "defs": 25,
+          "has_needle_symbol": false
+        },
+        {
+          "parse_ok": true,
+          "lines": 608,
+          "classes": [
+            "BaseDriftMonitor",
+            "HiddenStateTauKLMonitor",
+            "FrechetAdjointStateMonitor",
+            "HierarchicalTauKLFrechetMonitor",
+            "ControlAdjustedAdjointMonitor",
+            "MultiScaleDriftLocalizationMonitor",
+            "JointTauKLFrechetDiagnosisMonitor"
+          ],
+          "functions": [
+            "_cfg",
+            "_np",
+            "_2d",
+            "_split",
+            "_extract_states",
+            "_compute_adjoint_pressure",
+            "_fit_gaussian",
+            "_mvn_logpdf",
+            "gaussian_kl_mc",
+            "frechet_distance",
+            "first_sustained_crossing",
+            "zscore_series",
+            "_ridge_fit",
+            "_ridge_predict"
+          ],
+          "defs": 21,
+          "has_needle_symbol": false
+        }
+      ]
+    },
+    "B1/140k": {
+      "n": 1,
+      "errors": 0,
+      "truncated": 1,
+      "truncation_rate": 1.0,
+      "prompt_tokens": [
+        50741
+      ],
+      "completion_tokens": [
+        8192
+      ],
+      "latency_sec": [
+        151.55
+      ],
+      "parse_ok_rate": 1.0,
+      "checks": [
+        {
+          "parse_ok": true,
+          "defines_tau_kl_eps": true,
+          "static_value": false,
+          "chars": 1026
+        }
+      ]
+    },
+    "B1/250k": {
+      "n": 1,
+      "errors": 0,
+      "truncated": 1,
+      "truncation_rate": 1.0,
+      "prompt_tokens": [
+        90239
+      ],
+      "completion_tokens": [
+        8192
+      ],
+      "latency_sec": [
+        171.42
+      ],
+      "parse_ok_rate": 1.0,
+      "checks": [
+        {
+          "parse_ok": true,
+          "defines_tau_kl_eps": true,
+          "static_value": false,
+          "chars": 299
+        }
+      ]
+    },
+    "B1/400k": {
+      "n": 1,
+      "errors": 0,
+      "truncated": 1,
+      "truncation_rate": 1.0,
+      "prompt_tokens": [
+        144863
+      ],
+      "completion_tokens": [
+        8192
+      ],
+      "latency_sec": [
+        156.03
+      ],
+      "parse_ok_rate": 1.0,
+      "checks": [
+        {
+          "parse_ok": true,
+          "defines_tau_kl_eps": true,
+          "static_value": false,
+          "chars": 226
+        }
+      ]
+    },
+    "C1/full_5_rounds": {
+      "n": 3,
+      "errors": 0,
+      "truncated": 3,
+      "truncation_rate": 1.0,
+      "prompt_tokens": [
+        1189,
+        1189,
+        1189
+      ],
+      "completion_tokens": [
+        8192,
+        8192,
+        8192
+      ],
+      "latency_sec": [
+        114.06,
+        115.52,
+        117.82
+      ],
+      "parse_ok_rate": 0.0,
+      "checks": [
+        {
+          "parse_ok": false,
+          "defines_drift_monitor": true,
+          "has_compute_score": false,
+          "references_tau_kl_bad": true,
+          "chars": 4146
+        },
+        {
+          "parse_ok": false,
+          "defines_drift_monitor": true,
+          "has_compute_score": true,
+          "references_tau_kl_bad": false,
+          "chars": 4403
+        },
+        {
+          "parse_ok": false,
+          "defines_drift_monitor": true,
+          "has_compute_score": true,
+          "references_tau_kl_bad": false,
+          "chars": 4223
+        }
+      ]
+    },
+    "C1/full_5_rounds_v2": {
+      "n": 2,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        25350,
+        25350
+      ],
+      "completion_tokens": [
+        14996,
+        14867
+      ],
+      "latency_sec": [
+        218.28,
+        206.2
+      ],
+      "parse_ok_rate": 1.0,
+      "checks": [
+        {
+          "parse_ok": true,
+          "defines_drift_monitor": true,
+          "has_compute_score": true,
+          "references_tau_kl_bad": false,
+          "chars": 3150
+        },
+        {
+          "parse_ok": true,
+          "defines_drift_monitor": true,
+          "has_compute_score": true,
+          "references_tau_kl_bad": false,
+          "chars": 2971
+        }
+      ]
+    },
+    "C1/summary_last2_v2": {
+      "n": 2,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        11048,
+        11048
+      ],
+      "completion_tokens": [
+        12386,
+        14450
+      ],
+      "latency_sec": [
+        179.85,
+        194.85
+      ],
+      "parse_ok_rate": 1.0,
+      "checks": [
+        {
+          "parse_ok": true,
+          "defines_drift_monitor": true,
+          "has_compute_score": true,
+          "references_tau_kl_bad": false,
+          "chars": 2661
+        },
+        {
+          "parse_ok": true,
+          "defines_drift_monitor": true,
+          "has_compute_score": true,
+          "references_tau_kl_bad": false,
+          "chars": 4116
+        }
+      ]
+    },
+    "C1/summary_plus_last2": {
+      "n": 3,
+      "errors": 0,
+      "truncated": 3,
+      "truncation_rate": 1.0,
+      "prompt_tokens": [
+        1039,
+        1039,
+        1039
+      ],
+      "completion_tokens": [
+        8192,
+        8192,
+        8192
+      ],
+      "latency_sec": [
+        116.38,
+        112.79,
+        120.08
+      ],
+      "parse_ok_rate": 0.0,
+      "checks": [
+        {
+          "parse_ok": false,
+          "defines_drift_monitor": false,
+          "has_compute_score": false,
+          "references_tau_kl_bad": true,
+          "chars": 4253
+        },
+        {
+          "parse_ok": false,
+          "defines_drift_monitor": true,
+          "has_compute_score": false,
+          "references_tau_kl_bad": false,
+          "chars": 3608
+        },
+        {
+          "parse_ok": false,
+          "defines_drift_monitor": false,
+          "has_compute_score": false,
+          "references_tau_kl_bad": true,
+          "chars": 4623
+        }
+      ]
+    },
+    "D1/head": {
+      "n": 3,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        126686,
+        126686,
+        126686
+      ],
+      "completion_tokens": [
+        35,
+        35,
+        35
+      ],
+      "latency_sec": [
+        72.01,
+        0.77,
+        0.77
+      ],
+      "parse_ok_rate": null,
+      "checks": [
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        },
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        },
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        }
+      ]
+    },
+    "D1/middle": {
+      "n": 3,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        127808,
+        127808,
+        127808
+      ],
+      "completion_tokens": [
+        35,
+        35,
+        35
+      ],
+      "latency_sec": [
+        72.47,
+        0.77,
+        0.77
+      ],
+      "parse_ok_rate": null,
+      "checks": [
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        },
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        },
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        }
+      ]
+    },
+    "D1/tail": {
+      "n": 3,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        126686,
+        126686,
+        126686
+      ],
+      "completion_tokens": [
+        35,
+        35,
+        35
+      ],
+      "latency_sec": [
+        71.39,
+        0.77,
+        0.77
+      ],
+      "parse_ok_rate": null,
+      "checks": [
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        },
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        },
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        }
+      ]
+    },
+    "E1/100k": {
+      "n": 1,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        126686
+      ],
+      "completion_tokens": [
+        35
+      ],
+      "latency_sec": [
+        0.78
+      ],
+      "parse_ok_rate": null,
+      "checks": [
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        }
+      ]
+    },
+    "E1/100k_cold": {
+      "n": 1,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        130514
+      ],
+      "completion_tokens": [
+        35
+      ],
+      "latency_sec": [
+        73.66
+      ],
+      "parse_ok_rate": null,
+      "checks": [
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        }
+      ]
+    },
+    "E1/300k": {
+      "n": 1,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        380156
+      ],
+      "completion_tokens": [
+        35
+      ],
+      "latency_sec": [
+        168.72
+      ],
+      "parse_ok_rate": null,
+      "checks": [
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        }
+      ]
+    },
+    "E1/300k_cold": {
+      "n": 1,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        391280
+      ],
+      "completion_tokens": [
+        35
+      ],
+      "latency_sec": [
+        245.87
+      ],
+      "parse_ok_rate": null,
+      "checks": [
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        }
+      ]
+    },
+    "E1/600k": {
+      "n": 1,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        761306
+      ],
+      "completion_tokens": [
+        35
+      ],
+      "latency_sec": [
+        286.02
+      ],
+      "parse_ok_rate": null,
+      "checks": [
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        }
+      ]
+    },
+    "E1/600k_cold": {
+      "n": 1,
+      "errors": 0,
+      "truncated": 0,
+      "truncation_rate": 0.0,
+      "prompt_tokens": [
+        783482
+      ],
+      "completion_tokens": [
+        35
+      ],
+      "latency_sec": [
+        539.34
+      ],
+      "parse_ok_rate": null,
+      "checks": [
+        {
+          "answer": "3.7e-04",
+          "needle_hit": true
+        }
+      ]
+    }
+  },
+  "verdicts": {
+    "A1_truncation": {
+      "max_32768": 0.667,
+      "max_65536": 0.0
+    },
+    "A1_65536_clean": true,
+    "A2_truncation": {
+      "max_32768": 1.0,
+      "max_65536": 0.0
+    },
+    "A2_65536_clean": true,
+    "D1_needle_hit": {
+      "head": 1.0,
+      "middle": 1.0,
+      "tail": 1.0
+    },
+    "D1_middle_drop": 0.0,
+    "E1": {
+      "100k": {
+        "group": "E1/100k_cold",
+        "latency_sec": [
+          73.66
+        ],
+        "prompt_tokens": [
+          130514
+        ],
+        "errors": 0,
+        "hits": [
+          true
+        ]
+      },
+      "300k": {
+        "group": "E1/300k_cold",
+        "latency_sec": [
+          245.87
+        ],
+        "prompt_tokens": [
+          391280
+        ],
+        "errors": 0,
+        "hits": [
+          true
+        ]
+      },
+      "600k": {
+        "group": "E1/600k_cold",
+        "latency_sec": [
+          539.34
+        ],
+        "prompt_tokens": [
+          783482
+        ],
+        "errors": 0,
+        "hits": [
+          true
+        ]
+      }
+    }
+  }
+}
