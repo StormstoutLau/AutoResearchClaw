@@ -302,12 +302,26 @@ def _check_scores(name, scores):
 
 
 def _call_method(fn, model, ds, history):
-    if history is None:
-        return fn(model, ds)
+    """Call a monitor hook by declared arity (no TypeError probing).
+
+    Generated monitors use ``(model, dataset, history=None)``, while the
+    P-241 replay also accepted narrower shapes such as ``(dataset)``.  Passing
+    two arguments to a one-argument hook raised TypeError inside the monitor
+    and was reported as a broken contract; dispatch on the signature instead.
+    """
     count, varargs = _positional_count(fn)
-    if count >= 3 or varargs:
+    if varargs:
+        args = [model, ds]
+        if history is not None:
+            args.append(history)
+        return fn(*args)
+    if history is not None and count >= 3:
         return fn(model, ds, history)
-    return fn(model, ds)
+    if count >= 2:
+        return fn(model, ds)
+    if count == 1:
+        return fn(ds)
+    return fn()
 
 
 def run(project, min_samples):

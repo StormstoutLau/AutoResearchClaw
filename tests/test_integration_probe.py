@@ -218,6 +218,26 @@ class KeyMonitor:
     assert result.ok, result.error
 
 
+def test_single_argument_monitor_receives_dataset(tmp_path: Path) -> None:
+    monitors = '''
+class ScoresMonitor:
+    def __init__(self, config):
+        self.config = config
+
+    def fit_calibration(self, dataset):
+        self.cal = dataset["X"]
+
+    def score(self, dataset):
+        return dataset["X"][:, 3]
+'''
+    root = _write_project(tmp_path / "exp", monitors=monitors)
+
+    result = run_probe(root)
+
+    assert result.ok, result.error
+    assert result.steps[-1]["step"] == "monitor:ScoresMonitor"
+
+
 def test_no_monitors_is_ok_and_skips(tmp_path: Path) -> None:
     root = _write_project(tmp_path / "exp", monitors=None)
 
