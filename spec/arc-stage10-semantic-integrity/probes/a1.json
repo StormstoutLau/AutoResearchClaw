@@ -1,0 +1,20 @@
+{
+  "ok": false,
+  "failed_step": "dataset_none",
+  "steps": [
+    {
+      "step": "import_modules",
+      "ok": true,
+      "elapsed_sec": 0.029202699661254883
+    },
+    {
+      "step": "dataset_none",
+      "ok": false,
+      "error": "AssertionError: dataset is None",
+      "traceback": "Traceback (most recent call last):\n  File \"/home/scott-lau/p241_probe.py\", line 244, in run\n    raise AssertionError(\"dataset is None\")\nAssertionError: dataset is None\n",
+      "elapsed_sec": 0.01287984848022461
+    }
+  ],
+  "error": "dataset is None",
+  "elapsed_sec": 0.013
+}

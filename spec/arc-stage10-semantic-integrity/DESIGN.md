@@ -117,6 +117,20 @@ probe fail
 | A-7 | 带 `BaseMonitor`（方法体纯 raise）的项目：探针跳过基类，不报 `NotImplementedError` |
 | A-8 | Mapping 数据集：探针透传同一对象，monitor 能读到 `vol_proxy` 等原键（不新建键） |
 
+### 6.1 重放证据（2026-12-01，A-1/A-2）
+
+| 用例 | 工程 | 结果 |
+|---|---|---|
+| A-1 | `stage-10` 原样 | `failed_step=dataset_none`，`AssertionError: dataset is None`，**未进入 train** |
+| A-2 | 给 `get_dataset` 补最小 return（X / y_next / vol_proxy / 掩码 / cp） | `data:get_dataset` 与 `dataset_shape` 通过；`train` 报 `ValueError: matmul ... (size 1 is different from 16)`（`models.py:139`） |
+
+结论：断言顺序与因果链一致（C-1 → C-2）；原始结果见 `probes/a1.json`、`probes/a2.json`，重放工具为 [run_probe.py](../../tools/probes_p241/run_probe.py)。
+
+重放暴露的实现注意：
+
+- `_train` / `_call_dataset` 用捕获 `TypeError` 做签名回退，会把函数**内部**的 TypeError 误判为参数不匹配；正式实现须先用 `inspect.signature` 判定参数个数。
+- A-2 的补丁只是"最小可运行 return"，不代表正确算法，仅用于验证探针顺序。
+
 ## 7. 非目标
 
 - 不做 R-2（入口反吞异常）与 R-3（指标有效性）的判据。
