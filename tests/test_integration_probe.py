@@ -238,6 +238,34 @@ class ScoresMonitor:
     assert result.steps[-1]["step"] == "monitor:ScoresMonitor"
 
 
+CLASS_PIPELINE_DATA = '''
+import numpy as np
+
+
+class FeatureFrame:
+    def __init__(self, values):
+        self.values = values
+
+
+def _tensor(values):
+    return np.asarray(values)
+
+
+def _rolling_mean(values, window):
+    return np.convolve(values, np.ones(window) / window, mode="valid")
+'''
+
+
+def test_class_pipeline_without_entry_reports_data_entry(tmp_path: Path) -> None:
+    root = _write_project(tmp_path / "exp", data=CLASS_PIPELINE_DATA)
+
+    result = run_probe(root)
+
+    assert result.ok is False
+    assert result.failed_step == "data_entry"
+    assert result.files == ["data.py"]
+
+
 def test_no_monitors_is_ok_and_skips(tmp_path: Path) -> None:
     root = _write_project(tmp_path / "exp", monitors=None)
 

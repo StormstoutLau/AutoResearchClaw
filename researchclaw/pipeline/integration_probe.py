@@ -324,6 +324,26 @@ def _call_method(fn, model, ds, history):
     return fn()
 
 
+def _data_candidates(project, modules):
+    """Files that may host a missing data entry (D-12 fail-with-repair)."""
+    preferred = []
+    others = []
+    for path in sorted(project.glob("*.py")):
+        if path.name == "main.py":
+            continue
+        module = modules.get(path.stem)
+        if module is None or isinstance(module, Exception):
+            continue
+        if path.stem in (
+            "data", "dataset", "datasets", "feature", "features",
+            "pipeline", "data_pipeline",
+        ):
+            preferred.append(path.name)
+        else:
+            others.append(path.name)
+    return preferred or others
+
+
 def run(project, min_samples):
     started_all = time.time()
     steps = []
@@ -356,7 +376,10 @@ def run(project, min_samples):
             "error": message,
             "elapsed_sec": _elapsed(started),
         })
-        return _result(False, "data_entry", steps, message, [], started_all)
+        return _result(
+            False, "data_entry", steps, message,
+            _data_candidates(project, modules), started_all,
+        )
     if dataset is None:
         steps.append({
             "step": "dataset_none",

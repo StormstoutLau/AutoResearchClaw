@@ -26,6 +26,7 @@ upstream: arc-stage10-integration-probe-IMPLEMENTATION
 | C-10 | 报告 | `integration_probe.json` 原子写，成功/失败都有 | ✅ |
 | C-11 | 超时 | `failed_step=timeout`，不抛异常 | ✅ |
 | C-12 | 签名判定 | 使用 `inspect.signature`，不靠捕获 `TypeError` | ✅ |
+| C-19 | 类式数据管线 | 无白名单入口 → `data_entry` 且 `files` 含 `data.py`，进入一轮修复 | ✅ |
 
 ## 2. 接入核验
 
@@ -42,7 +43,7 @@ upstream: arc-stage10-integration-probe-IMPLEMENTATION
 
 | 项 | 结果 |
 |---|---|
-| 新增用例 | 10 passed |
+| 新增用例 | 12 passed |
 | 受影响回归 | 110 passed |
 | 边界守卫 | 17 passed |
 

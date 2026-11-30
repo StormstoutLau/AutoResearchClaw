@@ -3092,6 +3092,16 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 f"Integration probe failed at step "
                 f"'{_probe.failed_step}': {_probe.error}"
             )
+            if _probe.failed_step == "data_entry":
+                _probe_issues += (
+                    "\n\nNo module-level data entry matched the probe whitelist. "
+                    f"In {_probe_target}, add a module-level `get_dataset(config)` "
+                    "(or load_dataset/make_dataset/build_dataset) that returns a "
+                    "Mapping with 'X' (2-D array, T>=64 rows), 'y_next' (length T) "
+                    "and optional boolean 'cal_mask'/'test_mask'. Keep any existing "
+                    "class-based pipeline intact; the wrapper may delegate to it. "
+                    "Do not modify main.py."
+                )
             if _probe_tb:
                 _probe_issues += "\n\n" + _probe_tb
             _probe_ctx = "\n\n".join(

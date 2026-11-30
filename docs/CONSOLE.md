@@ -3258,7 +3258,7 @@ flowchart LR
 
 <a name="feat-arc-stage10-integration-probe" id="feat-arc-stage10-integration-probe"></a>
 <details>
-<summary><b>arc-stage10-integration-probe</b> ｜ 验收 ｜ P-242</summary>
+<summary><b>arc-stage10-integration-probe</b> ｜ 验收 ｜ P-242 ｜ 2 轮</summary>
 
 **派生状态**：`done` —— PROGRESS 状态列 = done
 
@@ -3271,11 +3271,11 @@ flowchart LR
 
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
-| research | RESEARCH.md ✓ | 把 P-241 的 R-1 判据落成生产门禁（用户：执行吧） | 2026-12-01 02:05 | 实现范围与挂载点确认：smoke 之后、入口契约/证据门之前。 | #1 2026-12-01 |
-| design | DESIGN.md ✓ | 冻结 D-1..D-10 与接口 | 2026-12-01 02:08 | DESIGN v1.0：ProbeResult/run_probe/write_probe_re… | #1 2026-12-01 |
-| implement | IMPLEMENTATION.md ✓ | 实现探针与 Stage 10 接入 | 2026-12-01 02:11 | 4 个文件变更；探针覆盖 A-1..A-10；入口/证据门/限额未改。 | #1 2026-12-01 |
-| verify | CHECKLIST.md ✓ | 测试与门禁 | 2026-12-01 02:14 | A-1..A-10 均有测试；探针失败即 Stage 10 FAILED；无新增失败。 | #1 2026-12-01 |
-| finalize | —（finalize 不新增制品） | P-242 收口 | 2026-12-01 02:17 | P-242 实施完成；R-1 生产化。 | #1 2026-12-01 |
+| research | RESEARCH.md ✓ | 把 P-241 的 R-1 判据落成生产门禁（用户：执行吧） | 2026-12-01 02:05 | 实现范围与挂载点确认：smoke 之后、入口契约/证据门之前。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| design | DESIGN.md ✓ | 冻结 D-1..D-10 与接口 | 2026-12-01 02:08 | DESIGN v1.0：ProbeResult/run_probe/write_probe_re… | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| implement | IMPLEMENTATION.md ✓ | 实现探针与 Stage 10 接入 | 2026-12-01 02:11 | 4 个文件变更；探针覆盖 A-1..A-10；入口/证据门/限额未改。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| verify | CHECKLIST.md ✓ | 测试与门禁 | 2026-12-01 02:14 | A-1..A-10 均有测试；探针失败即 Stage 10 FAILED；无新增失败。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| finalize | —（finalize 不新增制品） | P-242 收口 | 2026-12-01 02:17 | P-242 实施完成；R-1 生产化。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 

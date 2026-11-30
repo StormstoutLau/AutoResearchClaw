@@ -27,6 +27,7 @@ upstream: arc-stage10-integration-probe-DESIGN
 - 训练：`train_model`/`fit_model`/`train`；签名决定 `(config, ds)` / `(ds,)`；结果可为 model 或 `(model, history)`。
 - 监视器：AST 发现 + 抽象/基类排除；只 `cls(config)`；`history` 按签名透传。
 - 失败步骤：`dataset_none`、`dataset_shape`、`train`、`monitor:<Class>`、`data_entry`、`import_modules`、`timeout`、`probe_error`。
+- 无白名单数据入口（类式管线）：`data_entry` 失败时 `files` 返回 data 类模块候选（`data/dataset/feature/pipeline` 优先），进入 D-12 的一轮修复提示（要求新增 `get_dataset(config)` 并返回 Mapping），而不是直接结构失败。
 - 结果 JSON 的 `files` 给出候选修复文件；`write_probe_report` 原子写 `integration_probe.json`。
 
 ## 3. 门禁接入
@@ -45,12 +46,12 @@ upstream: arc-stage10-integration-probe-DESIGN
 
 ## 5. 测试
 
-- `tests/test_integration_probe.py`：10 passed（健康、dataset None、train 异常、window 构造、抽象基类、Mapping 透传、无 monitor、无写入、报告、超时）。
+- `tests/test_integration_probe.py`：12 passed（健康、dataset None、train 异常、window 构造、抽象基类、Mapping 透传、无 monitor、无写入、报告、超时、单参 monitor、类式管线 `data_entry`）。
 - 受影响回归：`test_entrypoint_contract` + `test_codegen_evidence` + `test_codegen_truncation` + `test_module_extraction_fallback` = 110 passed。
 - 边界守卫：`test_boundary_coverage` 17 passed。
 
 ## 6. 边界
 
-- 未部署 B 站、未重跑 Stage 10。
+- B 站部署验证：首轮实跑生成物为类式数据管线，探针报 `data_entry`（候选 `data.py`），暴露 D-12 缺口；本批已补一轮修复提示，重跑结果待回填。
 - 未实现 R-2/R-3；指标质量仍由后续批次处理。
 - 探针失败后的修复只作用于一个文件、一轮。
