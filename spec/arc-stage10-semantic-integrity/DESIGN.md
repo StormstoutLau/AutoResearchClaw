@@ -123,13 +123,17 @@ probe fail
 |---|---|---|
 | A-1 | `stage-10` 原样 | `failed_step=dataset_none`，`AssertionError: dataset is None`，**未进入 train** |
 | A-2 | 给 `get_dataset` 补最小 return（X / y_next / vol_proxy / 掩码 / cp） | `data:get_dataset` 与 `dataset_shape` 通过；`train` 报 `ValueError: matmul ... (size 1 is different from 16)`（`models.py:139`） |
+| A-3 | 在 A-2 上修 readout（`W[:, None]`、`b[0]`）与 GMM `log_det` 轴 | probe `ok=true`；5 个 monitor 全过，`std` = 25.8 / 3.43 / 0.84 / 0.080 / 1.6e7；总耗时 0.097s |
 
-结论：断言顺序与因果链一致（C-1 → C-2）；原始结果见 `probes/a1.json`、`probes/a2.json`，重放工具为 [run_probe.py](../../tools/probes_p241/run_probe.py)。
+结论：断言顺序与因果链一致（C-1 → C-2）；原始结果见 `probes/a1.json`、`probes/a2.json`、`probes/a3.json`，重放工具为 [run_probe.py](../../tools/probes_p241/run_probe.py)，A-3 补丁为 [patch_a3.py](../../tools/probes_p241/patch_a3.py)。
 
 重放暴露的实现注意：
 
 - `_train` / `_call_dataset` 用捕获 `TypeError` 做签名回退，会把函数**内部**的 TypeError 误判为参数不匹配；正式实现须先用 `inspect.signature` 判定参数个数。
 - A-2 的补丁只是"最小可运行 return"，不代表正确算法，仅用于验证探针顺序。
+- A-3 实际需要**三处**修复（readout `W` 维度、`b` 索引、GMM `log_det` 轴），"单点 matmul"是低估；修复后 `train_model` 才可跑。
+- 训练返回的 `(model, history)` 必须把 `history` 透传给 monitor；否则 `ControlAdjustedFrechetMonitor` 在 `history.get(...)` 处失败。
+- `HierarchicalTauFrechetMonitor` 分数 `max≈4.1e7`、`std≈1.6e7`：探针只判 finite/非常数，抓不到尺度异常。实现建议加**软告警**（`max/median > 1e6`），不作硬失败，避免误伤。
 
 ## 7. 非目标
 

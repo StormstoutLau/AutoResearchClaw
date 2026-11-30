@@ -1,0 +1,83 @@
+{
+  "ok": true,
+  "failed_step": null,
+  "steps": [
+    {
+      "step": "import_modules",
+      "ok": true,
+      "elapsed_sec": 0.031885623931884766
+    },
+    {
+      "step": "data:get_dataset",
+      "ok": true,
+      "elapsed_sec": 0.012983083724975586
+    },
+    {
+      "step": "dataset_shape",
+      "ok": true,
+      "elapsed_sec": 1.3113021850585938e-05
+    },
+    {
+      "step": "train:train_model",
+      "ok": true,
+      "elapsed_sec": 0.007295846939086914
+    },
+    {
+      "step": "monitor:HiddenStateTauKLMonitor",
+      "ok": true,
+      "elapsed_sec": 0.01727128028869629,
+      "stats": {
+        "n": 44,
+        "min": 0.987781610927725,
+        "max": 69.98949102956422,
+        "std": 25.812889396183973
+      }
+    },
+    {
+      "step": "monitor:OutputSpaceDriftMonitor",
+      "ok": true,
+      "elapsed_sec": 0.011437416076660156,
+      "stats": {
+        "n": 44,
+        "min": 0.0601457326894193,
+        "max": 12.472163513757664,
+        "std": 3.434863343284023
+      }
+    },
+    {
+      "step": "monitor:ExternalVolatilityMonitor",
+      "ok": true,
+      "elapsed_sec": 0.007432460784912109,
+      "stats": {
+        "n": 45,
+        "min": 0.15292277165430812,
+        "max": 2.6874681064205106,
+        "std": 0.838065205462835
+      }
+    },
+    {
+      "step": "monitor:ControlAdjustedFrechetMonitor",
+      "ok": true,
+      "elapsed_sec": 0.06691932678222656,
+      "stats": {
+        "n": 44,
+        "min": 0.11320241879247118,
+        "max": 0.5033170988882296,
+        "std": 0.0800537689968256
+      }
+    },
+    {
+      "step": "monitor:HierarchicalTauFrechetMonitor",
+      "ok": true,
+      "elapsed_sec": 0.09710907936096191,
+      "stats": {
+        "n": 44,
+        "min": -1.00861356515146,
+        "max": 41021333.23185692,
+        "std": 16085298.562379936
+      }
+    }
+  ],
+  "error": null,
+  "elapsed_sec": 0.097
+}

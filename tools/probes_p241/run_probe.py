@@ -216,8 +216,15 @@ def _check_scores(name, scores):
         raise AssertionError(f"{name}.score() returned an empty array")
     if not np.isfinite(arr).all():
         raise AssertionError(f"{name}.score() returned non-finite values")
-    if float(np.std(arr)) == 0.0:
+    std = float(np.std(arr))
+    if std == 0.0:
         raise AssertionError(f"{name}.score() is constant (std=0)")
+    return {
+        "n": int(arr.size),
+        "min": float(arr.min()),
+        "max": float(arr.max()),
+        "std": std,
+    }
 
 
 def _safe_call(fn, *args):
@@ -262,6 +269,11 @@ def run(project: Path, min_samples: int):
         if train_name is None:
             raise AssertionError("no white-listed training entry found")
         model = trained[0] if isinstance(trained, (tuple, list)) else trained
+        history = (
+            trained[1]
+            if isinstance(trained, (tuple, list)) and len(trained) > 1
+            else None
+        )
         if not callable(getattr(model, "forward", None)):
             raise AssertionError("trained model has no forward()")
     except Exception as exc:  # noqa: BLE001 - assertion is the verdict
@@ -278,9 +290,13 @@ def run(project: Path, min_samples: int):
         started = time.time()
         try:
             monitor = cls(config)
-            _safe_call(monitor.fit_calibration, model, ds)
-            scores = _safe_call(monitor.score, model, ds)
-            _check_scores(cls_name, scores)
+            if history is None:
+                _safe_call(monitor.fit_calibration, model, ds)
+                scores = _safe_call(monitor.score, model, ds)
+            else:
+                _safe_call(monitor.fit_calibration, model, ds, history)
+                scores = _safe_call(monitor.score, model, ds, history)
+            stats = _check_scores(cls_name, scores)
         except Exception as exc:  # noqa: BLE001 - assertion is the verdict
             _fail(steps, f"monitor:{cls_name}", started, exc)
             return _result(
@@ -288,6 +304,7 @@ def run(project: Path, min_samples: int):
                 f"{type(exc).__name__}: {exc}",
             )
         _step(steps, f"monitor:{cls_name}", started)
+        steps[-1]["stats"] = stats
 
     return _result(True, None, steps)
 
