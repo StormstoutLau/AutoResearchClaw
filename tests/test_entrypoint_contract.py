@@ -284,6 +284,18 @@ class TestEntrypointSymbolAware:
             llm.calls[1]["messages"][0]["content"]
         )
 
+    def test_filename_fence_is_accepted(self) -> None:
+        """P-240: a ``filename:main.py`` reply is code, not a syntax error."""
+        reply = "```filename:main.py\n" + RUNNABLE_MAIN + "```\n"
+        llm = _FakeLLM([reply])
+        code = _code_generation._generate_entrypoint(
+            llm, PromptManager(), topic="t", metric="accuracy",
+            files={"config.py": "X = 1\n"},
+        )
+        assert "METRIC_DEF" in code
+        assert "filename:" not in code.splitlines()[0]
+        assert len(llm.calls) == 1
+
 
 class TestContractIssues:
     """P-231 (D-4): one check covers syntax, entrypoint and symbol contracts."""

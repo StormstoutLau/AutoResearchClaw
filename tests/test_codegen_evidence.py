@@ -243,6 +243,22 @@ class TestDeclaredSymbolIdentifiers:
         assert "main" in block
         assert "__main__" not in block
 
+    def test_dunder_main_function_is_not_a_symbol(self) -> None:
+        """P-240: the guard listed as a function ``__main__`` is not a definition."""
+        blueprint = {
+            "files": [{
+                "name": "main.py",
+                "generation_order": 1,
+                "functions": [
+                    {"name": "main", "signature": "() -> None"},
+                    {"name": "__main__", "pseudocode": 'if __name__ == "__main__": main()'},
+                ],
+            }],
+        }
+        code = "def main() -> None:\n    pass\n\n\nif __name__ == '__main__':\n    main()\n"
+        assert declared_symbols(blueprint, "main.py") == ["main"]
+        assert check_symbol_contract(blueprint, {"main.py": code}) == []
+
 
 class TestSymbolContractBlock:
     """P-231 (D-2): the prompt block names what each file must define."""

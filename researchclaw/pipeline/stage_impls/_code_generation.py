@@ -423,7 +423,13 @@ def _generate_entrypoint(
             resp = _chat_with_prompt(
                 llm, system, user, max_tokens=ENTRYPOINT_RETRY_MAX_TOKENS,
             )
-        code = _extract_code_block(resp.content)
+        # P-240: the model may answer with the repo's ``filename:main.py``
+        # fence protocol.  ``_extract_code_block`` would then keep the marker
+        # line as code and report "invalid syntax (line 1)" on a correct reply
+        # (observed twice on the B-station run), so try the named block first.
+        code = _extract_named_block(resp.content, "main.py") or _extract_code_block(
+            resp.content
+        )
         issues = _entrypoint_issues(code)
         if blueprint:
             # P-231 (D-2/D-4): a candidate that drops the file's own declared

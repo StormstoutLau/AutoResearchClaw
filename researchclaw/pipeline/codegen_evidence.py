@@ -264,7 +264,10 @@ def _declared_symbols(
                 # blueprint listed the guard block as a "function" named
                 # ``if __name__ == "__main__"``; requiring that as a symbol
                 # made module generation fail on a file that was correct.
-                if symbol and symbol.isidentifier():
+                # P-240: a blueprint may also list the guard as a function
+                # named ``__main__`` — an identifier, but never a definition,
+                # so it must not gate the module.
+                if symbol and symbol.isidentifier() and symbol != "__main__":
                     out.append((file_name, symbol))
     return out
 
