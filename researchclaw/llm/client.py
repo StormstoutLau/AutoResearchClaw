@@ -101,6 +101,8 @@ class LLMConfig:
     policy_version: int = 0
     # G7 A7-6: per-run concurrent LLM call cap (0 = unlimited).
     max_inflight_llm_calls: int = 0
+    # P-240 (W-1): ``llm.limits`` overrides for the model limits registry.
+    limits_override: dict[str, int] = field(default_factory=dict)
 
 
 class LLMClient:
@@ -110,6 +112,31 @@ class LLMClient:
         self.config = config
         self._model_chain = [config.primary_model] + list(config.fallback_models)
         self._anthropic = None  # Will be set by from_rc_config if needed
+        self._limits: dict[str, Any] = {}
+
+    # -- model limits (P-240 / W-1) ---------------------------------------
+
+    @property
+    def limits(self) -> Any:
+        """Resolved limits of the primary model (lazy, cached, never raises)."""
+        return self.limits_for(self.config.primary_model)
+
+    def limits_for(self, model: str | None = None) -> Any:
+        """Limits for *model* on this endpoint; unknown endpoints stay conservative."""
+        from researchclaw.llm.limits import resolve_limits
+
+        key = str(model or self.config.primary_model or "")
+        cached = self._limits.get(key)
+        if cached is not None:
+            return cached
+        resolved = resolve_limits(
+            key,
+            self.config.base_url,
+            api_key=self.config.api_key,
+            override=self.config.limits_override or None,
+        )
+        self._limits[key] = resolved
+        return resolved
 
     @staticmethod
     def _normalize_wire_api(wire_api: str) -> str:
@@ -213,6 +240,9 @@ class LLMClient:
                     0,
                 )
                 or 0
+            ),
+            limits_override=dict(
+                getattr(rc_config.llm, "limits_override", ()) or ()
             ),
         )
         client = cls(config)
@@ -380,6 +410,7 @@ class LLMClient:
         temp = temperature if temperature is not None else self.config.temperature
 
         last_error: Exception | None = None
+        call_t0 = time.time()
 
         for m in models:
             try:
@@ -409,6 +440,12 @@ class LLMClient:
                     )
                 self._record_cost(
                     resp, policy_version=self.config.policy_version
+                )
+                self._record_telemetry(
+                    resp,
+                    role=role,
+                    max_tokens=max_tok,
+                    elapsed=time.time() - call_t0,
                 )
                 return resp
             except Exception as exc:  # noqa: BLE001
@@ -494,6 +531,39 @@ class LLMClient:
             )
         except Exception as exc:  # noqa: BLE001 - accounting must not mask the block
             logger.debug("budget_exhausted event skipped: %s", exc)
+
+    def _record_telemetry(
+        self,
+        resp: LLMResponse,
+        *,
+        role: str,
+        max_tokens: int,
+        elapsed: float,
+    ) -> None:
+        """Append one row to ``llm_calls.jsonl`` (P-240 / W-5).  Never raises."""
+        try:
+            from researchclaw.cost_tracker import get_global_tracker
+            from researchclaw.llm.telemetry import record_call
+
+            # No run directory => nothing to write; skip the limits probe too,
+            # so tests and one-off clients never hit /v1/models.
+            if get_global_tracker().run_dir is None:
+                return
+            model = resp.model or self.config.primary_model
+            record_call(
+                model=model,
+                role=role,
+                prompt_tokens=resp.prompt_tokens,
+                completion_tokens=resp.completion_tokens,
+                total_tokens=resp.total_tokens,
+                max_tokens=max_tokens,
+                finish_reason=resp.finish_reason,
+                truncated=bool(resp.truncated),
+                elapsed_sec=elapsed,
+                context_length=self.limits_for(model).context_length,
+            )
+        except Exception as exc:  # noqa: BLE001 - telemetry must not break a call
+            logger.debug("LLM telemetry skipped: %s", exc)
 
     def _record_cost(
         self, resp: LLMResponse, *, policy_version: int | None = None

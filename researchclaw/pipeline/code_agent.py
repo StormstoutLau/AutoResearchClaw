@@ -39,6 +39,14 @@ from researchclaw.pipeline._helpers import (
     _close_unterminated_fence,
     _extract_named_block,
 )
+from researchclaw.llm.limits import (
+    DEFAULT_OUTPUT_TOKENS,
+    ModelLimits,
+    UNKNOWN_LIMITS,
+    output_ladder,
+    prompt_budget_chars,
+)
+from researchclaw.pipeline import attempt_ledger
 from researchclaw.pipeline.codegen_evidence import (
     blueprint_metric,
     declared_symbols,
@@ -629,14 +637,13 @@ class CodeAgent:
             )
             self._log_event("  Injected domain context into blueprint prompt")
 
-        variant = "first"
-        resp = self._chat(sp.system, sp.user, max_tokens=8192)
-        if getattr(resp, "truncated", False):
-            self._log_event(
-                "  Blueprint truncated (finish_reason=length) — retrying with 32768"
-            )
-            variant = "retry"
-            resp = self._chat(sp.system, sp.user, max_tokens=32768)
+        _start = (
+            self._model_limits().default_output_tokens or DEFAULT_OUTPUT_TOKENS
+        )
+        resp, _budget = self._chat_with_ladder(
+            sp.system, sp.user, start=_start, label="Blueprint",
+        )
+        variant = "retry" if _budget != _start else "first"
 
         # Extract YAML block from response (tolerate an unclosed fence)
         arch_spec = resp.content
@@ -1396,18 +1403,13 @@ class CodeAgent:
                 self._log_event(
                     f"  {file_name}: thinking tier {_extra_body}"
                 )
-            resp = self._chat(
-                sp.system, sp.user, max_tokens=8192, **_extra_kwargs,
+            _start = (
+                self._model_limits().default_output_tokens or DEFAULT_OUTPUT_TOKENS
             )
-            budget = 8192
-            if getattr(resp, "truncated", False):
-                self._log_event(
-                    f"  {file_name}: truncated — retrying with 32768"
-                )
-                resp = self._chat(
-                    sp.system, sp.user, max_tokens=32768, **_extra_kwargs,
-                )
-                budget = 32768
+            resp, budget = self._chat_with_ladder(
+                sp.system, sp.user, start=_start,
+                extra_body=_extra_body or None, label=file_name,
+            )
 
             # Extract code from response.  M1-a closes an unterminated fence
             # before the patterns run; otherwise a complete answer that just
@@ -1753,11 +1755,29 @@ class CodeAgent:
                     f"  Hard validation passed "
                     f"({len(warnings)} warning(s), attempt {attempt})"
                 )
+                attempt_ledger.record(
+                    self._stage_dir,
+                    round_no=attempt,
+                    phase="hard_validation",
+                    files=(),
+                    issues=(),
+                    outcome="passed",
+                )
                 return files
 
             self._log_event(
                 f"  Hard validation found {len(critical)} CRITICAL issue(s) "
                 f"(attempt {attempt}/{self._cfg.hard_validation_max_repairs})"
+            )
+            # P-240 (W-4): ledger only — these rows are never injected into a
+            # later prompt (see the module docstring for why).
+            attempt_ledger.record(
+                self._stage_dir,
+                round_no=attempt,
+                phase="hard_validation",
+                files=self._critical_files(critical),
+                issues=critical,
+                outcome="failed",
             )
             for c in critical:
                 self._log_event(f"  CRITICAL: {c}")
@@ -1765,6 +1785,14 @@ class CodeAgent:
             if attempt >= self._cfg.hard_validation_max_repairs:
                 self._log_event(
                     "  Max repair attempts reached — proceeding with warnings"
+                )
+                attempt_ledger.record(
+                    self._stage_dir,
+                    round_no=attempt,
+                    phase="hard_validation",
+                    files=self._critical_files(critical),
+                    issues=(),
+                    outcome="exhausted",
                 )
                 return files
 
@@ -1788,9 +1816,27 @@ class CodeAgent:
                     max_attempts=self._cfg.hard_validation_max_repairs,
                     extra={"file": name, "reason": code, "count": count},
                 )
+                attempt_ledger.record(
+                    self._stage_dir,
+                    round_no=attempt,
+                    phase="stop_loss",
+                    files=(name,),
+                    issues=(f"{code} x{count}",),
+                    outcome="stopped",
+                )
                 return files
 
         return files
+
+    @staticmethod
+    def _critical_files(issues: list[str]) -> list[str]:
+        """File names named by ``[file.py]`` critical-issue rows."""
+        names: set[str] = set()
+        for issue in issues:
+            match = re.match(r"\[([^\]]+\.py)\]", str(issue))
+            if match:
+                names.add(match.group(1))
+        return sorted(names)
 
     def _repeated_rejection(self) -> tuple[str, str, int] | None:
         """P-226 (D-1): the first (file, reason) that hit the stop limit."""
@@ -2014,8 +2060,11 @@ class CodeAgent:
             } or set(files)
 
         # P-228 (G-1): touched files stay complete; the rest become CodeMem
-        # summaries once the raw context exceeds the budget.
-        files_ctx = self._format_files(files, keep_full=affected_files)
+        # summaries once the raw context exceeds the budget.  P-240 (W-3):
+        # the budget is derived from the model's context length, not a constant.
+        files_ctx = self._format_files(
+            files, keep_full=affected_files, budget=self._files_budget_chars(),
+        )
         issues_text = "\n".join(f"- {issue}" for issue in critical_issues)
         # P-231 (D-2): the previous prompt cut the blueprint to 4 000 chars,
         # which only covered the first module — the model was told to preserve
@@ -2077,13 +2126,17 @@ class CodeAgent:
         sys_prompt = self._pm.system("code_generation")
 
         def _summaries_only() -> str:
-            ctx = self._format_files(files, keep_full=set())
+            ctx = self._format_files(
+                files, keep_full=set(), budget=self._files_budget_chars(),
+            )
             return _prompt_for(ctx)
 
         # P-228 (G-3): stay below the hard cap; a prompt the provider rejects
         # is retried once with summaries only, mirroring the truncate-head
-        # fallback used by Claude Code for prompt-too-long.
-        _hard_cap = 140000
+        # fallback used by Claude Code for prompt-too-long.  P-240 (W-3): the
+        # cap is ``min(0.25 × context, 250k)`` tokens (≈750k chars at 1M),
+        # falling back to the legacy 140k characters for unknown endpoints.
+        _hard_cap = self._prompt_budget_chars()
         if len(prompt) > _hard_cap:
             self._log_event(
                 "  Repair prompt over hard cap — switching to summaries only"
@@ -2401,7 +2454,7 @@ class CodeAgent:
             )
             return merged
 
-        if len(base_prompt) > 140000:
+        if len(base_prompt) > self._prompt_budget_chars():
             self._log_event(
                 "  Edit prompt over hard cap — falling back to per-file repair"
             )
@@ -3187,6 +3240,54 @@ class CodeAgent:
         return files, rounds
 
     # ── Helpers ────────────────────────────────────────────────────────────
+
+    def _model_limits(self) -> ModelLimits:
+        """Endpoint limits (P-240 W-1); fake/unknown clients stay conservative."""
+        try:
+            limits = getattr(self._llm, "limits", None)
+        except Exception:  # noqa: BLE001 - capability lookup must not fail codegen
+            return UNKNOWN_LIMITS
+        return limits if isinstance(limits, ModelLimits) else UNKNOWN_LIMITS
+
+    def _prompt_budget_chars(self) -> int:
+        """Hard character cap for one prompt (W-3): token budget, else legacy 140k."""
+        return prompt_budget_chars(self._model_limits())
+
+    def _files_budget_chars(self) -> int:
+        """Share of the prompt budget reserved for file contents (DESIGN: 40%)."""
+        return max(60_000, int(self._prompt_budget_chars() * 0.4))
+
+    def _chat_with_ladder(
+        self,
+        system: str,
+        user: str,
+        *,
+        start: int = DEFAULT_OUTPUT_TOKENS,
+        extra_body: dict[str, Any] | None = None,
+        label: str = "response",
+    ) -> tuple[Any, int]:
+        """Escalate the output budget only while the reply is truncated (W-2).
+
+        Rungs come from the endpoint registry: an unknown endpoint keeps the
+        pre-P-240 ``start → 32,768`` ladder, while a model advertising 65,536
+        adds the third rung.  Non-``length`` failures never escalate.
+        """
+        steps = output_ladder(self._model_limits(), start=start)
+        resp: Any = None
+        budget = steps[0]
+        for idx, budget in enumerate(steps):
+            kwargs: dict[str, Any] = {"max_tokens": budget}
+            if extra_body:
+                kwargs["extra_body"] = extra_body
+            resp = self._chat(system, user, **kwargs)
+            if not getattr(resp, "truncated", False):
+                break
+            if idx + 1 < len(steps):
+                self._log_event(
+                    f"  {label} truncated (finish_reason=length) — "
+                    f"retrying with {steps[idx + 1]}"
+                )
+        return resp, budget
 
     def _chat(
         self,

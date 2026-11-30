@@ -210,6 +210,10 @@ class LlmConfig:
     s2_api_key: str = ""
     notes: str = ""
     timeout_sec: int = 600
+    # P-240 (W-1): overrides for the model limits registry.  Empty = trust
+    # ``GET /v1/models``; keys are context_length / max_output_tokens /
+    # default_output_tokens.
+    limits_override: tuple[tuple[str, int], ...] = ()
     # Independent reviewer/judge model: breaks the generator == judge
     # self-preference in peer review and the quality gate.
     # Empty reviewer_model => reviewing/judging reuses the generator model
@@ -1290,6 +1294,18 @@ def validate_config(
     )
 
 
+def _limits_override_pairs(raw: Any) -> tuple[tuple[str, int], ...]:
+    """P-240: ``llm.limits`` mapping → hashable pairs (positive ints only)."""
+    if not isinstance(raw, dict):
+        return ()
+    pairs: list[tuple[str, int]] = []
+    for key in ("context_length", "max_output_tokens", "default_output_tokens"):
+        value = _safe_int(raw.get(key), 0)
+        if value > 0:
+            pairs.append((key, value))
+    return tuple(pairs)
+
+
 def _parse_llm_config(data: dict[str, Any]) -> LlmConfig:
     acp_data = data.get("acp") or {}
     return LlmConfig(
@@ -1303,6 +1319,7 @@ def _parse_llm_config(data: dict[str, Any]) -> LlmConfig:
         s2_api_key=data.get("s2_api_key", ""),
         notes=data.get("notes", ""),
         timeout_sec=_safe_int(data.get("timeout_sec"), 600),
+        limits_override=_limits_override_pairs(data.get("limits")),
         reviewer_model=data.get("reviewer_model", ""),
         reviewer_provider=data.get("reviewer_provider", ""),
         reviewer_base_url=data.get("reviewer_base_url", ""),
