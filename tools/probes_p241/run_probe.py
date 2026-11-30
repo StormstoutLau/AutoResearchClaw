@@ -25,6 +25,9 @@ DATA_PREFIXES = ("get_", "load_", "make_", "build_")
 DATA_SUFFIX = "dataset"
 TRAIN_NAMES = ("train_model", "fit_model", "train")
 
+# A-6: probing must not write into the project directory (no __pycache__).
+sys.dont_write_bytecode = True
+
 
 def _result(ok, failed_step, steps, error=None):
     return {
@@ -32,7 +35,9 @@ def _result(ok, failed_step, steps, error=None):
         "failed_step": failed_step,
         "steps": steps,
         "error": error,
-        "elapsed_sec": round(steps[-1]["elapsed_sec"], 3) if steps else 0.0,
+        "elapsed_sec": round(
+            sum(float(s.get("elapsed_sec", 0.0)) for s in steps), 3
+        ),
     }
 
 
@@ -290,6 +295,18 @@ def run(project: Path, min_samples: int):
         started = time.time()
         try:
             monitor = cls(config)
+        except (TypeError, AttributeError) as exc:
+            _fail(
+                steps, f"monitor:{cls_name}", started,
+                AssertionError(
+                    f"{cls_name} must accept (config), not (window): {exc}"
+                ),
+            )
+            return _result(
+                False, f"monitor:{cls_name}", steps,
+                f"{cls_name} must accept (config), not (window): {exc}",
+            )
+        try:
             if history is None:
                 _safe_call(monitor.fit_calibration, model, ds)
                 scores = _safe_call(monitor.score, model, ds)

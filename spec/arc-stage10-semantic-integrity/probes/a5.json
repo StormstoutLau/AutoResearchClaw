@@ -1,0 +1,35 @@
+{
+  "ok": false,
+  "failed_step": "monitor:WindowMonitor",
+  "steps": [
+    {
+      "step": "import_modules",
+      "ok": true,
+      "elapsed_sec": 0.029212474822998047
+    },
+    {
+      "step": "data:get_dataset",
+      "ok": true,
+      "elapsed_sec": 0.005414009094238281
+    },
+    {
+      "step": "dataset_shape",
+      "ok": true,
+      "elapsed_sec": 3.528594970703125e-05
+    },
+    {
+      "step": "train:train_model",
+      "ok": true,
+      "elapsed_sec": 5.245208740234375e-06
+    },
+    {
+      "step": "monitor:WindowMonitor",
+      "ok": false,
+      "error": "AssertionError: WindowMonitor must accept (config), not (window): int() argument must be a string, a bytes-like object or a real number, not '_ProbeConfig'",
+      "traceback": "Traceback (most recent call last):\n  File \"/home/scott-lau/p241_probe.py\", line 297, in run\n    monitor = cls(config)\n              ^^^^^^^^^^^\n  File \"/tmp/p241_fx_a5/monitors.py\", line 8, in __init__\n    self.window = int(window)\n                  ^^^^^^^^^^^\nTypeError: int() argument must be a string, a bytes-like object or a real number, not '_ProbeConfig'\n",
+      "elapsed_sec": 0.00021457672119140625
+    }
+  ],
+  "error": "WindowMonitor must accept (config), not (window): int() argument must be a string, a bytes-like object or a real number, not '_ProbeConfig'",
+  "elapsed_sec": 0.035
+}

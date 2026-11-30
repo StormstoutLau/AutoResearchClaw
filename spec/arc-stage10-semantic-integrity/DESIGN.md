@@ -135,6 +135,20 @@ probe fail
 - 训练返回的 `(model, history)` 必须把 `history` 透传给 monitor；否则 `ControlAdjustedFrechetMonitor` 在 `history.get(...)` 处失败。
 - `HierarchicalTauFrechetMonitor` 分数 `max≈4.1e7`、`std≈1.6e7`：探针只判 finite/非常数，抓不到尺度异常。实现建议加**软告警**（`max/median > 1e6`），不作硬失败，避免误伤。
 
+### 6.2 剩余验收（A-4..A-8，2026-12-01）
+
+| 用例 | 工程 | 结果 |
+|---|---|---|
+| A-4 | `fixtures/no_monitors` | `ok=true`；`monitors` 步骤 `skipped=no monitor classes`；0.035s |
+| A-5 | `fixtures/window_monitor` | `failed_step=monitor:WindowMonitor`，错误含 `must accept (config), not (window)` |
+| A-6 | `fixtures/no_monitors` + [check_no_writes.py](../../tools/probes_p241/check_no_writes.py) | `added=[]`、`removed=[]`，0.034s ≤180s |
+| A-7 | `fixtures/base_marker` | 仅执行 `monitor:MarkerMonitor`；`BaseMonitor` 未被探测、无 `NotImplementedError` |
+| A-8 | `fixtures/base_marker` | Marker 断言 `custom_key == 42` 与 `vol_proxy` 存在均通过，证明 Mapping 原样透传 |
+
+原始结果：`probes/a4.json`、`a5.json`、`a6.json`、`a78.json`；fixtures 见 [fixtures/](../../tools/probes_p241/fixtures/)。
+
+A-5 还暴露一个探针自身的边界：`(window)` 构造失败必须是**显式契约错误**，不能只留下原始 `int() argument ...`；`run_probe.py` 已把 `TypeError`/`AttributeError` 包装为 `must accept (config), not (window)`。
+
 ## 7. 非目标
 
 - 不做 R-2（入口反吞异常）与 R-3（指标有效性）的判据。
