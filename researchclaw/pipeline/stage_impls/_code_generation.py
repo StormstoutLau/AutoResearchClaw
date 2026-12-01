@@ -75,6 +75,7 @@ from researchclaw.pipeline.stage10_alignment import (
 from researchclaw.pipeline.stage10_gates import record_gate as _gate_record
 from researchclaw.pipeline import patch_edit
 from researchclaw.runtime.attempt import next_attempt_number as _next_attempt_number
+from researchclaw.runtime.grant import granted_write_files, verify_grant
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 from researchclaw.utils.paths import safe_join
@@ -2329,8 +2330,9 @@ def _execute_code_generation(
     exp_dir.mkdir(parents=True, exist_ok=True)
     # P-227 (F-1): a failed attempt must not leak modules into the delivery.
     _quarantine_stale(exp_dir, stage_dir, keep=set(files), tag="pre-attempt")
-    for fname, code in files.items():
-        safe_join(exp_dir, fname).write_text(code, encoding="utf-8")
+    # P-256 (R-253c): record allowed paths + content hashes before writing.
+    _grant_attempt = _next_attempt_number(run_dir, int(Stage.CODE_GENERATION))
+    granted_write_files(stage_dir, exp_dir, files, attempt=_grant_attempt)
 
     # --- Write validation report ---
     if validation_log or not all_valid:
@@ -2485,8 +2487,9 @@ def _execute_code_generation(
                 if not repaired:
                     break
                 files = _merge_repair_files(files, repaired)
-                for fname, code in files.items():
-                    safe_join(exp_dir, fname).write_text(code, encoding="utf-8")
+                granted_write_files(
+                    stage_dir, exp_dir, files, attempt=_grant_attempt,
+                )
                 logger.info(
                     "Stage 10 repair: merged %d file(s), preserved %d",
                     len(repaired), len(files) - len(repaired),
@@ -2630,8 +2633,9 @@ def _execute_code_generation(
                         )
                         if fixed_files:
                             files = _merge_repair_files(files, fixed_files)
-                            for fname, code in files.items():
-                                safe_join(exp_dir, fname).write_text(code, encoding="utf-8")
+                            granted_write_files(
+                                stage_dir, exp_dir, files, attempt=_grant_attempt,
+                            )
                             logger.info(
                                 "Stage 10 fix: merged %d file(s), preserved %d",
                                 len(fixed_files), len(files) - len(fixed_files),
@@ -2793,8 +2797,9 @@ def _execute_code_generation(
                         exp_dir, stage_dir, keep=set(files),
                         tag=f"regen-{_regen_attempt}",
                     )
-                    for fname, code in files.items():
-                        safe_join(exp_dir, fname).write_text(code, encoding="utf-8")
+                    granted_write_files(
+                        stage_dir, exp_dir, files, attempt=_grant_attempt,
+                    )
                     # P-231 (D-1/D-4): the regen may drop the guard or the
                     # declared symbols; repair in place, then validate the whole
                     # set before keeping the write.
@@ -2922,8 +2927,9 @@ def _execute_code_generation(
                     )
                     if repaired_files and "main.py" in repaired_files:
                         files = repaired_files
-                        for fname, code in files.items():
-                            safe_join(exp_dir, fname).write_text(code, encoding="utf-8")
+                        granted_write_files(
+                            stage_dir, exp_dir, files, attempt=_grant_attempt,
+                        )
                         logger.info(
                             "Stage 10: Ablation repair applied — "
                             "rewrote duplicate conditions"
@@ -3324,11 +3330,29 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # match what the blueprint promised.  Failures are recorded, never repaired.
     # P-202 (N-1): judge what is actually on disk under experiment/, since that
     # is what Stage 12 runs; the in-memory mapping is only a fallback.
+    # P-256 (R-253c): refresh the grant against the final files, then verify.
+    granted_write_files(stage_dir, exp_dir, files, attempt=_grant_attempt)
+    _stage_metrics = None
+    for _candidate in (exp_dir / "metrics.json", stage_dir / "metrics.json"):
+        if not _candidate.is_file():
+            continue
+        try:
+            _payload = json.loads(_candidate.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(_payload, dict):
+            _inner = _payload.get("metrics")
+            _stage_metrics = _inner if isinstance(_inner, dict) else _payload
+            break
     _evidence = evaluate_stage10_evidence(
         stage_dir=stage_dir,
         files=files,
         metric=metric,
         delivered_dir=exp_dir,
+        metrics=_stage_metrics,
+        metric_direction=str(
+            getattr(config.experiment, "metric_direction", "") or ""
+        ),
     )
     write_evidence_report(stage_dir, _evidence)
     if _evidence.failures:
@@ -3353,6 +3377,28 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     _record_gate(stage_dir, "evidence", "pass")
     for _warning in _evidence.warnings:
         logger.warning("Stage 10 evidence warning: %s", _warning)
+
+    # P-256 (R-253c): post-write content check; failures are recorded as
+    # ``grant_denied`` (write_grant.json + grant_denied.jsonl) and do not
+    # silently pass.
+    _grant_report = verify_grant(stage_dir, exp_dir)
+    if _grant_report["ok"]:
+        _record_gate(stage_dir, "grant", "pass")
+    else:
+        _record_gate(
+            stage_dir, "grant", "warn",
+            exit_class="hard_contract",
+            reason=(
+                f"missing={len(_grant_report['missing'])} "
+                f"mismatches={len(_grant_report['mismatches'])}"
+            ),
+            anchors=["stage-10/grant_denied.jsonl"],
+        )
+        logger.warning(
+            "Stage 10: write grant drift (missing=%s, mismatches=%s)",
+            _grant_report["missing"],
+            [item["path"] for item in _grant_report["mismatches"]],
+        )
 
     return StageResult(
         stage=Stage.CODE_GENERATION,

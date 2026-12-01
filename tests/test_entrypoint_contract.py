@@ -247,6 +247,19 @@ class TestSymbolContractPrompt:
         assert "thin driver" not in prompt
 
 
+class TestW2PromptRequirements:
+    """P-256 (R-253d): entrypoint prompt asks for METRICS_JSON + builder."""
+
+    def test_metrics_json_and_monitor_builder_are_required(self) -> None:
+        prompt = build_entrypoint_prompt(
+            topic="t", metric="accuracy", files={"data.py": "X = 1\n"},
+        )
+        assert "METRICS_JSON" in prompt
+        for field in ("value", "n_eval", "per_condition", "source"):
+            assert field in prompt
+        assert "build_monitor_inputs" in prompt
+
+
 class TestEntrypointSymbolAware:
     """P-231 (D-2): a candidate that drops declared symbols is rejected."""
 

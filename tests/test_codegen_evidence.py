@@ -205,6 +205,37 @@ class TestEvaluate:
         assert payload["failures"] == []
         assert "at" in payload
 
+    def test_metrics_contract_rejects_zero_with_zero_canary(
+        self, tmp_path: Path,
+    ) -> None:
+        report = evaluate_stage10_evidence(
+            stage_dir=_bp(tmp_path),
+            files=_files(**{"data.py": "import yfinance as yf\n"}),
+            metric="auroc_delta",
+            metrics={"auroc_delta": 0.0},
+            metric_direction="maximize",
+            n_eval=3,
+            baseline=0.0,
+            canary=0.0,
+        )
+        codes = {f.code for f in report.failures}
+        assert "metric_contract_metric_canary_zero" in codes
+
+    def test_metrics_contract_passes_with_nonzero_value(
+        self, tmp_path: Path,
+    ) -> None:
+        report = evaluate_stage10_evidence(
+            stage_dir=_bp(tmp_path),
+            files=_files(**{"data.py": "import yfinance as yf\n"}),
+            metric="auroc_delta",
+            metrics={"auroc_delta": 0.71},
+            metric_direction="maximize",
+            n_eval=3,
+            baseline=0.0,
+            canary=0.5,
+        )
+        assert report.ok
+
 
 def _bp(stage_dir: Path, text: str = BLUEPRINT) -> Path:
     _write_blueprint(stage_dir, text)

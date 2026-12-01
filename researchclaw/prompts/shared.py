@@ -1104,7 +1104,12 @@ _DEFAULT_SUB_PROMPTS: dict[str, dict[str, Any]] = {
             "`python main.py` with no arguments.\n"
             "11. NUMPY 2.x COMPATIBILITY: np.trapz→np.trapezoid, "
             "np.erfinv→scipy.special.erfinv, np.bool/np.int/np.float→Python builtins, "
-            "np.str/np.object→str/object, np.math→math.\n\n"
+            "np.str/np.object→str/object, np.math→math.\n"
+            "12. MONITOR INPUT NEGOTIATION: If this file defines monitor hooks "
+            "(`fit_calibration`/`score` or `evaluate_monitor`), also define "
+            "`build_monitor_inputs(dataset, config=None)` returning a dict of "
+            "the keyword arguments the hooks accept. Probes and runtime call "
+            "that helper instead of guessing dataset keys.\n\n"
             "Output ONLY the Python code for `{file_name}` — no markdown fences, "
             "no explanations, just the code."
         ),
