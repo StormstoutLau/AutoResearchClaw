@@ -598,6 +598,25 @@ def cmd_ops(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_frame(args: argparse.Namespace) -> int:
+    """P-252 (W6): build or verify one ``(stage, attempt)`` frame."""
+    from researchclaw.runtime.frame import build_frame, verify_frame
+
+    run_dir = Path(cast(str, args.run_dir))
+    stage = int(args.stage)
+    attempt = getattr(args, "attempt", None)
+    if args.frame_command == "verify":
+        ok = verify_frame(run_dir, stage, attempt)
+        print(
+            "frame verify: %s (stage=%d attempt=%s)"
+            % ("ok" if ok else "MISMATCH", stage, attempt or "latest")
+        )
+        return 0 if ok else 1
+    frame = build_frame(run_dir, stage, attempt)
+    print(json.dumps(frame, ensure_ascii=False, indent=2))
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # G7 soak toolchain (P-160)
 # ---------------------------------------------------------------------------
@@ -2224,6 +2243,19 @@ def build_parser() -> argparse.ArgumentParser:
     _ = guide_p.add_argument("--stage", "-s", type=int, required=True, help="Target stage number")
     _ = guide_p.add_argument("--message", "-m", required=True, help="Guidance text")
 
+    # P-252 (W6): run frame projection / verification
+    frame_p = sub.add_parser("frame", help="Run frame projection (P-252)")
+    frame_sub = frame_p.add_subparsers(dest="frame_command", required=True)
+    frame_build = frame_sub.add_parser("build", help="Build and persist one frame")
+    for _frame_parser in (frame_build,):
+        _ = _frame_parser.add_argument("--run-dir", required=True)
+        _ = _frame_parser.add_argument("--stage", type=int, required=True)
+        _ = _frame_parser.add_argument("--attempt", type=int, default=None)
+    frame_verify = frame_sub.add_parser("verify", help="Verify one frame digest")
+    _ = frame_verify.add_argument("--run-dir", required=True)
+    _ = frame_verify.add_argument("--stage", type=int, required=True)
+    _ = frame_verify.add_argument("--attempt", type=int, default=None)
+
     return parser
 
 
@@ -2263,6 +2295,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_actions(args)
     elif command == "pipeline-skill":
         return cmd_pipeline_skill(args)
+    elif command == "frame":
+        return cmd_frame(args)
     elif command == "runs":
         return cmd_runs_compare(args)
     elif command == "serve":
