@@ -59,6 +59,10 @@ from researchclaw.pipeline.entrypoint_contract import (
     patch_entrypoint_guard,
     synthesize_entrypoint,
 )
+from researchclaw.pipeline.integration_probe import (
+    run_probe,
+    write_probe_report,
+)
 from researchclaw.pipeline import patch_edit
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
@@ -3063,6 +3067,102 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
             error="Code smoke check failed: " + "; ".join(_smoke_failures[:3]),
         )
+
+    # R-1 (P-242): the modules must run together, not just import.  Call the
+    # generated data/train/monitor code directly so a None dataset, a broken
+    # forward(), or a monitor that needs a window fails Stage 10 here, before
+    # the evidence gate.  One repair round, one file.
+    _probe = run_probe(exp_dir, timeout_sec=180)
+    write_probe_report(stage_dir, _probe)
+    artifacts.append("integration_probe.json")
+    if not _probe.ok:
+        _probe_target = next(
+            (name for name in _probe.files if name in files), None
+        )
+        if llm is not None and _probe_target is not None:
+            _probe_tb = next(
+                (
+                    step.get("traceback", "")
+                    for step in reversed(_probe.steps)
+                    if not step.get("ok", True)
+                ),
+                "",
+            )
+            _probe_issues = (
+                f"Integration probe failed at step "
+                f"'{_probe.failed_step}': {_probe.error}"
+            )
+            if _probe.failed_step == "data_entry":
+                _probe_issues += (
+                    "\n\nNo module-level data entry matched the probe whitelist. "
+                    f"In {_probe_target}, add a module-level `get_dataset(config)` "
+                    "(or load_dataset/make_dataset/build_dataset) that returns a "
+                    "Mapping with 'X' (2-D array, T>=64 rows), 'y_next' (length T) "
+                    "and optional boolean 'cal_mask'/'test_mask'. Keep any existing "
+                    "class-based pipeline intact; the wrapper may delegate to it. "
+                    "Also, if no module-level `train_model`/`fit_model`/`train` "
+                    "exists anywhere, add `train_model(config, dataset)` in the "
+                    "same file returning a model with `forward()` (or "
+                    "`(model, history)`); it may delegate to existing Trainer or "
+                    "model classes. Do not modify main.py."
+                )
+            elif _probe.failed_step == "train":
+                _probe_issues += (
+                    "\n\nNo module-level training entry matched the probe "
+                    f"whitelist. In {_probe_target}, add `train_model(config, "
+                    "dataset)` (or fit_model/train) that returns a model with "
+                    "`forward()` (or `(model, history)`); it may delegate to "
+                    "existing Trainer or model classes. Do not modify main.py."
+                )
+            if _probe_tb:
+                _probe_issues += "\n\n" + _probe_tb
+            _probe_ctx = "\n\n".join(
+                f"```filename:{_name}\n{_code}\n```"
+                for _name, _code in files.items()
+            )
+            _probe_prompt = _pm.sub_prompt(
+                "code_repair",
+                fname=_probe_target,
+                issues_text=_probe_issues,
+                all_files_ctx=_probe_ctx,
+            )
+            _probe_resp = _chat_with_prompt(
+                llm, _probe_prompt.system, _probe_prompt.user,
+            )
+            _probe_fixed = (
+                _extract_named_block(_probe_resp.content, _probe_target)
+                or _extract_code_block(_probe_resp.content)
+            )
+            if _probe_fixed.strip():
+                try:
+                    compile(_probe_fixed, _probe_target, "exec")
+                except SyntaxError as _probe_exc:
+                    logger.warning(
+                        "Stage 10: probe repair for %s did not compile: %s",
+                        _probe_target, _probe_exc,
+                    )
+                else:
+                    files[_probe_target] = _probe_fixed
+                    _probe_path = exp_dir / _probe_target
+                    _probe_path.parent.mkdir(parents=True, exist_ok=True)
+                    _probe_path.write_text(_probe_fixed, encoding="utf-8")
+                    _probe = run_probe(exp_dir, timeout_sec=180)
+                    write_probe_report(stage_dir, _probe)
+        if not _probe.ok:
+            logger.error(
+                "Stage 10: integration probe failed: %s: %s",
+                _probe.failed_step, _probe.error,
+            )
+            return StageResult(
+                stage=Stage.CODE_GENERATION,
+                status=StageStatus.FAILED,
+                artifacts=tuple(artifacts),
+                evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
+                error=(
+                    f"integration probe failed: "
+                    f"{_probe.failed_step}: {_probe.error}"
+                ),
+            )
 
     # P-178: refuse to ship a non-runnable entrypoint (config-only main.py etc.)
     _main_code = files.get("main.py", "") if isinstance(files, dict) else ""

@@ -1,0 +1,673 @@
+"""R-1 (P-242): Stage 10 integration probe.
+
+Stage 10 used to accept a generated experiment that could not run as a whole
+(``data.get_dataset()`` returned ``None``, the model raised a matmul shape
+error, monitors were instantiated with the wrong argument).  The probe runs the
+generated modules *directly* — never ``main.py`` — and reports the first broken
+contract so the stage can fail before the evidence gate.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class ProbeResult:
+    """Outcome of one probe run against a generated experiment directory."""
+
+    ok: bool
+    failed_step: str | None = None
+    error: str = ""
+    steps: list[dict] = field(default_factory=list)
+    elapsed_sec: float = 0.0
+    files: list[str] = field(default_factory=list)
+    raw: dict = field(default_factory=dict)
+
+
+PROBE_SCRIPT = r'''import argparse
+import ast
+import importlib
+import inspect
+import json
+import sys
+import time
+import traceback
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+DATA_PREFIXES = ("get_", "load_", "make_", "build_")
+DATA_SUFFIX = "dataset"
+TRAIN_NAMES = ("train_model", "fit_model", "train")
+REDUCED = {
+    "model_epochs": 2,
+    "num_samples": 256,
+    "seq_len": 16,
+    "window_len": 8,
+    "kl_mc_samples": 128,
+    "adjoint_mc_samples": 2,
+    "batch_size": 32,
+}
+
+
+def _elapsed(started):
+    return round(time.time() - started, 4)
+
+
+def _result(ok, failed_step, steps, error, files, started):
+    return {
+        "ok": ok,
+        "failed_step": failed_step,
+        "error": error or "",
+        "steps": steps,
+        "files": files or [],
+        "elapsed_sec": round(time.time() - started, 3),
+    }
+
+
+def _step(steps, name, started):
+    steps.append({"step": name, "ok": True, "elapsed_sec": _elapsed(started)})
+    return steps[-1]
+
+
+def _fail(steps, name, started, exc):
+    steps.append({
+        "step": name,
+        "ok": False,
+        "error": f"{type(exc).__name__}: {exc}",
+        "traceback": "".join(
+            traceback.format_exception(type(exc), exc, exc.__traceback__)
+        ),
+        "elapsed_sec": _elapsed(started),
+    })
+    return steps[-1]
+
+
+def _module_file(obj):
+    module = getattr(obj, "__module__", None)
+    if module and module not in ("__main__", "builtins"):
+        return module + ".py"
+    return None
+
+
+def _positional_count(fn):
+    """Return (positional params, has_varargs) using inspect.signature."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return 0, False
+    count = 0
+    varargs = False
+    for param in sig.parameters.values():
+        if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
+            count += 1
+        elif param.kind is param.VAR_POSITIONAL:
+            varargs = True
+    return count, varargs
+
+
+def _load_modules(project):
+    sys.path.insert(0, str(project))
+    modules = {}
+    for path in sorted(project.glob("*.py")):
+        if path.name == "main.py":
+            continue
+        try:
+            modules[path.stem] = importlib.import_module(path.stem)
+        except Exception as exc:
+            modules[path.stem] = exc
+    return modules
+
+
+def _find_config(modules):
+    for module in modules.values():
+        if isinstance(module, Exception):
+            continue
+        cls = getattr(module, "Config", None)
+        if isinstance(cls, type):
+            try:
+                return cls()
+            except Exception:
+                continue
+    return None
+
+
+class _ProbeConfig:
+    """Copy of the project config with a reduced workload."""
+
+    def __init__(self, base):
+        if base is not None:
+            for key, value in vars(base).items():
+                setattr(self, key, value)
+        for key, value in REDUCED.items():
+            setattr(self, key, value)
+
+
+def _call_dataset(modules, config):
+    last_error = None
+    for module in modules.values():
+        if isinstance(module, Exception):
+            continue
+        for attr, fn in vars(module).items():
+            if not callable(fn):
+                continue
+            if not (attr.startswith(DATA_PREFIXES) and attr.endswith(DATA_SUFFIX)):
+                continue
+            count, varargs = _positional_count(fn)
+            try:
+                if count >= 1 or varargs:
+                    return attr, fn(config), fn, None
+                return attr, fn(), fn, None
+            except Exception as exc:
+                last_error = f"{attr}: {type(exc).__name__}: {exc}"
+                continue
+    return None, None, None, last_error
+
+
+def _normalize_dataset(dataset):
+    if isinstance(dataset, dict):
+        return dataset
+    if isinstance(dataset, (tuple, list)) and len(dataset) >= 2:
+        return {"X": dataset[0], "y_next": dataset[1]}
+    return dataset
+
+
+def _check_shapes(dataset, min_samples):
+    import numpy as np
+
+    ds = _normalize_dataset(dataset)
+    if not isinstance(ds, dict):
+        raise AssertionError(
+            "dataset must be a mapping, got " + type(ds).__name__
+        )
+    if "X" not in ds:
+        raise AssertionError("dataset has no 'X' key")
+    X = np.asarray(ds["X"])
+    if X.ndim != 2:
+        raise AssertionError(f"X must be 2-D, got shape {X.shape}")
+    T = X.shape[0]
+    if T < min_samples:
+        raise AssertionError(f"X has T={T} < min_samples={min_samples}")
+    if not np.isfinite(X).all():
+        raise AssertionError("X contains non-finite values")
+    if "y_next" in ds:
+        y = np.asarray(ds["y_next"])
+        if len(y) != T:
+            raise AssertionError(f"len(y_next)={len(y)} != T={T}")
+    for key in ("cal_mask", "test_mask"):
+        if key in ds:
+            mask = np.asarray(ds[key], dtype=bool)
+            if len(mask) != T:
+                raise AssertionError(f"{key} length {len(mask)} != T={T}")
+            if not mask.any():
+                raise AssertionError(f"{key} is empty")
+    return ds
+
+
+def _find_train(modules):
+    for candidate in TRAIN_NAMES:
+        for module in modules.values():
+            if isinstance(module, Exception):
+                continue
+            fn = getattr(module, candidate, None)
+            if callable(fn):
+                return candidate, fn
+    return None, None
+
+
+def _is_stub_body(body):
+    """True when a method body is only raise/pass/Ellipsis (docstring allowed)."""
+    meaningful = []
+    for index, node in enumerate(body):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            value = node.value.value
+            if index == 0 and isinstance(value, str):
+                continue
+            if value is Ellipsis:
+                meaningful.append(node)
+                continue
+        meaningful.append(node)
+    if not meaningful:
+        return True
+    for node in meaningful:
+        if isinstance(node, (ast.Raise, ast.Pass)):
+            continue
+        if (isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and node.value.value is Ellipsis):
+            continue
+        return False
+    return True
+
+
+def _monitor_classes(project, modules):
+    found = {}
+    for path in sorted(project.glob("*.py")):
+        if path.name == "main.py":
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, OSError):
+            continue
+        module = modules.get(path.stem)
+        if module is None or isinstance(module, Exception):
+            continue
+        for node in tree.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            methods = {
+                item.name: item for item in node.body
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            if "fit_calibration" not in methods or "score" not in methods:
+                continue
+            if (_is_stub_body(methods["fit_calibration"].body)
+                    or _is_stub_body(methods["score"].body)):
+                continue
+            cls = getattr(module, node.name, None)
+            if isinstance(cls, type):
+                found[node.name] = cls
+    parents = set()
+    for cls in found.values():
+        for base in cls.__mro__[1:]:
+            parents.add(base.__name__)
+    return {name: cls for name, cls in found.items() if name not in parents}
+
+
+def _check_scores(name, scores):
+    import numpy as np
+
+    arr = np.asarray(scores, dtype=float).ravel()
+    if arr.size == 0:
+        raise AssertionError(f"{name}.score() returned an empty array")
+    if not np.isfinite(arr).all():
+        raise AssertionError(f"{name}.score() returned non-finite values")
+    std = float(np.std(arr))
+    if std == 0.0:
+        raise AssertionError(f"{name}.score() is constant (std=0)")
+    return {
+        "n": int(arr.size),
+        "min": float(arr.min()),
+        "max": float(arr.max()),
+        "std": std,
+    }
+
+
+def _call_method(fn, model, ds, history):
+    """Call a monitor hook by declared arity (no TypeError probing).
+
+    Generated monitors use ``(model, dataset, history=None)``, while the
+    P-241 replay also accepted narrower shapes such as ``(dataset)``.  Passing
+    two arguments to a one-argument hook raised TypeError inside the monitor
+    and was reported as a broken contract; dispatch on the signature instead.
+    """
+    count, varargs = _positional_count(fn)
+    if varargs:
+        args = [model, ds]
+        if history is not None:
+            args.append(history)
+        return fn(*args)
+    if history is not None and count >= 3:
+        return fn(model, ds, history)
+    if count >= 2:
+        return fn(model, ds)
+    if count == 1:
+        return fn(ds)
+    return fn()
+
+
+def _data_candidates(project, modules):
+    """Files that may host a missing data entry (D-12 fail-with-repair)."""
+    preferred = []
+    others = []
+    for path in sorted(project.glob("*.py")):
+        if path.name == "main.py":
+            continue
+        module = modules.get(path.stem)
+        if module is None or isinstance(module, Exception):
+            continue
+        if path.stem in (
+            "data", "dataset", "datasets", "feature", "features",
+            "pipeline", "data_pipeline",
+        ):
+            preferred.append(path.name)
+        else:
+            others.append(path.name)
+    return preferred or others
+
+
+def _train_candidates(project, modules):
+    """Files that may host a missing training entry (D-5 fail-with-repair)."""
+    preferred = []
+    others = []
+    for path in sorted(project.glob("*.py")):
+        if path.name == "main.py":
+            continue
+        module = modules.get(path.stem)
+        if module is None or isinstance(module, Exception):
+            continue
+        if path.stem in ("training", "train", "models", "model", "fit"):
+            preferred.append(path.name)
+            continue
+        if any(
+            isinstance(value, type)
+            and (
+                callable(getattr(value, "forward", None))
+                or callable(getattr(value, "train", None))
+            )
+            for value in vars(module).values()
+        ):
+            preferred.append(path.name)
+        else:
+            others.append(path.name)
+    return preferred or others
+
+
+def run(project, min_samples):
+    started_all = time.time()
+    steps = []
+    modules = _load_modules(project)
+
+    import_failure = next(
+        ((name, exc) for name, exc in modules.items()
+         if isinstance(exc, Exception)),
+        None,
+    )
+    if import_failure is not None:
+        name, exc = import_failure
+        _fail(steps, "import:" + name, started_all, exc)
+        return _result(
+            False, "import_modules", steps,
+            f"{name}: {type(exc).__name__}: {exc}",
+            [name + ".py"], started_all,
+        )
+    _step(steps, "import_modules", started_all)
+
+    config = _ProbeConfig(_find_config(modules))
+
+    started = time.time()
+    data_name, dataset, data_fn, data_error = _call_dataset(modules, config)
+    if data_name is None:
+        message = data_error or "no white-listed data entry found"
+        steps.append({
+            "step": "data_entry",
+            "ok": False,
+            "error": message,
+            "elapsed_sec": _elapsed(started),
+        })
+        return _result(
+            False, "data_entry", steps, message,
+            _data_candidates(project, modules), started_all,
+        )
+    if dataset is None:
+        steps.append({
+            "step": "dataset_none",
+            "ok": False,
+            "error": "dataset is None",
+            "elapsed_sec": _elapsed(started),
+        })
+        files = [f for f in (_module_file(data_fn),) if f]
+        return _result(
+            False, "dataset_none", steps, "dataset is None", files, started_all
+        )
+    _step(steps, "data:" + data_name, started)
+
+    started = time.time()
+    try:
+        ds = _check_shapes(dataset, min_samples)
+    except Exception as exc:
+        _fail(steps, "dataset_shape", started, exc)
+        files = [f for f in (_module_file(data_fn),) if f]
+        return _result(
+            False, "dataset_shape", steps,
+            f"{type(exc).__name__}: {exc}", files, started_all,
+        )
+    _step(steps, "dataset_shape", started)
+
+    started = time.time()
+    train_fn = None
+    train_name, train_fn = _find_train(modules)
+    if train_name is None:
+        message = "no white-listed training entry found"
+        steps.append({
+            "step": "train",
+            "ok": False,
+            "error": message,
+            "elapsed_sec": _elapsed(started),
+        })
+        return _result(
+            False, "train", steps, message,
+            _train_candidates(project, modules), started_all,
+        )
+    try:
+        count, varargs = _positional_count(train_fn)
+        if count >= 2 or varargs:
+            trained = train_fn(config, ds)
+        elif count == 1:
+            trained = train_fn(ds)
+        else:
+            trained = train_fn()
+        if isinstance(trained, (tuple, list)) and len(trained) >= 2:
+            model, history = trained[0], trained[1]
+        elif isinstance(trained, (tuple, list)):
+            model, history = trained[0], None
+        else:
+            model, history = trained, None
+        if not callable(getattr(model, "forward", None)):
+            raise AssertionError("trained model has no forward()")
+    except Exception as exc:
+        _fail(steps, "train", started, exc)
+        files = [f for f in (_module_file(train_fn),) if f]
+        if not files and (project / "models.py").is_file():
+            files = ["models.py"]
+        return _result(
+            False, "train", steps,
+            f"{type(exc).__name__}: {exc}", files, started_all,
+        )
+    _step(steps, "train:" + train_name, started)
+
+    monitors = _monitor_classes(project, modules)
+    if not monitors:
+        steps.append({
+            "step": "monitors",
+            "ok": True,
+            "skipped": "no monitor classes",
+            "elapsed_sec": 0.0,
+        })
+        return _result(True, None, steps, "", [], started_all)
+
+    for cls_name, cls in monitors.items():
+        started = time.time()
+        try:
+            monitor = cls(config)
+        except (TypeError, AttributeError) as exc:
+            message = (
+                f"{cls_name} must accept (config), not (window): {exc}"
+            )
+            _fail(steps, "monitor:" + cls_name, started,
+                  AssertionError(message))
+            files = [f for f in (_module_file(cls),) if f]
+            return _result(
+                False, "monitor:" + cls_name, steps, message,
+                files, started_all,
+            )
+        except Exception as exc:
+            _fail(steps, "monitor:" + cls_name, started, exc)
+            files = [f for f in (_module_file(cls),) if f]
+            return _result(
+                False, "monitor:" + cls_name, steps,
+                f"{type(exc).__name__}: {exc}", files, started_all,
+            )
+        try:
+            _call_method(monitor.fit_calibration, model, ds, history)
+            scores = _call_method(monitor.score, model, ds, history)
+            stats = _check_scores(cls_name, scores)
+        except Exception as exc:
+            _fail(steps, "monitor:" + cls_name, started, exc)
+            files = [f for f in (_module_file(cls),) if f]
+            return _result(
+                False, "monitor:" + cls_name, steps,
+                f"{type(exc).__name__}: {exc}", files, started_all,
+            )
+        _step(steps, "monitor:" + cls_name, started)
+        steps[-1]["stats"] = stats
+
+    return _result(True, None, steps, "", [], started_all)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("project_dir", type=Path)
+    parser.add_argument("--min-samples", type=int, default=64)
+    args = parser.parse_args()
+    payload = run(args.project_dir.resolve(), args.min_samples)
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0 if payload["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def _parse_payload(stdout: str) -> dict | None:
+    """Return the last JSON object line in *stdout* with an ``ok`` key."""
+    for line in reversed((stdout or "").splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict) and "ok" in payload:
+            return payload
+    return None
+
+
+def run_probe(
+    exp_dir: Path,
+    *,
+    timeout_sec: int = 180,
+    min_samples: int = 64,
+) -> ProbeResult:
+    """Run the self-contained probe against *exp_dir*.
+
+    The probe script is written to a temporary directory outside the project
+    and executed with the current interpreter; the project directory is never
+    written to (``sys.dont_write_bytecode`` in the probe keeps ``__pycache__``
+    out).  This function never raises.
+    """
+    exp_dir = Path(exp_dir)
+    wall_start = time.monotonic()
+    try:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            script = Path(tmp_dir) / "probe.py"
+            script.write_text(PROBE_SCRIPT, encoding="utf-8")
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    str(exp_dir),
+                    "--min-samples",
+                    str(min_samples),
+                ],
+                cwd=str(exp_dir),
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = round(time.monotonic() - wall_start, 3)
+        return ProbeResult(
+            ok=False,
+            failed_step="timeout",
+            error=f"integration probe timeout after {timeout_sec}s: {exc}",
+            elapsed_sec=elapsed,
+        )
+    except Exception as exc:  # noqa: BLE001 - probe must never raise
+        elapsed = round(time.monotonic() - wall_start, 3)
+        return ProbeResult(
+            ok=False,
+            failed_step="probe_error",
+            error=(
+                "integration probe could not run: "
+                f"{type(exc).__name__}: {exc}"
+            ),
+            elapsed_sec=elapsed,
+        )
+
+    payload = _parse_payload(completed.stdout)
+    if payload is None:
+        elapsed = round(time.monotonic() - wall_start, 3)
+        tail = (completed.stdout or completed.stderr or "").strip()[-400:]
+        return ProbeResult(
+            ok=False,
+            failed_step="probe_error",
+            error=f"unparseable integration probe output: {tail}",
+            elapsed_sec=elapsed,
+        )
+
+    try:
+        elapsed = float(
+            payload.get("elapsed_sec", round(time.monotonic() - wall_start, 3))
+        )
+        return ProbeResult(
+            ok=bool(payload.get("ok")),
+            failed_step=payload.get("failed_step"),
+            error=str(payload.get("error") or ""),
+            steps=list(payload.get("steps") or []),
+            elapsed_sec=elapsed,
+            files=[str(name) for name in (payload.get("files") or [])],
+            raw=payload,
+        )
+    except Exception as exc:  # noqa: BLE001 - probe must never raise
+        elapsed = round(time.monotonic() - wall_start, 3)
+        return ProbeResult(
+            ok=False,
+            failed_step="probe_error",
+            error=(
+                "malformed integration probe payload: "
+                f"{type(exc).__name__}: {exc}"
+            ),
+            elapsed_sec=elapsed,
+            raw=payload,
+        )
+
+
+def write_probe_report(stage_dir: Path, result: ProbeResult) -> Path:
+    """Atomically write ``integration_probe.json`` and return its path."""
+    stage_dir = Path(stage_dir)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    path = stage_dir / "integration_probe.json"
+    payload = {
+        "ok": result.ok,
+        "failed_step": result.failed_step,
+        "error": result.error,
+        "elapsed_sec": result.elapsed_sec,
+        "files": list(result.files),
+        "steps": list(result.steps),
+        "raw": result.raw,
+    }
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(stage_dir), prefix=".integration_probe.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
