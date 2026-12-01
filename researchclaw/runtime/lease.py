@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -43,6 +44,10 @@ class Lease:
     expires_at: str
     fencing: int
     released: bool = False
+    # P-251 (W5): process identity defeats PID reuse.  Both fields are best
+    # effort; an empty value means "unknown" and callers must fail safe.
+    boot_id: str = ""
+    pid_start_time: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -52,6 +57,8 @@ class Lease:
             "expires_at": self.expires_at,
             "fencing": self.fencing,
             "released": self.released,
+            "boot_id": self.boot_id,
+            "pid_start_time": self.pid_start_time,
         }
 
 
@@ -91,6 +98,8 @@ def read_lease(run_dir: str | Path) -> Lease | None:
             expires_at=str(data["expires_at"]),
             fencing=int(data.get("fencing", 0)),
             released=bool(data.get("released", False)),
+            boot_id=str(data.get("boot_id", "")),
+            pid_start_time=str(data.get("pid_start_time", "")),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -153,6 +162,85 @@ def _lease_lock(run_dir: Path, owner: str, *, ttl: int = DEFAULT_TTL_SECONDS,
             pass
 
 
+def _linux_pid_start_time(pid: int) -> str:
+    """Field 22 (starttime) of ``/proc/<pid>/stat``.
+
+    ``comm`` may contain spaces and parentheses, so split after the last ``)``
+    (the common off-by-one trap).  After the split, ``state`` is field 3 and
+    ``starttime`` is field 22 → index 19.
+    """
+    try:
+        stat = Path("/proc/%d/stat" % int(pid)).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    parts = stat.rsplit(")", 1)
+    if len(parts) != 2:
+        return ""
+    fields = parts[1].split()
+    if len(fields) <= 19:
+        return ""
+    return fields[19]
+
+
+def _windows_pid_start_time(pid: int) -> str:
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        process_query_limited_information = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(
+            process_query_limited_information, False, int(pid))
+        if not handle:
+            return ""
+        created = wintypes.FILETIME()
+        exited = wintypes.FILETIME()
+        kernel = wintypes.FILETIME()
+        user = wintypes.FILETIME()
+        ok = ctypes.windll.kernel32.GetProcessTimes(
+            handle, ctypes.byref(created), ctypes.byref(exited),
+            ctypes.byref(kernel), ctypes.byref(user),
+        )
+        ctypes.windll.kernel32.CloseHandle(handle)
+        if not ok:
+            return ""
+        return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
+    except (AttributeError, OSError, ValueError):
+        return ""
+
+
+def boot_identity(pid: int) -> tuple[str, str]:
+    """Return ``(boot_id, pid_start_time)`` or ``("", "")`` when unknown.
+
+    Linux uses ``/proc/sys/kernel/random/boot_id`` and the process starttime;
+    Windows derives a boot epoch from ``GetTickCount64`` and the process
+    creation time.  In containers ``boot_id`` is host-kernel scoped, which is
+    still stable for one node.  Unknown identity must never be treated as
+    "dead" by callers.
+    """
+    if pid is None or int(pid) <= 0:
+        return "", ""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            uptime_ms = int(ctypes.windll.kernel32.GetTickCount64())
+        except (AttributeError, OSError, ValueError):
+            uptime_ms = 0
+        boot_id = (
+            "%s:%d" % (socket.gethostname(), int(time.time() - uptime_ms / 1000))
+            if uptime_ms
+            else ""
+        )
+        return boot_id, _windows_pid_start_time(int(pid))
+    boot_id = ""
+    try:
+        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text(
+            encoding="utf-8").strip()
+    except OSError:
+        boot_id = ""
+    return boot_id, _linux_pid_start_time(int(pid))
+
+
 def acquire(
     run_dir: str | Path,
     *,
@@ -163,6 +251,7 @@ def acquire(
     """Acquire or renew the run lease. Raises :class:`LeaseBusy` on conflict."""
     run_dir = Path(run_dir)
     me = owner or default_owner()
+    boot_id, pid_start = boot_identity(os.getpid())
     with _lease_lock(run_dir, me, ttl=ttl, now=now):
         current = read_lease(run_dir)
         moment = _now(now)
@@ -173,6 +262,8 @@ def acquire(
                     acquired_at=current.acquired_at,
                     expires_at=_iso(moment + timedelta(seconds=ttl)),
                     fencing=current.fencing,
+                    boot_id=boot_id,
+                    pid_start_time=pid_start,
                 )
                 _write(run_dir, lease)
                 return lease
@@ -185,6 +276,8 @@ def acquire(
             acquired_at=_iso(moment),
             expires_at=_iso(moment + timedelta(seconds=ttl)),
             fencing=fencing,
+            boot_id=boot_id,
+            pid_start_time=pid_start,
         )
         _write(run_dir, lease)
         return lease
@@ -215,6 +308,8 @@ def renew(
                 acquired_at=lease.acquired_at,
                 expires_at=_iso(moment + timedelta(seconds=ttl)),
                 fencing=lease.fencing,
+                boot_id=lease.boot_id,
+                pid_start_time=lease.pid_start_time,
             )
             _write(run_dir, updated)
             return updated
@@ -238,6 +333,8 @@ def release(run_dir: str | Path, lease: Lease) -> None:
             expires_at=_iso(_now()),
             fencing=lease.fencing,
             released=True,
+            boot_id=lease.boot_id,
+            pid_start_time=lease.pid_start_time,
         ))
     except OSError:
         pass
@@ -286,6 +383,30 @@ def is_pid_alive(pid: int) -> bool:
         return True          # exists but owned by somebody else
     except (OSError, AttributeError):
         return True          # cannot tell → assume alive
+
+
+def is_lease_live(lease: Lease, *, now: datetime | None = None) -> bool:
+    """Whether a lease still belongs to a live process (P-251 W5).
+
+    Expired/released leases are not live.  When identity is recorded, PID
+    liveness is only trusted if boot_id/start time also match; when identity is
+    unavailable on either side, fall back to PID liveness (fail safe: never
+    reclaim on doubt).
+    """
+    if lease.released or is_expired(lease, now=now):
+        return False
+    if not is_pid_alive(lease.pid):
+        return False
+    if not lease.boot_id and not lease.pid_start_time:
+        return True
+    boot_id, pid_start = boot_identity(lease.pid)
+    if not boot_id and not pid_start:
+        return True
+    if lease.boot_id and boot_id and lease.boot_id != boot_id:
+        return False
+    if lease.pid_start_time and pid_start and lease.pid_start_time != pid_start:
+        return False
+    return True
 
 
 class LeaseKeeper:

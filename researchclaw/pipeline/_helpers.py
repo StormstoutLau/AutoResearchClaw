@@ -42,6 +42,10 @@ class StageResult:
     error: str | None = None
     decision: str = "proceed"
     evidence_refs: tuple[str, ...] = ()
+    # P-247: P-246 D-12.  ``None`` preserves the historical retry behaviour;
+    # Stage 10 sets an explicit class so soft/contract failures are not
+    # retried as if they were transient infrastructure errors.
+    exit_class: str | None = None
 
 
 # ---------------------------------------------------------------------------

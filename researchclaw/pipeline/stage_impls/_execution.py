@@ -35,6 +35,15 @@ from researchclaw.pipeline._helpers import (
     _utcnow_iso,
     _write_stage_meta,
 )
+from researchclaw.pipeline.metric_contract import (
+    MetricIssue,
+    load_metric_expectation,
+    metric_values,
+    validate_metrics as _validate_metrics,
+    write_metric_expectation,
+)
+from researchclaw.pipeline.stage10_gates import record_gate as _gate_record
+from researchclaw.runtime.attempt import next_attempt_number as _next_attempt_number
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 from researchclaw.utils.paths import safe_join
@@ -61,6 +70,9 @@ def _execute_resource_planning(
     prompts: PromptManager | None = None,
 ) -> StageResult:
     exp_plan = _read_prior_artifact(run_dir, "exp_plan.yaml") or ""
+    # P-256 (R-253d): Stage 11 independently parses the plan's metric contract
+    # once; Stage 12 consumes it instead of re-deriving baseline/canary.
+    write_metric_expectation(stage_dir, exp_plan)
     schedule: dict[str, Any] | None = None
     schedule_source = "template"
     if llm is not None:
@@ -122,6 +134,20 @@ def _execute_resource_planning(
         artifacts=("schedule.json",),
         evidence_refs=("stage-11/schedule.json",),
     )
+
+
+def _payload_number(payload: Any, *names: str) -> float | None:
+    """Read the first finite numeric field from structured results (W2)."""
+    if not isinstance(payload, dict):
+        return None
+    for name in names:
+        raw = payload.get(name)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        value = float(raw)
+        if math.isfinite(value):
+            return value
+    return None
 
 
 def _estimate_stage12_footprint_bytes(run_dir: Path) -> int:
@@ -580,6 +606,10 @@ def _execute_experiment_run(
         effective_metrics = result.metrics
         if not effective_metrics and result.stdout:
             effective_metrics = _parse_metrics_from_stdout(result.stdout)
+        # P-256 (R-253d): keep a second, independent parse for recomputation.
+        stdout_metrics = (
+            _parse_metrics_from_stdout(result.stdout) if result.stdout else {}
+        )
 
         # Determine run status: completed / partial (timed out with data) / failed
         # R6-2: Detect stdout failure signals even when exit code is 0
@@ -801,6 +831,109 @@ def _execute_experiment_run(
                     f"Likely a misclassified crash. Pipeline must not proceed "
                     f"without experiment data."
                 ),
+            )
+
+        # P-247 (W2): value-level metric contract.  Stage 10 can only scan for
+        # swallowed exceptions; a real zero and an exception swallowed in
+        # main() look identical in results.json.  Validate the value, sample
+        # count and provenance of what Stage 12 actually produced.
+        _gate_attempt = _next_attempt_number(run_dir, int(Stage.EXPERIMENT_RUN))
+
+        def _record_gate(*args, **kwargs):
+            kwargs.setdefault("attempt", _gate_attempt)
+            return _gate_record(*args, **kwargs)
+
+        _expectation = load_metric_expectation(run_dir)
+        _contract_n_eval = _payload_number(structured_results, "n_eval", "n_seeds")
+        _contract_baseline = _payload_number(
+            structured_results, "baseline", "baseline_metric",
+        )
+        if _contract_baseline is None and _expectation.get("baseline") is not None:
+            _contract_baseline = float(_expectation["baseline"])
+        _contract_canary = _payload_number(
+            structured_results, "canary", "canary_metric",
+        )
+        if _contract_canary is None and _expectation.get("canary") is not None:
+            _contract_canary = float(_expectation["canary"])
+        _per_condition = None
+        if isinstance(structured_results, dict):
+            for _key in ("per_condition", "conditions"):
+                if isinstance(structured_results.get(_key), dict):
+                    _per_condition = structured_results[_key]
+                    break
+        _contract = _validate_metrics(
+            effective_metrics or {},
+            metric_key=config.experiment.metric_key,
+            direction=str(getattr(config.experiment, "metric_direction", "") or ""),
+            source="stdout_parsed" if effective_metrics else "unknown",
+            n_eval=(
+                int(_contract_n_eval) if _contract_n_eval is not None else None
+            ),
+            baseline=_contract_baseline,
+            canary=_contract_canary,
+            expected_conditions=_expectation.get("expected_conditions"),
+            per_condition=_per_condition,
+        )
+        # P-256 (R-253d): independent recomputation from a second parse path.
+        _primary_values = metric_values(
+            effective_metrics or {}, config.experiment.metric_key,
+        )
+        _recomputed_values = metric_values(
+            stdout_metrics, config.experiment.metric_key,
+        )
+        if _primary_values and _recomputed_values:
+            _primary_max = max(_primary_values)
+            _recomputed_max = max(_recomputed_values)
+            _scale = max(abs(_primary_max), abs(_recomputed_max), 1e-12)
+            if abs(_primary_max - _recomputed_max) / _scale > 1e-6:
+                _contract.failures.append(MetricIssue(
+                    "metric_recompute_mismatch",
+                    f"metrics={_primary_max:.6g} vs "
+                    f"stdout={_recomputed_max:.6g}",
+                ))
+                _contract.ok = False
+        (stage_dir / "metric_contract.json").write_text(
+            json.dumps(_contract.to_dict(), indent=2), encoding="utf-8",
+        )
+        if not _contract.ok:
+            _contract_reason = "; ".join(
+                f"{issue.code}: {issue.detail}" for issue in _contract.failures
+            )
+            if bool(getattr(config.experiment, "stage10_metric_contract", True)):
+                _record_gate(
+                    stage_dir, "metric_contract", "fail",
+                    exit_class="metric_invalid",
+                    reason=_contract_reason,
+                    anchors=["stage-12/metric_contract.json"],
+                )
+                logger.error(
+                    "Stage 12: metric contract failed: %s", _contract_reason,
+                )
+                return StageResult(
+                    stage=Stage.EXPERIMENT_RUN,
+                    status=StageStatus.FAILED,
+                    artifacts=("runs/",),
+                    evidence_refs=("stage-12/runs/",),
+                    error=f"Metric contract failed: {_contract_reason}",
+                    exit_class="metric_invalid",
+                )
+            _record_gate(
+                stage_dir, "metric_contract", "warn",
+                exit_class="metric_invalid",
+                reason=_contract_reason,
+                anchors=["stage-12/metric_contract.json"],
+            )
+            logger.warning(
+                "Stage 12: metric contract failed (warn-only mode): %s",
+                _contract_reason,
+            )
+        else:
+            _record_gate(
+                stage_dir, "metric_contract", "pass",
+                extra={
+                    "values": len(_contract.values),
+                    "warnings": [i.code for i in _contract.warnings],
+                },
             )
     return StageResult(
         stage=Stage.EXPERIMENT_RUN,
