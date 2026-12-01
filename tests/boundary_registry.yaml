@@ -821,7 +821,7 @@ write_sites:
     qualname: _execute_code_generation
     ordinal: 1
     policy: safe_join
-    reason: "generated experiment source"
+    reason: "auto-fixed UnboundLocalError source (P-256: delivery writes are grant-checked)"
     owner: P-106
     expires: null
 
@@ -830,43 +830,7 @@ write_sites:
     qualname: _execute_code_generation
     ordinal: 2
     policy: safe_join
-    reason: "auto-fixed experiment source"
-    owner: P-106
-    expires: null
-
-  - id: W-021
-    relpath: researchclaw/pipeline/stage_impls/_code_generation.py
-    qualname: _execute_code_generation
-    ordinal: 3
-    policy: safe_join
-    reason: "regenerated experiment source"
-    owner: P-106
-    expires: null
-
-  - id: W-022
-    relpath: researchclaw/pipeline/stage_impls/_code_generation.py
-    qualname: _execute_code_generation
-    ordinal: 4
-    policy: safe_join
-    reason: "review-fixed experiment source"
-    owner: P-106
-    expires: null
-
-  - id: W-023
-    relpath: researchclaw/pipeline/stage_impls/_code_generation.py
-    qualname: _execute_code_generation
-    ordinal: 5
-    policy: safe_join
-    reason: "re-aligned experiment source"
-    owner: P-106
-    expires: null
-
-  - id: W-024
-    relpath: researchclaw/pipeline/stage_impls/_code_generation.py
-    qualname: _execute_code_generation
-    ordinal: 6
-    policy: safe_join
-    reason: "ablation-repaired experiment source"
+    reason: "regenerated experiment source restored after contract rejection"
     owner: P-106
     expires: null
 
@@ -948,13 +912,4 @@ write_sites:
     policy: safe_join
     reason: "symbol-contract repair output kept inside the experiment directory"
     owner: P-229
-    expires: null
-
-  - id: W-034
-    relpath: researchclaw/pipeline/stage_impls/_code_generation.py
-    qualname: _execute_code_generation
-    ordinal: 7
-    policy: safe_join
-    reason: "P-231 regen rollback restores the previous files inside the experiment directory"
-    owner: P-231
     expires: null
