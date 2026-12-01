@@ -50,6 +50,8 @@ from researchclaw.pipeline import attempt_ledger
 from researchclaw.pipeline.codegen_evidence import (
     blueprint_metric,
     declared_symbols,
+    ensure_data_entry_contract,
+    ensure_train_entry_contract,
     missing_symbols,
     symbol_contract_block,
 )
@@ -1026,6 +1028,14 @@ class CodeAgent:
         ``:`` — run N's ``signature: (config: Config, ...)`` broke the file that
         the gates read while the in-memory copy had parsed fine.
         """
+        if ensure_data_entry_contract(blueprint):
+            self._log_event(
+                "  Probe data contract injected: module-level get_dataset(config)"
+            )
+        if ensure_train_entry_contract(blueprint):
+            self._log_event(
+                "  Probe train contract injected: module-level train_model(config, dataset)"
+            )
         try:
             import yaml
 

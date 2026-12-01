@@ -222,6 +222,25 @@ class TestGitHubClient:
         headers = client._headers()
         assert "Authorization" not in headers
 
+    def test_search_code_skips_http_without_token(self):
+        client = GitHubClient(token="")
+        with patch.object(client, "_get") as get:
+            assert client.search_code("query") == []
+            get.assert_not_called()
+        assert client.request_count == 0
+
+    def test_get_401_points_at_token_env(self, caplog):
+        import urllib.error
+
+        client = GitHubClient(token="ghp_test123")
+        error = urllib.error.HTTPError(
+            "https://api.github.com/search/code", 401, "Unauthorized", {}, None,
+        )
+        with patch("urllib.request.urlopen", side_effect=error):
+            with caplog.at_level("WARNING"):
+                assert client._get("https://api.github.com/search/code") is None
+        assert "GITHUB_TOKEN" in caplog.text
+
 
 # ---------------------------------------------------------------------------
 # RepoInfo / CodeSnippet data class tests
@@ -360,6 +379,25 @@ class TestCodeSearchAgent:
         assert not result.from_cache
         assert len(result.queries_used) >= 2
         mock_github.search_repos.assert_called_once()
+
+    def test_agent_skips_code_search_without_token(self, tmp_path):
+        github = GitHubClient(token="")
+        github.search_repos = MagicMock(return_value=[])
+        github.search_code = MagicMock(return_value=[])
+
+        cache = SearchCache(cache_dir=tmp_path)
+        agent = CodeSearchAgent(cache=cache)
+        agent._github = github
+
+        profile = DomainProfile(
+            domain_id="test",
+            display_name="Test",
+            core_libraries=["numpy"],
+        )
+        result = agent.search("test topic", profile)
+
+        assert isinstance(result, CodeSearchResult)
+        github.search_code.assert_not_called()
 
     def test_search_graceful_failure(self, tmp_path):
         """If GitHub fails, should still return empty result without crashing."""

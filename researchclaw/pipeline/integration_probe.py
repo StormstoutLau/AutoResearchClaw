@@ -130,6 +130,21 @@ def repair_issues(result: ProbeResult, target: str) -> str:
             "`forward()` (or `(model, history)`); it may delegate to "
             "existing Trainer or model classes. Do not modify main.py."
         )
+    elif (
+        result.failed_step == "train"
+        and "inconsistent input_size" in result.error
+    ):
+        # P-259: a common generated-model bug is projecting features with
+        # Linear(input_dim, hidden_dim) and then feeding the projected tensor
+        # to a GRUCell/RNNCell constructed with input_dim.  The traceback
+        # alone does not tell the model which of the two dimensions to change.
+        issues += (
+            "\n\nRecurrent cell input size mismatch. If you project features "
+            "with `nn.Linear(input_dim, hidden_dim)`, construct "
+            "`nn.GRUCell`/`nn.RNNCell`/`nn.LSTMCell` with `hidden_dim` (the "
+            "projected size), not `input_dim`; alternatively pass the raw "
+            "input features directly to the cell."
+        )
     traceback_text = next(
         (
             step.get("traceback", "")

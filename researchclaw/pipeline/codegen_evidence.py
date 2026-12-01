@@ -273,6 +273,179 @@ def _declared_symbols(
     return out
 
 
+_DATA_ENTRY_PREFIXES = ("get_", "load_", "make_", "build_")
+_DATA_ENTRY_SUFFIX = "dataset"
+_DATA_FILE_STEMS = frozenset({
+    "data", "dataset", "datasets", "feature", "features",
+    "pipeline", "data_pipeline",
+})
+_DATA_PURPOSE_HINTS = ("data", "dataset", "preprocess", "feature")
+
+
+def _is_data_entry_name(name: str) -> bool:
+    """Same whitelist the integration probe applies at runtime."""
+    return name.startswith(_DATA_ENTRY_PREFIXES) and name.endswith(
+        _DATA_ENTRY_SUFFIX
+    )
+
+
+def ensure_data_entry_contract(blueprint: dict[str, Any]) -> bool:
+    """Inject ``get_dataset(config)`` when the blueprint omits a data entry.
+
+    The integration probe only accepts module-level ``get_*/load_*/make_*/build_*``
+    names ending in ``dataset``.  Planning models sometimes describe data
+    loading as a class method (``FinancialRegimeDataset.build``) or a
+    ``get_dataloaders`` helper, which generates perfectly readable code that the
+    probe cannot call.  Injecting the contract into the parsed blueprint makes
+    the existing symbol gate require the entry at module-generation time,
+    instead of failing the whole stage at the probe after hours of work.
+
+    Returns ``True`` when a contract was injected.
+    """
+    entries = blueprint.get("files")
+    if isinstance(entries, dict):
+        entries = [
+            {**entry, "name": entry.get("name") or str(key)}
+            if isinstance(entry, dict) else {"name": str(key)}
+            for key, entry in entries.items()
+        ]
+    if not isinstance(entries, list):
+        return False
+    files = [
+        entry for entry in entries
+        if isinstance(entry, dict) and entry.get("name")
+    ]
+    if not files:
+        return False
+
+    if any(
+        _is_data_entry_name(symbol)
+        for _, symbol in _declared_symbols(blueprint)
+    ):
+        return False
+
+    def _stem(entry: Mapping[str, Any]) -> str:
+        return _basename(str(entry.get("name") or "")).rsplit(".", 1)[0].lower()
+
+    preferred = [entry for entry in files if _stem(entry) in _DATA_FILE_STEMS]
+    if not preferred:
+        preferred = [
+            entry for entry in files
+            if any(
+                hint in str(entry.get("purpose") or "").lower()
+                for hint in _DATA_PURPOSE_HINTS
+            )
+        ]
+    if not preferred:
+        # No identifiable data module: do not scatter the contract into an
+        # unrelated file (a pure model module would then be forced to define a
+        # dataset it never uses).  The probe still fails honestly, and the
+        # planning prompt asks for a dedicated data module.
+        return False
+
+    target = preferred[0]
+    functions = target.get("functions")
+    if not isinstance(functions, list):
+        functions = []
+        target["functions"] = functions
+    functions.append({
+        "name": "get_dataset",
+        "signature": "(config) -> dict",
+        "pseudocode": (
+            "1. Build or load the dataset from config; use a deterministic "
+            "synthetic fallback when external data is unavailable.\n"
+            "2. Return a mapping with 'X' (2-D array, shape [T, F]) and "
+            "'y_next' (length T); T must satisfy the probe minimum.\n"
+            "3. Optionally include 'cal_mask' and 'test_mask' (bool arrays of "
+            "length T).\n"
+            "4. Never return None and do not only expose data loading as a "
+            "class method."
+        ),
+    })
+    return True
+
+
+_TRAIN_ENTRY_NAMES = ("train_model", "fit_model", "train")
+_TRAIN_FILE_STEMS = frozenset({
+    "train", "training", "trainer", "models", "model", "fit",
+})
+_TRAIN_PURPOSE_HINTS = ("train", "training", "fit", "optim", "learning")
+
+
+def _blueprint_file_entries(blueprint: Mapping[str, Any]) -> list[dict[str, Any]]:
+    entries = blueprint.get("files")
+    if isinstance(entries, dict):
+        entries = [
+            {**entry, "name": entry.get("name") or str(key)}
+            if isinstance(entry, dict) else {"name": str(key)}
+            for key, entry in entries.items()
+        ]
+    if not isinstance(entries, list):
+        return []
+    return [
+        entry for entry in entries
+        if isinstance(entry, dict) and entry.get("name")
+    ]
+
+
+def ensure_train_entry_contract(blueprint: dict[str, Any]) -> bool:
+    """Inject ``train_model(config, dataset)`` when the blueprint omits one.
+
+    The integration probe calls the first module-level ``train_model`` /
+    ``fit_model`` / ``train`` and requires it to return a model exposing
+    ``forward()`` (or ``(model, history)``).  Blueprints that describe training
+    only as a class method (``Trainer.fit``) or as internal helpers
+    (``train_frozen_model``) generate code the probe cannot call.
+    """
+    files = _blueprint_file_entries(blueprint)
+    if not files:
+        return False
+    if any(
+        symbol in _TRAIN_ENTRY_NAMES
+        for _, symbol in _declared_symbols(blueprint)
+    ):
+        return False
+
+    def _stem(entry: Mapping[str, Any]) -> str:
+        return _basename(str(entry.get("name") or "")).rsplit(".", 1)[0].lower()
+
+    preferred = [entry for entry in files if _stem(entry) in _TRAIN_FILE_STEMS]
+    if not preferred:
+        preferred = [
+            entry for entry in files
+            if any(
+                hint in str(entry.get("purpose") or "").lower()
+                for hint in _TRAIN_PURPOSE_HINTS
+            )
+        ]
+    if not preferred:
+        # Do not graft a training entry onto a data/evaluation-only module.
+        return False
+
+    target = preferred[0]
+    functions = target.get("functions")
+    if not isinstance(functions, list):
+        functions = []
+        target["functions"] = functions
+    functions.append({
+        "name": "train_model",
+        "signature": "(config, dataset) -> tuple",
+        "pseudocode": (
+            "1. Build or select a model for the experiment, reusing classes "
+            "from this project when available.\n"
+            "2. Infer the input feature dimension from dataset['X'].shape[1] "
+            "and construct the model with that input size; never hardcode a "
+            "feature count from config.\n"
+            "3. Train it on dataset['X'] and dataset['y_next'] using config "
+            "(short deterministic run; never leave an untrained stub).\n"
+            "4. Return (model, history), where model.forward(x) is callable.\n"
+            "5. Never return None; a minimal deterministic fallback model is "
+            "allowed when no training data is available."
+        ),
+    })
+    return True
+
+
 def _defined_names(code: str) -> set[str]:
     """Top-level and nested class/function names defined by one module."""
     try:

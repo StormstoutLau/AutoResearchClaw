@@ -107,6 +107,15 @@ class GitHubClient:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
+            if e.code == 401:
+                # GitHub code search rejects unauthenticated requests.  Callers
+                # should skip it (see search_code), but direct callers still
+                # need one actionable message instead of a bare status code.
+                logger.warning(
+                    "GitHub API 401 Unauthorized — set GITHUB_TOKEN to enable "
+                    "authenticated GitHub requests."
+                )
+                return None
             if e.code == 403:
                 logger.warning("GitHub API rate limited (403). Skipping.")
                 return None
@@ -196,6 +205,16 @@ class GitHubClient:
         -------
         list[CodeSnippet]
         """
+        if not self._token:
+            # GitHub's code-search endpoint requires authentication and returns
+            # 401 otherwise.  Skip it with one clear message instead of three
+            # failed HTTP calls per Stage 10 run.
+            logger.info(
+                "GitHub code search skipped: GITHUB_TOKEN is not set "
+                "(code search requires authentication)."
+            )
+            return []
+
         self._rate_limit_wait()
 
         search_q = f"{query} language:{language}"
