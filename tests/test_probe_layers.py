@@ -53,6 +53,9 @@ class TestClassifyFailure:
 
 
 class TestConstantRetry:
+    """P-250 review fix (B-8): the constant window lives inside one probe
+    run (same monitor sampled twice), not across probe re-runs."""
+
     def _constant(self) -> ip.ProbeResult:
         return ip.ProbeResult(
             ok=False,
@@ -62,33 +65,39 @@ class TestConstantRetry:
             code="monitor_constant_first",
         )
 
-    def test_two_consecutive_constants_become_hard(self, monkeypatch) -> None:
-        calls: list[dict] = []
+    def test_repeat_sample_is_hard(self) -> None:
+        layer, code = ip._classify_failure(
+            "monitor:M",
+            "AssertionError: M.score() is constant (std=0) on repeat sample",
+            "v2",
+        )
+        assert (layer, code) == ("hard_fail", "monitor_constant_2")
 
-        def fake(exp_dir, **kwargs):
-            calls.append(kwargs)
-            return self._constant()
+    def test_first_constant_is_soft(self) -> None:
+        layer, code = ip._classify_failure(
+            "monitor:M", "AssertionError: M.score() is constant (std=0)", "v2",
+        )
+        assert (layer, code) == ("soft_warn", "monitor_constant_first")
 
-        monkeypatch.setattr(ip, "_run_probe_once", fake)
-        result = ip.run_probe(Path("exp"), layers="v2")
-        assert result.layer == "hard_fail"
-        assert result.code == "monitor_constant_2"
-        assert len(calls) == 2
-        assert "constant_retry_of" in (result.raw or {})
+    def test_builder_mismatch_is_unknown(self) -> None:
+        layer, code = ip._classify_failure(
+            "monitor:M",
+            "AssertionError: builder monitor inputs mismatch: TypeError: bad",
+            "v2",
+        )
+        assert (layer, code) == ("unknown", "monitor_input_mismatch")
 
-    def test_second_run_passes_returns_pass(self, monkeypatch) -> None:
+    def test_v2_constant_does_not_rerun_probe(self, monkeypatch) -> None:
         calls: list[int] = []
 
         def fake(exp_dir, **kwargs):
             calls.append(1)
-            if len(calls) == 1:
-                return self._constant()
-            return ip.ProbeResult(ok=True, layer="ok")
+            return self._constant()
 
         monkeypatch.setattr(ip, "_run_probe_once", fake)
         result = ip.run_probe(Path("exp"), layers="v2")
-        assert result.ok is True
-        assert len(calls) == 2
+        assert result.layer == "soft_warn"
+        assert len(calls) == 1
 
     def test_v1_does_not_retry_constant(self, monkeypatch) -> None:
         calls: list[int] = []

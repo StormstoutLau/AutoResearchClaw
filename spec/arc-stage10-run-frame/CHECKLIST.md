@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-run-frame-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-01
 depends: [arc-stage10-run-frame-IMPLEMENTATION]
@@ -19,7 +19,8 @@ upstream: arc-stage10-run-frame-IMPLEMENTATION
 | C-3 | verify | 未篡改 → True；追加事件后 → False | ✅ |
 | C-4 | 历史 gate | 无 attempt 记录只进入最新 attempt 帧 | ✅ |
 | C-5 | artifacts | 小文件 sha256；>50MB 记 skipped | ✅ |
-| C-6 | gate attempt | `record_gate(attempt=...)` 写入记录 | ✅ |
+| C-6 | gate attempt | `record_gate(attempt=...)` 写入记录；调用点经包装注入当前 attempt | ✅ |
+| C-10 | 只读投影 | fold/verify 不 mkdir、不截断 events；torn tail 仅报告 | ✅ |
 | C-7 | CLI | `frame build/verify --help` 正常 | ✅ |
 | C-8 | 不改变真值源 | frame 构建不改写 events.jsonl | ✅ |
 | C-9 | 新增测试 | 4 passed；相关回归 15 passed | ✅ |

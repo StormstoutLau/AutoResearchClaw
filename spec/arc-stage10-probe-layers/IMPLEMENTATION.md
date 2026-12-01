@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-probe-layers-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-stage10-probe-layers-DESIGN]
@@ -24,7 +24,8 @@ upstream: arc-stage10-probe-layers-DESIGN
 
 - **层分类**：`_classify_failure` 在 `_run_probe_once` 解析 payload 时调用；payload 自带合法 layer 时以其为准。
 - **可选依赖**：`No module named 'x'` 且 `x` 在 `OPTIONAL_DEPENDENCIES` → `soft_warn/optional_dep_missing`。
-- **常数**：v2 首次 `is constant (std=0)` → `soft_warn/monitor_constant_first`；`run_probe` 再跑一次，仍常数 → `hard_fail/monitor_constant_2`。
+- **常数**：v2 在 PROBE_SCRIPT 内对同一 monitor 重采样一次——首次 `is constant (std=0)` → `soft_warn/monitor_constant_first`；同 run 内第二次仍常数 → `hard_fail/monitor_constant_2`（error 含 `on repeat sample`）；复审修订：外层 `run_probe` 不再跨 run 重跑（避免不同 monitor 归因错误）。
+- **builder 失败**：`score(**inputs)` 异常 → raise `builder monitor inputs mismatch` → 外层归 `unknown/monitor_input_mismatch`。
 - **语义不匹配**：monitor 步骤的 `KeyError/IndexError/ValueError` + shape/length/window/key 模式 → `unknown/monitor_input_mismatch`。
 - **输入协商**：`PROBE_SCRIPT` 的 monitor 循环查找 `build_monitor_inputs`，返回 dict 时 `score(**inputs)`，否则回退 `_call_method`。
 - **调用层**：`_probe_hard` 只看 `layer`；soft/unknown 写 gate warn 并继续。

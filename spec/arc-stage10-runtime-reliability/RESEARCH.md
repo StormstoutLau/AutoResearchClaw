@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-runtime-reliability-RESEARCH
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-stage10-remediation-w3-w6-DESIGN]

@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-run-frame-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-stage10-run-frame-DESIGN]
@@ -26,6 +26,7 @@ upstream: arc-stage10-run-frame-DESIGN
 - **gate**：`record_gate(attempt=...)` 新记录带 attempt；无 attempt 的历史记录只归入最新 attempt 帧。
 - **artifacts**：路径相对 stage 目录解析；≤50MB 计算 sha256，否则 `skipped`；`evidence_refs` 只列已哈希项。
 - **digest**：`canonical_json` 去除 `frame_digest` 后 sha256；`build_frame` 同 `(stage,attempt)` upsert，重复构建幂等。
+- **复审修订（v1.1）**：fold/verify 改用 `EventLog(read_only=True)`（不 mkdir/不截断 torn tail）；`stage.retried` → status=`incomplete`；`_code_generation`/`_execution` 的 record_gate 经局部包装注入 `attempt=next_attempt_number(...)`；新增 attempt 归属与 incomplete 回归测试。
 - **CLI**：`frame build` 输出帧 JSON；`frame verify` 返回 0/1。
 
 ## 3. 测试

@@ -72,3 +72,32 @@ class TestFrame:
         frame2 = fold(run_dir, 10, 2)
         assert [gate["gate"] for gate in frame1["gates"]] == ["probe"]
         assert [gate["gate"] for gate in frame2["gates"]] == ["alignment"]
+
+    def test_gate_attempt_attribute_survives_newer_attempt(
+        self, tmp_path: Path,
+    ) -> None:
+        # P-252 review fix (D-18): gates recorded with an explicit attempt
+        # stay in that attempt's frame even when a newer attempt exists.
+        run_dir = _run(tmp_path)
+        write_attempt(run_dir, AttemptRecord(
+            stage=10, stage_name="CODE_GENERATION", attempt=2,
+            started_at="2026-01-01T00:00:02+00:00",
+            ended_at="2026-01-01T00:00:03+00:00",
+            exit_class="ok", exit_code=0,
+        ))
+        record_gate(run_dir / "stage-10", "probe", "fail", attempt=2)
+        frame2 = fold(run_dir, 10, 2)
+        # The fixture's attempt-less alignment gate belongs to the latest
+        # attempt; the explicit attempt=2 probe gate stays in attempt 2.
+        assert [gate["gate"] for gate in frame2["gates"]] == [
+            "alignment", "probe",
+        ]
+
+    def test_retried_attempt_is_incomplete(self, tmp_path: Path) -> None:
+        # P-252 review fix (D-17): a retried attempt has no terminal state.
+        run_dir = _run(tmp_path)
+        EventLog(run_dir, "run-1", fencing=1).append(
+            "stage.retried", {}, stage=10, attempt=1,
+        )
+        frame = fold(run_dir, 10, 1)
+        assert frame["status"] == "incomplete"
