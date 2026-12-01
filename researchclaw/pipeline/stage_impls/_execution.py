@@ -35,6 +35,8 @@ from researchclaw.pipeline._helpers import (
     _utcnow_iso,
     _write_stage_meta,
 )
+from researchclaw.pipeline.metric_contract import validate_metrics as _validate_metrics
+from researchclaw.pipeline.stage10_gates import record_gate as _record_gate
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 from researchclaw.utils.paths import safe_join
@@ -122,6 +124,20 @@ def _execute_resource_planning(
         artifacts=("schedule.json",),
         evidence_refs=("stage-11/schedule.json",),
     )
+
+
+def _payload_number(payload: Any, *names: str) -> float | None:
+    """Read the first finite numeric field from structured results (W2)."""
+    if not isinstance(payload, dict):
+        return None
+    for name in names:
+        raw = payload.get(name)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        value = float(raw)
+        if math.isfinite(value):
+            return value
+    return None
 
 
 def _estimate_stage12_footprint_bytes(run_dir: Path) -> int:
@@ -801,6 +817,67 @@ def _execute_experiment_run(
                     f"Likely a misclassified crash. Pipeline must not proceed "
                     f"without experiment data."
                 ),
+            )
+
+        # P-247 (W2): value-level metric contract.  Stage 10 can only scan for
+        # swallowed exceptions; a real zero and an exception swallowed in
+        # main() look identical in results.json.  Validate the value, sample
+        # count and provenance of what Stage 12 actually produced.
+        _contract_n_eval = _payload_number(structured_results, "n_eval", "n_seeds")
+        _contract = _validate_metrics(
+            effective_metrics or {},
+            metric_key=config.experiment.metric_key,
+            direction=str(getattr(config.experiment, "metric_direction", "") or ""),
+            source="stdout_parsed" if effective_metrics else "unknown",
+            n_eval=(
+                int(_contract_n_eval) if _contract_n_eval is not None else None
+            ),
+            baseline=_payload_number(
+                structured_results, "baseline", "baseline_metric",
+            ),
+        )
+        (stage_dir / "metric_contract.json").write_text(
+            json.dumps(_contract.to_dict(), indent=2), encoding="utf-8",
+        )
+        if not _contract.ok:
+            _contract_reason = "; ".join(
+                f"{issue.code}: {issue.detail}" for issue in _contract.failures
+            )
+            if bool(getattr(config.experiment, "stage10_metric_contract", True)):
+                _record_gate(
+                    stage_dir, "metric_contract", "fail",
+                    exit_class="metric_invalid",
+                    reason=_contract_reason,
+                    anchors=["stage-12/metric_contract.json"],
+                )
+                logger.error(
+                    "Stage 12: metric contract failed: %s", _contract_reason,
+                )
+                return StageResult(
+                    stage=Stage.EXPERIMENT_RUN,
+                    status=StageStatus.FAILED,
+                    artifacts=("runs/",),
+                    evidence_refs=("stage-12/runs/",),
+                    error=f"Metric contract failed: {_contract_reason}",
+                    exit_class="metric_invalid",
+                )
+            _record_gate(
+                stage_dir, "metric_contract", "warn",
+                exit_class="metric_invalid",
+                reason=_contract_reason,
+                anchors=["stage-12/metric_contract.json"],
+            )
+            logger.warning(
+                "Stage 12: metric contract failed (warn-only mode): %s",
+                _contract_reason,
+            )
+        else:
+            _record_gate(
+                stage_dir, "metric_contract", "pass",
+                extra={
+                    "values": len(_contract.values),
+                    "warnings": [i.code for i in _contract.warnings],
+                },
             )
     return StageResult(
         stage=Stage.EXPERIMENT_RUN,

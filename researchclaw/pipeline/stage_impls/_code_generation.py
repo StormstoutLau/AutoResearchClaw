@@ -64,6 +64,11 @@ from researchclaw.pipeline.integration_probe import (
     run_probe,
     write_probe_report,
 )
+from researchclaw.pipeline.metric_scan import (
+    has_hard_findings as _metric_hard_findings,
+    scan_source as _metric_scan_source,
+)
+from researchclaw.pipeline.stage10_gates import record_gate as _record_gate
 from researchclaw.pipeline import patch_edit
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
@@ -3026,19 +3031,44 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
 
     # BUG-R6-01: Fail stage if alignment check detected persistent mismatch
     # after all regen attempts, instead of silently proceeding.
+    # P-247 (W1): with gate_order_v2 the LLM alignment judge is a soft signal:
+    # persistent mismatch is recorded as alignment_quality and does NOT fail
+    # the stage or trigger a whole-stage retry before the deterministic probe
+    # and metric contract have run.
     if not alignment_ok:
-        logger.error(
-            "Stage 10: Persistent topic-experiment misalignment after all "
-            "regen attempts. Failing stage. Reason: %s",
-            alignment_note,
+        _soft_alignment = bool(
+            getattr(config.experiment, "stage10_gate_order_v2", True)
         )
-        return StageResult(
-            stage=Stage.CODE_GENERATION,
-            status=StageStatus.FAILED,
-            artifacts=tuple(artifacts),
-            evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
-            error=f"Topic-experiment misalignment: {alignment_note}",
+        _record_gate(
+            stage_dir,
+            "alignment",
+            "warn" if _soft_alignment else "fail",
+            # Legacy mode keeps exit_class unset so the executor's historical
+            # retry behaviour is restored when the rollback switch is off.
+            exit_class="alignment_quality" if _soft_alignment else None,
+            reason=alignment_note,
         )
+        if _soft_alignment:
+            logger.warning(
+                "Stage 10: persistent topic-experiment misalignment recorded "
+                "as alignment_quality (soft gate): %s",
+                alignment_note,
+            )
+        else:
+            logger.error(
+                "Stage 10: Persistent topic-experiment misalignment after all "
+                "regen attempts. Failing stage. Reason: %s",
+                alignment_note,
+            )
+            return StageResult(
+                stage=Stage.CODE_GENERATION,
+                status=StageStatus.FAILED,
+                artifacts=tuple(artifacts),
+                evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
+                error=f"Topic-experiment misalignment: {alignment_note}",
+            )
+    else:
+        _record_gate(stage_dir, "alignment", "pass")
 
     # B-29: repair loops can still degrade main.py; regenerate before the gate.
     metric = resolve_metric(stage_dir, metric)
@@ -3063,6 +3093,59 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
         topic=config.research.topic,
     )
 
+    # P-247 (W2): reject entrypoints that swallow metric failures and return a
+    # constant.  Static only; runtime value validation happens in Stage 12.
+    _scan_findings = _metric_scan_source(files.get("main.py", ""))
+    (stage_dir / "metric_scan.json").write_text(
+        json.dumps(
+            [
+                {
+                    "line": f.line,
+                    "code": f.code,
+                    "severity": f.severity,
+                    "detail": f.detail,
+                }
+                for f in _scan_findings
+            ],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    if _metric_hard_findings(_scan_findings):
+        _metric_hard = bool(
+            getattr(config.experiment, "stage10_metric_contract", True)
+        )
+        _record_gate(
+            stage_dir,
+            "metric_scan",
+            "fail" if _metric_hard else "warn",
+            exit_class="metric_invalid",
+            reason="; ".join(
+                f"{f.code}@{f.line}" for f in _scan_findings if f.severity == "fail"
+            ),
+        )
+        if _metric_hard:
+            logger.error("Stage 10: metric silent-failure scan failed")
+            return StageResult(
+                stage=Stage.CODE_GENERATION,
+                status=StageStatus.FAILED,
+                artifacts=tuple(artifacts),
+                evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
+                error=(
+                    "metric silent-failure scan failed: "
+                    + "; ".join(
+                        f"{f.code}@{f.line}"
+                        for f in _scan_findings if f.severity == "fail"
+                    )
+                ),
+                exit_class="metric_invalid",
+            )
+    else:
+        _record_gate(
+            stage_dir, "metric_scan", "pass",
+            extra={"findings": len(_scan_findings)},
+        )
+
     # P-231 (D-5): compile + import smoke before the evidence gate.  Repairs
     # rewrite whole files, so a syntactic accident that every path accepted
     # (run O: data.py kept an unterminated string from an earlier attempt)
@@ -3071,6 +3154,11 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     for _warning in _smoke_warnings:
         logger.warning("Stage 10: %s", _warning)
     if _smoke_failures:
+        _record_gate(
+            stage_dir, "smoke", "fail",
+            exit_class="hard_contract",
+            reason="; ".join(_smoke_failures[:3]),
+        )
         logger.error(
             "Stage 10: code smoke check failed: %s", "; ".join(_smoke_failures),
         )
@@ -3080,7 +3168,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             artifacts=tuple(artifacts),
             evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
             error="Code smoke check failed: " + "; ".join(_smoke_failures[:3]),
+            exit_class="hard_contract",
         )
+    _record_gate(stage_dir, "smoke", "pass")
 
     # R-1 (P-242): the modules must run together, not just import.  Call the
     # generated data/train/monitor code directly so a None dataset, a broken
@@ -3148,6 +3238,11 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     )
                     write_probe_report(stage_dir, _probe)
         if not _probe.ok:
+            _record_gate(
+                stage_dir, "probe", "fail",
+                exit_class="probe_contract",
+                reason=f"{_probe.failed_step}: {_probe.error}",
+            )
             logger.error(
                 "Stage 10: integration probe failed: %s: %s",
                 _probe.failed_step, _probe.error,
@@ -3161,7 +3256,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     f"integration probe failed: "
                     f"{_probe.failed_step}: {_probe.error}"
                 ),
+                exit_class="probe_contract",
             )
+    _record_gate(stage_dir, "probe", "pass")
 
     # P-178: refuse to ship a non-runnable entrypoint (config-only main.py etc.)
     _main_code = files.get("main.py", "") if isinstance(files, dict) else ""
@@ -3174,6 +3271,11 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 _main_code = ""
     _entry_issues = _entrypoint_issues(_main_code)
     if _entry_issues:
+        _record_gate(
+            stage_dir, "entrypoint", "fail",
+            exit_class="hard_contract",
+            reason="; ".join(_entry_issues[:3]),
+        )
         logger.error(
             "Stage 10: generated entrypoint is not runnable: %s", _entry_issues
         )
@@ -3184,7 +3286,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
             error="generated entrypoint is not runnable: "
             + "; ".join(_entry_issues[:5]),
+            exit_class="hard_contract",
         )
+    _record_gate(stage_dir, "entrypoint", "pass")
 
     # B-32 M2: a runnable entrypoint is not enough — the delivery must also
     # match what the blueprint promised.  Failures are recorded, never repaired.
@@ -3198,6 +3302,11 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     )
     write_evidence_report(stage_dir, _evidence)
     if _evidence.failures:
+        _record_gate(
+            stage_dir, "evidence", "fail",
+            exit_class="hard_contract",
+            reason="; ".join(f.code for f in _evidence.failures),
+        )
         logger.error(
             "Stage 10: evidence gate failed: %s",
             "; ".join(f"{f.code}: {f.detail}" for f in _evidence.failures),
@@ -3209,7 +3318,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
             error="codegen evidence gate failed: "
             + "; ".join(f.code for f in _evidence.failures),
+            exit_class="hard_contract",
         )
+    _record_gate(stage_dir, "evidence", "pass")
     for _warning in _evidence.warnings:
         logger.warning("Stage 10 evidence warning: %s", _warning)
 
