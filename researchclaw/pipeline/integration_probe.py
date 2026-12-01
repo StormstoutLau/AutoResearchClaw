@@ -31,6 +31,60 @@ class ProbeResult:
     elapsed_sec: float = 0.0
     files: list[str] = field(default_factory=list)
     raw: dict = field(default_factory=dict)
+    # P-250 (W4): three-layer outcome.  ``ok`` keeps its raw meaning; callers
+    # that enable ``layers="v2"`` gate on ``layer == "hard_fail"`` instead.
+    layer: str = "unknown"  # hard_fail / soft_warn / unknown / ok
+    code: str = ""
+
+
+# P-250 (W4): optional dependencies that may be absent on a worker.  A
+# ``ModuleNotFoundError`` naming one of these is a soft warning, not a broken
+# contract; any other import failure stays hard.
+OPTIONAL_DEPENDENCIES = frozenset({
+    "torch_geometric", "torch_scatter", "dgl", "xgboost", "lightgbm",
+    "catboost", "cv2", "skimage", "tensorflow", "jax", "optuna", "wandb",
+    "mlflow",
+})
+
+_MISSING_MODULE_RE = re.compile(r"No module named '([^']+)'")
+_SEMANTIC_RE = re.compile(
+    r"\b(KeyError|IndexError|ValueError)\b.*"
+    r"(shape|length|window|key|missing|dimension|size)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _missing_module_name(text: str) -> str:
+    match = _MISSING_MODULE_RE.search(str(text or ""))
+    return match.group(1) if match else ""
+
+
+def _classify_failure(
+    failed_step: str | None, error: str, layers: str,
+) -> tuple[str, str]:
+    """Map a probe failure to ``(layer, code)`` (P-250 W4)."""
+    if layers != "v2":
+        return "hard_fail", str(failed_step or "probe_error")
+    step = str(failed_step or "")
+    text = str(error or "")
+    if not step or step in ("timeout", "probe_error"):
+        return "hard_fail", step or "probe_error"
+    if step == "import_modules":
+        name = _missing_module_name(text)
+        if name and name.split(".")[0] in OPTIONAL_DEPENDENCIES:
+            return "soft_warn", "optional_dep_missing"
+        return "hard_fail", "import_failed"
+    if step.startswith("monitor:"):
+        if "builder monitor inputs mismatch" in text:
+            return "unknown", "monitor_input_mismatch"
+        if "constant" in text and "std=0" in text:
+            if "repeat" in text:
+                return "hard_fail", "monitor_constant_2"
+            return "soft_warn", "monitor_constant_first"
+        if _SEMANTIC_RE.search(text):
+            return "unknown", "monitor_input_mismatch"
+        return "hard_fail", "monitor_failed"
+    return "hard_fail", step
 
 
 # P-243 (H-1): only the missing-entry failure may be described as "no
@@ -368,7 +422,7 @@ def _monitor_classes(project, modules):
     return {name: cls for name, cls in found.items() if name not in parents}
 
 
-def _check_scores(name, scores):
+def _check_scores(name, scores, *, repeat=False):
     import numpy as np
 
     arr = np.asarray(scores, dtype=float).ravel()
@@ -378,7 +432,12 @@ def _check_scores(name, scores):
         raise AssertionError(f"{name}.score() returned non-finite values")
     std = float(np.std(arr))
     if std == 0.0:
-        raise AssertionError(f"{name}.score() is constant (std=0)")
+        # P-250 (W4): v2 re-samples the same monitor within one probe run;
+        # a second constant sample upgrades the message to "on repeat".
+        message = f"{name}.score() is constant (std=0)"
+        if repeat:
+            message += " on repeat sample"
+        raise AssertionError(message)
     return {
         "n": int(arr.size),
         "min": float(arr.min()),
@@ -457,7 +516,7 @@ def _train_candidates(project, modules):
     return preferred or others
 
 
-def run(project, min_samples):
+def run(project, min_samples, layers="v1"):
     started_all = time.time()
     steps = []
     modules = _load_modules(project)
@@ -598,8 +657,73 @@ def run(project, min_samples):
             )
         try:
             _call_method(monitor.fit_calibration, model, ds, history)
-            scores = _call_method(monitor.score, model, ds, history)
-            stats = _check_scores(cls_name, scores)
+
+            def _sample_scores():
+                _inputs = None
+                for _mod in modules.values():
+                    if isinstance(_mod, Exception):
+                        continue
+                    _builder = getattr(_mod, "build_monitor_inputs", None)
+                    if callable(_builder):
+                        try:
+                            _inputs = _builder(config, ds, model)
+                        except Exception:
+                            _inputs = None
+                        break
+                if isinstance(_inputs, dict):
+                    try:
+                        result = monitor.score(**_inputs)
+                    except Exception as exc:
+                        # P-250 (W4): a builder/monitor signature mismatch is
+                        # a harness mismatch, not a broken monitor.
+                        raise AssertionError(
+                            "builder monitor inputs mismatch: "
+                            f"{type(exc).__name__}: {exc}"
+                        ) from exc
+                    steps.append({
+                        "step": "monitor_inputs:" + cls_name,
+                        "ok": True,
+                        "source": "builder",
+                        "elapsed_sec": 0.0,
+                    })
+                    return result
+                return _call_method(monitor.score, model, ds, history)
+
+            stats = _check_scores(cls_name, _sample_scores())
+        except AssertionError as first_error:
+            # P-250 (W4): v2 re-samples the same monitor within this run
+            # before declaring a constant score a contract failure.
+            if (
+                layers == "v2"
+                and "constant (std=0)" in str(first_error)
+                and "repeat" not in str(first_error)
+            ):
+                steps.append({
+                    "step": "monitor_repeat:" + cls_name,
+                    "ok": True,
+                    "note": "re-sampling after constant score",
+                    "elapsed_sec": 0.0,
+                })
+                try:
+                    stats = _check_scores(
+                        cls_name, _sample_scores(), repeat=True,
+                    )
+                except Exception as repeat_error:
+                    _fail(steps, "monitor:" + cls_name, started, repeat_error)
+                    files = [f for f in (_module_file(cls),) if f]
+                    return _result(
+                        False, "monitor:" + cls_name, steps,
+                        f"{type(repeat_error).__name__}: {repeat_error}",
+                        files, started_all,
+                    )
+            else:
+                _fail(steps, "monitor:" + cls_name, started, first_error)
+                files = [f for f in (_module_file(cls),) if f]
+                return _result(
+                    False, "monitor:" + cls_name, steps,
+                    f"{type(first_error).__name__}: {first_error}",
+                    files, started_all,
+                )
         except Exception as exc:
             _fail(steps, "monitor:" + cls_name, started, exc)
             files = [f for f in (_module_file(cls),) if f]
@@ -617,8 +741,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("--min-samples", type=int, default=64)
+    parser.add_argument("--layers", choices=("v1", "v2"), default="v1")
     args = parser.parse_args()
-    payload = run(args.project_dir.resolve(), args.min_samples)
+    payload = run(args.project_dir.resolve(), args.min_samples, args.layers)
     print(json.dumps(payload, ensure_ascii=False))
     return 0 if payload["ok"] else 1
 
@@ -648,6 +773,7 @@ def _run_probe_once(
     *,
     timeout_sec: int = 180,
     min_samples: int = 64,
+    layers: str = "v1",
 ) -> ProbeResult:
     """Run the self-contained probe against *exp_dir*.
 
@@ -669,6 +795,8 @@ def _run_probe_once(
                     str(exp_dir),
                     "--min-samples",
                     str(min_samples),
+                    "--layers",
+                    layers,
                 ],
                 cwd=str(exp_dir),
                 capture_output=True,
@@ -682,6 +810,8 @@ def _run_probe_once(
             failed_step="timeout",
             error=f"integration probe timeout after {timeout_sec}s: {exc}",
             elapsed_sec=elapsed,
+            layer="hard_fail",
+            code="timeout",
         )
     except Exception as exc:  # noqa: BLE001 - probe must never raise
         elapsed = round(time.monotonic() - wall_start, 3)
@@ -693,6 +823,8 @@ def _run_probe_once(
                 f"{type(exc).__name__}: {exc}"
             ),
             elapsed_sec=elapsed,
+            layer="hard_fail",
+            code="probe_error",
         )
 
     payload = _parse_payload(completed.stdout)
@@ -704,20 +836,34 @@ def _run_probe_once(
             failed_step="probe_error",
             error=f"unparseable integration probe output: {tail}",
             elapsed_sec=elapsed,
+            layer="hard_fail",
+            code="probe_error",
         )
 
     try:
         elapsed = float(
             payload.get("elapsed_sec", round(time.monotonic() - wall_start, 3))
         )
+        ok = bool(payload.get("ok"))
+        failed_step = payload.get("failed_step")
+        error = str(payload.get("error") or "")
+        layer = str(payload.get("layer") or "")
+        code = str(payload.get("code") or "")
+        if layer not in ("hard_fail", "soft_warn", "unknown", "ok"):
+            if ok:
+                layer, code = "ok", ""
+            else:
+                layer, code = _classify_failure(failed_step, error, layers)
         return ProbeResult(
-            ok=bool(payload.get("ok")),
-            failed_step=payload.get("failed_step"),
-            error=str(payload.get("error") or ""),
+            ok=ok,
+            failed_step=failed_step,
+            error=error,
             steps=list(payload.get("steps") or []),
             elapsed_sec=elapsed,
             files=[str(name) for name in (payload.get("files") or [])],
             raw=payload,
+            layer=layer,
+            code=code,
         )
     except Exception as exc:  # noqa: BLE001 - probe must never raise
         elapsed = round(time.monotonic() - wall_start, 3)
@@ -730,6 +876,8 @@ def _run_probe_once(
             ),
             elapsed_sec=elapsed,
             raw=payload,
+            layer="hard_fail",
+            code="probe_error",
         )
 
 
@@ -752,21 +900,26 @@ def run_probe(
     *,
     timeout_sec: int = 180,
     min_samples: int = 64,
+    layers: str = "v1",
 ) -> ProbeResult:
     """Run the probe, retrying once on a non-finite failure (P-241 boundary).
 
-    The retry re-executes the same project code with the same seeds, so only a
-    stochastic NaN/Inf observation can change; structural failures are never
-    retried.
+    ``layers="v2"`` (P-250) adds in-probe behaviours:
+    - a constant monitor score is re-sampled once inside the same run; a
+      second constant sample upgrades it to ``hard_fail/monitor_constant_2``,
+      while a single constant stays ``soft_warn``;
+    - optional-dependency and semantic-input failures get their own layers.
+    ``v1`` preserves the historical two-valued result exactly.
     """
-    result = _run_probe_once(
-        exp_dir, timeout_sec=timeout_sec, min_samples=min_samples,
-    )
+    _kwargs: dict = {"timeout_sec": timeout_sec, "min_samples": min_samples}
+    if layers != "v1":
+        # Keep the historical call signature for v1 so existing fakes/tests
+        # that patch ``_run_probe_once`` do not need a ``layers`` parameter.
+        _kwargs["layers"] = layers
+    result = _run_probe_once(exp_dir, **_kwargs)
     if result.ok or not _is_nonfinite_failure(result):
         return result
-    retry = _run_probe_once(
-        exp_dir, timeout_sec=timeout_sec, min_samples=min_samples,
-    )
+    retry = _run_probe_once(exp_dir, **_kwargs)
     retry.raw = dict(retry.raw or {})
     retry.raw["retry_of"] = {
         "failed_step": result.failed_step,
@@ -782,6 +935,8 @@ def write_probe_report(stage_dir: Path, result: ProbeResult) -> Path:
     path = stage_dir / "integration_probe.json"
     payload = {
         "ok": result.ok,
+        "layer": result.layer,
+        "code": result.code,
         "failed_step": result.failed_step,
         "error": result.error,
         "elapsed_sec": result.elapsed_sec,

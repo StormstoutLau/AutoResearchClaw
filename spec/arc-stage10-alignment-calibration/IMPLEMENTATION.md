@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-alignment-calibration-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-stage10-alignment-calibration-DESIGN]
@@ -26,7 +26,8 @@ upstream: arc-stage10-alignment-calibration-DESIGN
 - **A2**：`collect_evidence` 输出 inventory + main 全文（12k 上限）+ 核心钩子函数体 + 其余签名，总预算 24k。
 - **A3**：`build_reviewer_llm(config)` 优先；无 reviewer 回退生成模型并 `independent=false`；判官严格 JSON，非 JSON/异常/空对象 → `unknown`。
 - **门控**：`stage10_alignment_judge=warn`（默认）或 legacy 门顺序 → gate warn + 继续；仅 `hard` + `stage10_gate_order_v2=True` 时 FAILED（exit_class 语义沿用 P-247）。
-- **修复轮数**：v2 下 `_max_regen=1`，legacy 2；修复后重跑 A1/A2/A3 并重写报告。
+- **修复轮数**：仅 `misaligned` 触发修复——v2 下 `_max_regen=1`，legacy 2；修复后重跑 A1/A2/A3 并重写报告；`unknown` 不触发修复。
+- **复审修订（v1.1）**：gate 块重写——legacy 恢复 FAILED + exit_class=None（P-247 回滚契约）；v2 下仅 `misaligned` + `hard` 才 FAILED（带 `alignment_quality`）；`unknown` 任何模式只 warn；删除重复 journal；新增 `TestGateWiring` 源级回归测试。
 
 ## 3. 测试
 

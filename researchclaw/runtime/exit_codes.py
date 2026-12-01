@@ -59,6 +59,31 @@ def classify_error(error: str | None) -> ExitClass:
     return ExitClass.RETRYABLE
 
 
+# P-251 (W5): StageResult.exit_class is the machine-readable classification
+# introduced by P-247.  Consume it before falling back to error-text hints.
+_STAGE_EXIT_CLASS = {
+    "infra": ExitClass.RETRYABLE,
+    "server": ExitClass.RETRYABLE,
+    "capacity": ExitClass.RETRYABLE,
+    "alignment_quality": ExitClass.DATA,
+    "probe_contract": ExitClass.DATA,
+    "metric_invalid": ExitClass.DATA,
+    "hard_contract": ExitClass.DATA,
+    "policy_denied": ExitClass.DATA,
+    "config": ExitClass.CONFIG,
+    "revoked": ExitClass.REVOKED,
+    "paused": ExitClass.PAUSED,
+}
+
+
+def classify_result(result) -> ExitClass:
+    """Classify one stage result: explicit exit_class → error text."""
+    explicit = str(getattr(result, "exit_class", "") or "").strip().lower()
+    if explicit in _STAGE_EXIT_CLASS:
+        return _STAGE_EXIT_CLASS[explicit]
+    return classify_error(getattr(result, "error", ""))
+
+
 def classify_results(results) -> int:
     """Map a stage-result list to the worker exit code (DESIGN §2)."""
     results = list(results or [])
@@ -66,7 +91,7 @@ def classify_results(results) -> int:
         return DATA
     failed = [r for r in results if _status_value(r) == "failed"]
     if failed:
-        return _CODE_BY_CLASS[classify_error(getattr(failed[-1], "error", ""))]
+        return _CODE_BY_CLASS[classify_result(failed[-1])]
     if any(_status_value(r) in PAUSED_STATUSES for r in results):
         return PAUSED
     return OK
