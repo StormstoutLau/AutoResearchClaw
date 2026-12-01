@@ -1,0 +1,70 @@
+{
+  "schema": "reliability-drills/v1",
+  "host": "scott-lau-GTR-Pro",
+  "python": "3.12.3",
+  "work_dir": "/home/scott-lau/arc-drills-p255",
+  "generated_at": "2026-12-01T08:39:56+00:00",
+  "results": {
+    "R1": {
+      "passed": true,
+      "child_pid": 493570,
+      "child_exit": -9,
+      "orphan_records": 1,
+      "second_reconcile": 1,
+      "lease_live_after_kill": false,
+      "elapsed_sec": 0.022
+    },
+    "R3": {
+      "passed": true,
+      "live_before": true,
+      "live_after_identity_mismatch": false,
+      "orphan_records": 1,
+      "pid_alive": true,
+      "elapsed_sec": 0.002
+    },
+    "R4": {
+      "passed": true,
+      "statuses": [
+        "acquired",
+        "busy"
+      ],
+      "winner_pid": 493575,
+      "ready_pid": 493575,
+      "ready_stage": 12,
+      "third_fencing": 2,
+      "child_a_exit": 0,
+      "child_b_exit": 0,
+      "stderr_a": "",
+      "stderr_b": "",
+      "elapsed_sec": 3.193
+    },
+    "R9": {
+      "passed": true,
+      "healthy_effect": "928ec0aaee58c5ec9260dfb48cdc2c27ed7736c893b53b64aeddf55db52bba26",
+      "first_run": {
+        "ok": 1,
+        "failed": 0,
+        "skipped": 0
+      },
+      "second_run": {
+        "ok": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "poison_first": {
+        "ok": 0,
+        "failed": 1,
+        "skipped": 0
+      },
+      "poison_second": {
+        "ok": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "side_effects": 2,
+      "pending_after": [],
+      "elapsed_sec": 0.001
+    }
+  },
+  "ok": true
+}
