@@ -637,6 +637,9 @@ class ExperimentConfig:
     # P-247 (W1/W2): Stage 10 gate order and metric contract switches.
     stage10_gate_order_v2: bool = True
     stage10_metric_contract: bool = True
+    # P-249 (W3): alignment judge mode.  ``warn`` records the verdict without
+    # blocking; ``hard`` may block after E1 calibration passes.
+    stage10_alignment_judge: str = "warn"
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     docker: DockerSandboxConfig = field(default_factory=DockerSandboxConfig)
     agentic: AgenticConfig = field(default_factory=AgenticConfig)
@@ -1489,6 +1492,12 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
         probe_min_samples=max(1, _safe_int(data.get("probe_min_samples"), 64)),
         stage10_gate_order_v2=bool(data.get("stage10_gate_order_v2", True)),
         stage10_metric_contract=bool(data.get("stage10_metric_contract", True)),
+        stage10_alignment_judge=(
+            str(data.get("stage10_alignment_judge", "warn")).strip().lower()
+            if str(data.get("stage10_alignment_judge", "warn")).strip().lower()
+            in ("warn", "hard")
+            else "warn"
+        ),
         sandbox=SandboxConfig(
             python_path=sandbox_data.get("python_path", DEFAULT_PYTHON_PATH),
             gpu_required=bool(sandbox_data.get("gpu_required", False)),

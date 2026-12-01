@@ -64,9 +64,13 @@ from researchclaw.pipeline.integration_probe import (
     run_probe,
     write_probe_report,
 )
+from researchclaw.llm import build_reviewer_llm
 from researchclaw.pipeline.metric_scan import (
     has_hard_findings as _metric_hard_findings,
     scan_source as _metric_scan_source,
+)
+from researchclaw.pipeline.stage10_alignment import (
+    build_report as _build_alignment_report,
 )
 from researchclaw.pipeline.stage10_gates import record_gate as _record_gate
 from researchclaw.pipeline import patch_edit
@@ -2648,112 +2652,76 @@ def _execute_code_generation(
     # includes file inventory + full main.py + per-file function/class headers.
     alignment_ok = True
     alignment_note = ""
+    alignment_report = None
     if llm is not None:
-        # Build structured code summary for alignment check
-        _file_inventory = []
-        for _fn, _cd in files.items():
-            _lines = _cd.count("\n") + 1
-            _file_inventory.append(f"  {_fn}: {_lines} lines, {len(_cd)} chars")
-        _inventory_block = "FILES GENERATED:\n" + "\n".join(_file_inventory)
+        # P-249 (W3): A1 deterministic checks + A2 structural evidence +
+        # A3 independent reviewer.  The calibrated verdict replaces the old
+        # single-boolean judge; ``warn`` mode records without blocking.
+        _alignment_bp = load_blueprint(stage_dir) or {}
+        _alignment_mode = str(
+            getattr(config.experiment, "stage10_alignment_judge", "warn") or "warn"
+        ).strip().lower()
+        if _alignment_mode not in ("warn", "hard"):
+            _alignment_mode = "warn"
+        if not bool(getattr(config.experiment, "stage10_gate_order_v2", True)):
+            # Legacy gate order keeps the old FAILED+retry semantics; the
+            # calibrated judge must not run in hard mode alongside it.
+            _alignment_mode = "warn"
+        _reviewer = build_reviewer_llm(config)
+        _judge_independent = _reviewer is not None and _reviewer is not llm
+        _judge_llm = _reviewer or llm
 
-        # BUG-179: Beast Mode may use a different entry point (e.g.
-        # run_experiment.py).  Detect the actual entry point by scanning
-        # for ``if __name__ == "__main__"`` in all files, preferring main.py.
-        _entry_file = "main.py"
-        if "main.py" not in files or not files.get("main.py", "").strip():
-            for _fn, _cd in files.items():
-                if 'if __name__' in _cd and '__main__' in _cd:
-                    _entry_file = _fn
-                    break
-        elif files.get("main.py", ""):
-            # main.py exists but may be a stub — if another file has the
-            # real orchestration (more lines + __main__ guard), prefer it
-            _main_lines = files["main.py"].count("\n")
-            for _fn, _cd in files.items():
-                if _fn == "main.py":
-                    continue
-                if ('if __name__' in _cd and '__main__' in _cd
-                        and _cd.count("\n") > _main_lines * 1.5):
-                    _entry_file = _fn
-                    break
+        def _evaluate_alignment(_files):
+            return _build_alignment_report(
+                config.research.topic,
+                _files,
+                _alignment_bp,
+                exp_plan,
+                _judge_llm,
+                independent=_judge_independent,
+                mode=_alignment_mode,
+            )
 
-        _main_code = files.get(_entry_file, files.get("main.py", ""))
-        _main_block = f"# --- {_entry_file} (FULL — entry point) ---\n{_main_code}"
-        # Cap main.py at 12000 chars to stay within token budget
-        if len(_main_block) > 12000:
-            _main_block = _main_block[:12000] + "\n... [main.py truncated at 12000 chars]"
-
-        # For other files, include imports + function/class signatures
-        _other_summaries = []
-        for _fn, _cd in files.items():
-            if _fn == _entry_file:
-                continue
-            _sig_lines = []
-            for _line in _cd.split("\n"):
-                _stripped = _line.strip()
-                if (_stripped.startswith("def ") or _stripped.startswith("class ")
-                        or _stripped.startswith("async def ")
-                        # BUG-209: Include import lines — they reveal which
-                        # techniques/libraries are used (e.g. CosineAnnealingLR)
-                        or _stripped.startswith("import ")
-                        or _stripped.startswith("from ")):
-                    _sig_lines.append(_line)
-            if _sig_lines:
-                _other_summaries.append(
-                    f"# --- {_fn} (imports + signatures) ---\n"
-                    + "\n".join(_sig_lines)
+        def _alignment_note_of(_report):
+            if _report.hard_failures:
+                return "; ".join(
+                    f"{item.get('code')}: {item.get('detail')}"
+                    for item in _report.hard_failures[:4]
                 )
-            else:
-                # Small file — include first 800 chars
-                _preview = _cd[:800]
-                if len(_cd) > 800:
-                    _preview += f"\n... [{len(_cd) - 800} more chars]"
-                _other_summaries.append(f"# --- {_fn} (preview) ---\n{_preview}")
-        _other_block = "\n\n".join(_other_summaries)
-        # Cap other summaries
-        if len(_other_block) > 6000:
-            _other_block = _other_block[:6000] + "\n... [other files truncated]"
+            return str(_report.judge.get("reason") or "Misaligned")
 
-        all_code_for_check = (
-            f"{_inventory_block}\n\n{_main_block}\n\n{_other_block}"
+        def _alignment_suggestions_of(_report):
+            if _report.hard_failures:
+                return "Fix: " + "; ".join(
+                    str(item.get("code")) for item in _report.hard_failures
+                )
+            return str(_report.judge.get("suggestions") or "")
+
+        alignment_report = _evaluate_alignment(files)
+        all_code_for_check = alignment_report.evidence_digest
+        alignment_ok = alignment_report.verdict == "aligned"
+        alignment_note = _alignment_note_of(alignment_report)
+        suggestions = _alignment_suggestions_of(alignment_report)
+        (stage_dir / "alignment_report.json").write_text(
+            json.dumps(alignment_report.to_dict(), indent=2), encoding="utf-8",
         )
-        align_prompt = (
-            f"Research topic: {config.research.topic}\n\n"
-            f"Experiment code:\n```python\n{all_code_for_check}\n```\n\n"
-            "TASK: Evaluate whether this experiment code actually tests the "
-            "stated research topic. Answer with JSON:\n"
-            '{"aligned": true/false, "reason": "...", "suggestions": "..."}\n\n'
-            "IMPORTANT: The code spans MULTIPLE files. The file inventory above "
-            "shows ALL generated files. Only main.py is shown in full; other "
-            "files show function/class signatures. Do NOT mark as misaligned "
-            "just because helper files are summarized — they contain full "
-            "implementations.\n\n"
-            "Check specifically:\n"
-            "- Does main.py orchestrate an experiment matching the topic?\n"
-            "- Do the helper file signatures indicate relevant models/methods?\n"
-            "- If the topic mentions a specific technique, is there evidence of "
-            "its implementation (function names, class names, imports)?\n"
-            "- Are the experimental conditions meaningfully different from each other?\n"
+        _journal_alignment(
+            stage_dir, "initial", "done" if alignment_ok else "misaligned",
+            alignment_report.evidence_digest,
         )
         try:
-            align_resp = llm.chat(
-                [{"role": "user", "content": align_prompt}],
-                system="You are a scientific code reviewer checking topic-experiment alignment.",
-                max_tokens=1024,
-            )
-            align_data = _safe_json_loads(align_resp.content, {})
-            if isinstance(align_data, dict) and not align_data.get("aligned", True):
-                alignment_ok = False
-                alignment_note = align_data.get("reason", "Misaligned")
-                suggestions = align_data.get("suggestions", "")
-                _journal_alignment(stage_dir, "initial", "misaligned",
-                                   all_code_for_check)
+            if not alignment_ok:
                 logger.warning(
                     "Stage 10: Topic-experiment MISALIGNMENT detected: %s",
                     alignment_note,
                 )
-                # BUG-R6-01: Allow up to 2 regeneration attempts with re-check.
-                _max_regen = 2
+                # P-249 (W3): one targeted repair under v2 gate order; the
+                # legacy path keeps its two-attempt loop.
+                _max_regen = (
+                    1
+                    if bool(getattr(config.experiment, "stage10_gate_order_v2", True))
+                    else 2
+                )
                 for _regen_attempt in range(1, _max_regen + 1):
                     logger.info(
                         "Stage 10: Alignment regen attempt %d/%d",
@@ -2859,66 +2827,37 @@ def _execute_code_generation(
                                 code, encoding="utf-8",
                             )
                         continue
-                    # Re-check alignment on regenerated code (BUG-171 fix)
-                    _rc_inv = []
-                    for _fn, _cd in files.items():
-                        _rc_inv.append(f"  {_fn}: {_cd.count(chr(10))+1} lines")
-                    _rc_main = files.get("main.py", "")
-                    if len(_rc_main) > 12000:
-                        _rc_main = _rc_main[:12000] + "\n... [truncated]"
-                    _rc_sigs = []
-                    for _fn, _cd in files.items():
-                        if _fn == "main.py":
-                            continue
-                        # BUG-209: Include imports alongside signatures
-                        _slines = [l for l in _cd.split("\n")
-                                   if l.strip().startswith((
-                                       "def ", "class ", "async def ",
-                                       "import ", "from ",
-                                   ))]
-                        if _slines:
-                            _rc_sigs.append(f"# {_fn} imports+signatures:\n" + "\n".join(_slines))
-                    recheck_code = (
-                        "FILES:\n" + "\n".join(_rc_inv) + "\n\n"
-                        f"# main.py (FULL):\n{_rc_main}\n\n"
-                        + "\n".join(_rc_sigs)
+                    # P-249 (W3): re-run A1/A2/A3 on the regenerated files.
+                    alignment_report = _evaluate_alignment(files)
+                    (stage_dir / "alignment_report.json").write_text(
+                        json.dumps(alignment_report.to_dict(), indent=2),
+                        encoding="utf-8",
                     )
-                    recheck_resp = llm.chat(
-                        [{"role": "user", "content": (
-                            f"Research topic: {config.research.topic}\n\n"
-                            f"Experiment code:\n```python\n{recheck_code}\n```\n\n"
-                            "TASK: Evaluate whether this experiment code actually tests "
-                            "the stated research topic. Only main.py is shown in full; "
-                            "other files show signatures only. Answer with JSON:\n"
-                            '{"aligned": true/false, "reason": "...", "suggestions": "..."}\n'
-                        )}],
-                        system="You are a scientific code reviewer checking topic-experiment alignment.",
-                        max_tokens=1024,
-                    )
-                    recheck_data = _safe_json_loads(recheck_resp.content, {})
-                    if isinstance(recheck_data, dict) and recheck_data.get("aligned", False):
+                    if alignment_report.verdict == "aligned":
                         alignment_ok = True
-                        alignment_note = f"Regenerated after alignment check (attempt {_regen_attempt})"
+                        alignment_note = (
+                            f"Regenerated after alignment check "
+                            f"(attempt {_regen_attempt})"
+                        )
                         _journal_alignment(
                             stage_dir, f"regen-{_regen_attempt}", "done",
-                            recheck_code,
+                            alignment_report.evidence_digest,
                         )
                         logger.info(
                             "Stage 10: Code aligned after regen attempt %d",
                             _regen_attempt,
                         )
                         break
-                    else:
-                        alignment_note = recheck_data.get("reason", alignment_note)
-                        suggestions = recheck_data.get("suggestions", suggestions)
-                        _journal_alignment(
-                            stage_dir, f"regen-{_regen_attempt}", "misaligned",
-                            recheck_code,
-                        )
-                        logger.warning(
-                            "Stage 10: Regen attempt %d still misaligned: %s",
-                            _regen_attempt, alignment_note,
-                        )
+                    alignment_note = _alignment_note_of(alignment_report)
+                    suggestions = _alignment_suggestions_of(alignment_report)
+                    _journal_alignment(
+                        stage_dir, f"regen-{_regen_attempt}", "misaligned",
+                        alignment_report.evidence_digest,
+                    )
+                    logger.warning(
+                        "Stage 10: Regen attempt %d still misaligned: %s",
+                        _regen_attempt, alignment_note,
+                    )
         except Exception as exc:
             logger.debug("Alignment check failed: %s", exc)
         if alignment_ok and not alignment_note:
@@ -3036,9 +2975,28 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # the stage or trigger a whole-stage retry before the deterministic probe
     # and metric contract have run.
     if not alignment_ok:
-        _soft_alignment = bool(
-            getattr(config.experiment, "stage10_gate_order_v2", True)
+        # P-249 (W3): blocking requires both v2 gate order and an explicit
+        # hard judge.  ``warn`` (default) and legacy gate order only record.
+        _alignment_judge_mode = str(
+            getattr(config.experiment, "stage10_alignment_judge", "warn") or "warn"
+        ).strip().lower()
+        _soft_alignment = not (
+            bool(getattr(config.experiment, "stage10_gate_order_v2", True))
+            and _alignment_judge_mode == "hard"
         )
+        _alignment_extra = {
+            "verdict": (
+                alignment_report.verdict if alignment_report is not None else "unknown"
+            ),
+            "independent": (
+                bool(alignment_report.independent)
+                if alignment_report is not None else False
+            ),
+            "hard_failures": (
+                [item.get("code") for item in alignment_report.hard_failures]
+                if alignment_report is not None else []
+            ),
+        }
         _record_gate(
             stage_dir,
             "alignment",
@@ -3047,6 +3005,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             # retry behaviour is restored when the rollback switch is off.
             exit_class="alignment_quality" if _soft_alignment else None,
             reason=alignment_note,
+            extra=_alignment_extra,
         )
         if _soft_alignment:
             logger.warning(
@@ -3068,7 +3027,16 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 error=f"Topic-experiment misalignment: {alignment_note}",
             )
     else:
-        _record_gate(stage_dir, "alignment", "pass")
+        _record_gate(
+            stage_dir, "alignment", "pass",
+            extra={
+                "verdict": "aligned",
+                "judge": (
+                    alignment_report.judge.get("verdict")
+                    if alignment_report is not None else "skipped"
+                ),
+            },
+        )
 
     # B-29: repair loops can still degrade main.py; regenerate before the gate.
     metric = resolve_metric(stage_dir, metric)

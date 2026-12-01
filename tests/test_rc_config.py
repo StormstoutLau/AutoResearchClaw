@@ -344,6 +344,20 @@ def test_experiment_config_stage10_gate_switches_are_configurable():
     )
 
 
+def test_experiment_config_alignment_judge_is_configurable():
+    from researchclaw.config import _parse_experiment_config
+
+    assert ExperimentConfig().stage10_alignment_judge == "warn"
+    assert (
+        _parse_experiment_config({"stage10_alignment_judge": "hard"}).stage10_alignment_judge
+        == "hard"
+    )
+    assert (
+        _parse_experiment_config({"stage10_alignment_judge": "bogus"}).stage10_alignment_judge
+        == "warn"
+    )
+
+
 def test_sandbox_config_defaults_match_expected_values():
     from researchclaw.config import DEFAULT_PYTHON_PATH
 
