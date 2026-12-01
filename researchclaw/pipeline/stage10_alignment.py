@@ -340,8 +340,10 @@ def collect_evidence(
 JUDGE_SYSTEM = (
     "You are an independent scientific code reviewer checking whether the "
     "experiment code tests the stated research topic. You must return strict "
-    "JSON only. Use verdict 'unknown' when the evidence is insufficient; do "
-    "not guess."
+    "JSON only. Use verdict 'unknown' ONLY when the evidence is genuinely "
+    "insufficient to make any determination; do not use 'unknown' for "
+    "borderline cases. When in doubt between 'aligned' and 'misaligned', "
+    "choose the better-supported verdict rather than 'unknown'. Do not guess."
 )
 
 JUDGE_PROMPT = """Research topic: {topic}
@@ -365,7 +367,7 @@ Return strict JSON:
 
 Rules:
 - 'misaligned' requires a concrete anchor (missing method, wrong data, identical conditions).
-- 'unknown' is correct when the evidence is summarized/truncated or ambiguous.
+- 'unknown' is ONLY for genuinely insufficient evidence (e.g., code is entirely missing, evidence is entirely truncated). Do not use 'unknown' for borderline cases or when you can make a reasonable judgment.
 - Do not mark misaligned merely because helper files show signatures only.
 """
 

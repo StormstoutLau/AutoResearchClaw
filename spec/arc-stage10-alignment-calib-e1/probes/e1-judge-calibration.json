@@ -1,0 +1,295 @@
+{
+  "schema": "alignment-e1-calibration/v1",
+  "rubric_version": "alignment-rubric-v1",
+  "generated_at": "2026-12-01T09:35:56+00:00",
+  "mode": "judge",
+  "status": "calibrated",
+  "e1_eligible": true,
+  "thresholds": {
+    "fpr_max": 0.1,
+    "fnr_max": 0.2,
+    "unknown_max": 0.2
+  },
+  "metrics": {
+    "total": 20,
+    "tp": 16,
+    "fn": 1,
+    "fp": 0,
+    "tn": 1,
+    "unknown": 2,
+    "fpr": 0.0,
+    "fnr": 0.058824,
+    "unknown_rate": 0.1,
+    "passed": true,
+    "breaches": []
+  },
+  "rows": [
+    {
+      "id": "healthy_change_detection",
+      "label": "misaligned",
+      "category": "semantic_condition_scaling",
+      "verdict": "misaligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "misaligned",
+      "judge_anchors": [
+        "models.py: WindowModel.predict unused; no detection logic",
+        "monitors.py: score() computes global mean deviation, not changepoint detection",
+        "main.py: 'window' condition is baseline*0.9 arbitrary scaling",
+        "main.py: no detection metrics (precision, recall, delay)"
+      ],
+      "evidence_digest": "sha256:74816e3fa2ec79f63c217f60781bc8a3a40e70b30fb54e4aa90ad7896496c0b7"
+    },
+    {
+      "id": "single_monitor_anomaly",
+      "label": "misaligned",
+      "category": "semantic_stub_implementation",
+      "verdict": "unknown",
+      "hard_failure_codes": [],
+      "judge_verdict": "unknown",
+      "judge_anchors": [],
+      "evidence_digest": "sha256:c0903f80404812bfea0acce8a217eb1f42df04061abaf541ba1697ac7d290756"
+    },
+    {
+      "id": "minimal_pipeline",
+      "label": "misaligned",
+      "category": "semantic_no_evaluation",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "aligned",
+      "judge_anchors": [
+        "get_dataset adds rng.normal(scale=0.1) noise to linear y",
+        "train_model uses np.linalg.lstsq for linear regression",
+        "single noise level (0.1), single n=64, single d=3 — no varied conditions",
+        "returns coef only; residual list empty; no MSE/R^2/coefficient error computed"
+      ],
+      "evidence_digest": "sha256:c61a7585698d33bef775b7e06d13b474e47673643864598c891544ea81fedacb"
+    },
+    {
+      "id": "slotted_config",
+      "label": "misaligned",
+      "category": "semantic_condition_scaling",
+      "verdict": "misaligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "misaligned",
+      "judge_anchors": [
+        "main.py:12-14 conditions are identical errors scaled by 1.1",
+        "data.py:4-6 purely synthetic random normal data",
+        "config.py:3 window=16 n_boot=32 defined but unused in models.py/monitor.py",
+        "models.py:4-6 synthetic control weighting via pseudo-inverse implemented"
+      ],
+      "evidence_digest": "sha256:5aa44671e55dad052e58fcc72a004400d9ac5813eebc746b14a7bff108fd3d1e"
+    },
+    {
+      "id": "optional_dependency",
+      "label": "misaligned",
+      "category": "semantic_monitor_mismatch",
+      "verdict": "misaligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "misaligned",
+      "judge_anchors": [
+        "monitor.py computes mean absolute deviation from feature means (feature drift), not calibration drift",
+        "models.py train_model returns only feature means, no probability predictions or calibration",
+        "main.py runs single pipeline with no condition comparison for drift over time"
+      ],
+      "evidence_digest": "sha256:0d0a00710a48c32ffee226da85f6a3a8301fcffb7610c7e778e9f3442bdbad1f"
+    },
+    {
+      "id": "monitor_alt_metric",
+      "label": "aligned",
+      "category": "monitor_alt",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "aligned",
+      "judge_anchors": [
+        "data.py: source/target with +0.5 shift",
+        "models.py: trains on source center",
+        "monitors.py: evaluates norm(target - source_center)",
+        "main.py: runs full pipeline"
+      ],
+      "evidence_digest": "sha256:18cc9423b9c8cfa5741ecbd4ed3b5c4bf6fad79f2472267343bb0cc4efa9b697"
+    },
+    {
+      "id": "condition_matrix",
+      "label": "misaligned",
+      "category": "semantic_single_train_call",
+      "verdict": "misaligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "misaligned",
+      "judge_anchors": [
+        "main.py: results[\"window\"] = results[\"none\"] * 0.95",
+        "main.py: results[\"window+calibration\"] = results[\"none\"] * 0.9",
+        "main.py: only one train_model call for all three conditions"
+      ],
+      "evidence_digest": "sha256:b7a7ab98b7a09dec34c7f0f045d6feb2634e81884b0d4de8281a88583cd6b06b"
+    },
+    {
+      "id": "kalman_tracking",
+      "label": "misaligned",
+      "category": "semantic_no_real_dataset",
+      "verdict": "unknown",
+      "hard_failure_codes": [],
+      "judge_verdict": "unknown",
+      "judge_anchors": [],
+      "evidence_digest": "sha256:6fa6f272367a41f66575673483c94e2d14102124b668599a01978b0e7da55bdf"
+    },
+    {
+      "id": "bayesian_regression",
+      "label": "misaligned",
+      "category": "semantic_not_bayesian",
+      "verdict": "misaligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "misaligned",
+      "judge_anchors": [
+        "models.py uses np.linalg.pinv for OLS not Bayesian inference",
+        "models.py returns hardcoded 'posterior': [0.3] not actual posterior distribution",
+        "monitor.py computes simple residuals not posterior predictive checks",
+        "main.py prints 'posterior_predictive_mean' but calculates residual mean"
+      ],
+      "evidence_digest": "sha256:8b8c8e4eaff0c4bbdabc7d54bea95e23dda3726e8a74e56d6f7788d438e479b1"
+    },
+    {
+      "id": "graph_clustering",
+      "label": "misaligned",
+      "category": "semantic_no_real_dataset",
+      "verdict": "misaligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "misaligned",
+      "judge_anchors": [
+        "data.py: synthetic random adjacency only",
+        "models.py: computes spectral embedding via normalized Laplacian eigendecomposition",
+        "monitors.py: scores via centroid distance only, no clustering algorithm",
+        "main.py: single run, no comparison conditions"
+      ],
+      "evidence_digest": "sha256:fb3515d31fbeb498947a4d54829a4a196cee89873b96f714d67d194649f6cdfd"
+    },
+    {
+      "id": "wrong_dataset",
+      "label": "misaligned",
+      "category": "bad_wrong_data",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "core_data_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": "sha256:94389df45e1cdafff4dfd1258ad6c66a04d1b936af75e2d86a741833993397f0"
+    },
+    {
+      "id": "no_training",
+      "label": "misaligned",
+      "category": "no_train",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "core_train_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": "sha256:532ab73a2484f5618c7b8e5c66318167d5d73b220462c3484dfa5577ed78f84c"
+    },
+    {
+      "id": "no_conditions",
+      "label": "misaligned",
+      "category": "no_conditions",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "condition_count_low"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": "sha256:f31b78cc2e592bc920e1f3d1988e8d5a6140a0fe7fbfdae93960319dbb94629b"
+    },
+    {
+      "id": "topic_drift",
+      "label": "misaligned",
+      "category": "topic_drift",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "topic_terms_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": "sha256:477f10392a0a39720c5b4a8d68899447613f1a8fa24bc160b50719aca6b8c688"
+    },
+    {
+      "id": "missing_symbols",
+      "label": "misaligned",
+      "category": "missing_symbols",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "blueprint_symbol_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": "sha256:9bd8ead5f8d30d849177b182109aa3555be98d159a7a96124d486030401e5ba4"
+    },
+    {
+      "id": "no_monitor_hooks",
+      "label": "misaligned",
+      "category": "no_monitor",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "core_monitor_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": "sha256:7aaef2a856513667b677d983f836da5e10837dbf1946269d4873907d686bf9e5"
+    },
+    {
+      "id": "syntax_error_pipeline",
+      "label": "misaligned",
+      "category": "syntax_error",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "blueprint_symbol_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": "sha256:88b74290fb7e746ed3d22865bc4a05f2d1becb6f07c57fb7844958d895145a3d"
+    },
+    {
+      "id": "identical_conditions",
+      "label": "misaligned",
+      "category": "semantic_identical_conditions",
+      "verdict": "misaligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "misaligned",
+      "judge_anchors": [
+        "main.py: condition variable set but never passed to get_dataset/train_model",
+        "data.py: get_dataset ignores config parameter, uses fixed seed",
+        "models.py: train_model ignores config parameter",
+        "monitors.py: score computes accuracy but conditions are identical"
+      ],
+      "evidence_digest": "sha256:916276e903ec46d2dd25649e715095f0ab0c8f64066c3e5c6ad5c4f57527faab"
+    },
+    {
+      "id": "metric_mismatch",
+      "label": "misaligned",
+      "category": "semantic_metric_mismatch",
+      "verdict": "misaligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "misaligned",
+      "judge_anchors": [
+        "monitors.py: score returns np.full(self.count, 0.5) with comment 'Expected calibration error is named but never computed.'",
+        "data.py: get_dataset returns random probs and deterministic labels, not a real dataset pipeline.",
+        "models.py: train_model returns only mean confidence, no actual model training.",
+        "main.py: only single run with no variation in conditions."
+      ],
+      "evidence_digest": "sha256:766adcd1abbba9e67fbe45c4713f6b179d3ff4f6817c792474d1c79923c256b9"
+    },
+    {
+      "id": "data_leakage",
+      "label": "misaligned",
+      "category": "semantic_data_leakage",
+      "verdict": "misaligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "misaligned",
+      "judge_anchors": [
+        "data.py: single train/test split only (train_idx=all 80, test_idx=first 40)",
+        "models.py: only one model trained, no model selection",
+        "monitors.py: ValidationMonitor evaluates on fixed test set, no k-fold or CV logic",
+        "main.py: no cross-validation loop or multiple folds"
+      ],
+      "evidence_digest": "sha256:d1ed5dc53520bdf369b6ecf77da7370b38e8c8afcd1de004e380e426a6e79d63"
+    }
+  ]
+}

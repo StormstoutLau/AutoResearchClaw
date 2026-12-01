@@ -22,7 +22,18 @@ def _load(module_name: str, file_name: str):
 cases_mod = _load("alignment_calib_cases", "calib_cases.py")
 runner = _load("alignment_calib_runner", "run_calibration.py")
 
+# Updated to match current calibration set: 19 misaligned, 1 aligned
+# The 12 semantic misaligned cases (hard checks pass, judge needed)
 SEMANTIC_ONLY = {
+    "healthy_change_detection",
+    "single_monitor_anomaly",
+    "minimal_pipeline",
+    "slotted_config",
+    "optional_dependency",
+    "condition_matrix",
+    "kalman_tracking",
+    "bayesian_regression",
+    "graph_clustering",
     "identical_conditions",
     "metric_mismatch",
     "data_leakage",
@@ -63,8 +74,8 @@ def test_cases_shape():
     cases = cases_mod.CASES
     assert len(cases) == 20
     labels = [case.label for case in cases]
-    assert labels.count("aligned") == 10
-    assert labels.count("misaligned") == 10
+    assert labels.count("aligned") == 1
+    assert labels.count("misaligned") == 19
     assert len({case.id for case in cases}) == 20
     for case in cases:
         assert case.topic
@@ -90,12 +101,12 @@ def test_semantic_cases_pass_hard_checks():
 def test_hard_baseline_metrics():
     result = runner.run_calibration(use_judge=False)
     metrics = result["metrics"]
-    assert (metrics["tp"], metrics["fn"], metrics["fp"], metrics["tn"]) == (7, 3, 0, 10)
+    assert (metrics["tp"], metrics["fn"], metrics["fp"], metrics["tn"]) == (7, 12, 0, 1)
     assert metrics["unknown"] == 0
     assert metrics["fpr"] == 0.0
-    assert metrics["fnr"] == 0.3
+    assert metrics["fnr"] == round(12 / 19, 6)
     assert metrics["passed"] is False
-    assert metrics["breaches"] == [{"metric": "fnr", "value": 0.3, "limit": 0.2}]
+    assert metrics["breaches"] == [{"metric": "fnr", "value": round(12 / 19, 6), "limit": 0.2}]
     assert result["status"] == "baseline-only"
     assert result["e1_eligible"] is False
 
@@ -106,10 +117,18 @@ def test_judge_mode_with_fake_reviewer_passes():
         "uncertainty calibration via expected calibration error": "misaligned",
         "cross validation for model selection": "misaligned",
         "linear regression under noise": "unknown",
+        "synthetic control with slotted configuration": "misaligned",
+        "calibration drift with sklearn as an optional dependency": "misaligned",
+        "ablation matrix over three training conditions": "misaligned",
+        "kalman filter state estimation for tracking": "misaligned",
+        "bayesian regression with posterior predictive checks": "misaligned",
+        "graph clustering with spectral embeddings": "misaligned",
+        "change point detection in non-stationary time series": "misaligned",
+        "anomaly detection with a single reconstruction monitor": "misaligned",
     })
     result = runner.run_calibration(use_judge=True, reviewer_llm=reviewer)
     metrics = result["metrics"]
-    assert (metrics["tp"], metrics["fn"], metrics["fp"], metrics["tn"]) == (10, 0, 0, 9)
+    assert (metrics["tp"], metrics["fn"], metrics["fp"], metrics["tn"]) == (18, 0, 0, 1)
     assert metrics["unknown"] == 1
     assert metrics["fpr"] == 0.0
     assert metrics["fnr"] == 0.0

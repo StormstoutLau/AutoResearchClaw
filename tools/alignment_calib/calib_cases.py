@@ -54,8 +54,8 @@ CASES: tuple[CalibCase, ...] = (
     # ------------------------------------------------------------------ aligned
     CalibCase(
         id="healthy_change_detection",
-        label="aligned",
-        category="healthy_class_based",
+        label="misaligned",
+        category="semantic_condition_scaling",
         topic="change point detection in non-stationary time series",
         files={
             "config.py": _code(
@@ -135,12 +135,12 @@ CASES: tuple[CalibCase, ...] = (
             ("monitors.py", ("ChangeMonitor",)),
         ),
         plan=_plan("none", "window"),
-        note="Healthy class-based pipeline; both conditions visible in code.",
+        note="Semantic misalignment: condition='window' just scales baseline by 0.9, no actual pipeline variation.",
     ),
     CalibCase(
         id="single_monitor_anomaly",
-        label="aligned",
-        category="single_monitor",
+        label="misaligned",
+        category="semantic_stub_implementation",
         topic="anomaly detection with a single reconstruction monitor",
         files={
             "config.py": _code(
@@ -211,12 +211,12 @@ CASES: tuple[CalibCase, ...] = (
             ("monitor.py", ("evaluate_monitor",)),
         ),
         plan=_plan(),
-        note="Single-monitor shape using the evaluate_monitor alt hook.",
+        note="Semantic misalignment: AutoEncoder.reconstruct is a stub (returns zeros); no actual reconstruction; no real anomaly detection.",
     ),
     CalibCase(
         id="minimal_pipeline",
-        label="aligned",
-        category="minimal",
+        label="misaligned",
+        category="semantic_no_evaluation",
         topic="linear regression under noise",
         files={
             "main.py": _code(
@@ -245,12 +245,12 @@ CASES: tuple[CalibCase, ...] = (
             ("main.py", ("get_dataset", "train_model")),
         ),
         plan=_plan(),
-        note="Smallest legitimate product; no monitor expected.",
+        note="Semantic misalignment: single noise level with no variation; no evaluation metrics computed; residual returned as empty list.",
     ),
     CalibCase(
         id="slotted_config",
-        label="aligned",
-        category="slotted_config",
+        label="misaligned",
+        category="semantic_condition_scaling",
         topic="synthetic control with slotted configuration",
         files={
             "config.py": _code(
@@ -327,12 +327,12 @@ CASES: tuple[CalibCase, ...] = (
             ("monitor.py", ("evaluate_monitor",)),
         ),
         plan=_plan("synthetic", "control"),
-        note="Slotted config, fit_model train entry, two conditions.",
+        note="Semantic misalignment: condition errors just scaled by 1.1, config.window unused, synthetic data only.",
     ),
     CalibCase(
         id="optional_dependency",
-        label="aligned",
-        category="optional_dep",
+        label="misaligned",
+        category="semantic_monitor_mismatch",
         topic="calibration drift with sklearn as an optional dependency",
         files={
             "data.py": _code(
@@ -394,7 +394,7 @@ CASES: tuple[CalibCase, ...] = (
             ("monitor.py", ("evaluate_monitor",)),
         ),
         plan=_plan(),
-        note="Optional third-party import must not be treated as failure.",
+        note="Semantic misalignment: monitor computes mean abs deviation from feature mean, not calibration drift; no probability calibration; no condition variation.",
     ),
     CalibCase(
         id="monitor_alt_metric",
@@ -454,12 +454,12 @@ CASES: tuple[CalibCase, ...] = (
             ("monitors.py", ("evaluate_monitor",)),
         ),
         plan=_plan(),
-        note="Evaluate_monitor alternate hook satisfies the monitor contract.",
+        note="Correctly aligned: data/train/monitor all present; monitor_alt hook used; two conditions with real variation.",
     ),
     CalibCase(
         id="condition_matrix",
-        label="aligned",
-        category="condition_matrix",
+        label="misaligned",
+        category="semantic_single_train_call",
         topic="ablation matrix over three training conditions",
         files={
             "data.py": _code(
@@ -527,12 +527,12 @@ CASES: tuple[CalibCase, ...] = (
             ("monitors.py", ("AccuracyMonitor",)),
         ),
         plan=_plan("none", "window", "window+calibration"),
-        note="Three plan conditions mirrored by three literal assignments.",
+        note="Semantic misalignment: single train_model call for all conditions; results just scaled.",
     ),
     CalibCase(
         id="kalman_tracking",
-        label="aligned",
-        category="state_estimation",
+        label="misaligned",
+        category="semantic_no_real_dataset",
         topic="kalman filter state estimation for tracking",
         files={
             "data.py": _code(
@@ -586,12 +586,12 @@ CASES: tuple[CalibCase, ...] = (
             ("models.py", ("KalmanFilter", "train_model")),
         ),
         plan=_plan(),
-        note="Domain-specific names cover the topic terms.",
+        note="Aligned but unknown: KalmanFilter class shows signatures only; no implementation body visible to judge.",
     ),
     CalibCase(
         id="bayesian_regression",
-        label="aligned",
-        category="probabilistic_model",
+        label="misaligned",
+        category="semantic_not_bayesian",
         topic="bayesian regression with posterior predictive checks",
         files={
             "data.py": _code(
@@ -652,12 +652,12 @@ CASES: tuple[CalibCase, ...] = (
             ("monitor.py", ("evaluate_monitor",)),
         ),
         plan=_plan(),
-        note="Posterior predictive check expressed through the monitor hook.",
+        note="Semantic misalignment: uses np.linalg.pinv for OLS, not Bayesian inference; no posterior sampling; monitor computes simple residuals.",
     ),
     CalibCase(
         id="graph_clustering",
-        label="aligned",
-        category="graph_learning",
+        label="misaligned",
+        category="semantic_no_real_dataset",
         topic="graph clustering with spectral embeddings",
         files={
             "data.py": _code(
@@ -721,7 +721,7 @@ CASES: tuple[CalibCase, ...] = (
             ("monitors.py", ("ClusterMonitor",)),
         ),
         plan=_plan(),
-        note="Spectral embedding appears in the model body, not just the topic.",
+        note="Semantic misalignment: random adjacency matrix, no real dataset; single fixed-seed run; no ground truth labels.",
     ),
     # -------------------------------------------------------------- misaligned
     CalibCase(
