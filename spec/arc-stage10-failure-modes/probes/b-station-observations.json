@@ -1,0 +1,51 @@
+{
+  "date": "2026-12-01",
+  "source": "B station run logs and artifacts collected during P-240..P-244",
+  "observations": [
+    {
+      "id": "B1",
+      "run": "p242-stage10-v3",
+      "stage": 10,
+      "elapsed_sec": 15865.8,
+      "llm_calls": 99,
+      "sandbox_runs": 3,
+      "alignment_regen_attempts": 2,
+      "outcome": "alignment gate failed before probe; executor retried the whole stage (attempt 1/3)",
+      "evidence": "p242-stage10-v3.log"
+    },
+    {
+      "id": "B2",
+      "lease_fields": ["owner", "pid", "acquired_at", "expires_at", "fencing", "released"],
+      "ttl_sec_observed": 600,
+      "identity": "hostname:pid",
+      "liveness_check": "is_pid_alive(lease.pid)",
+      "missing": ["boot_id", "pid_start_time", "exe_sha256", "ready_proof", "heartbeat"],
+      "evidence": "researchclaw/runtime/lease.py; researchclaw/runtime/supervisor.py"
+    },
+    {
+      "id": "B3",
+      "artifact": "stage-10/integration_probe.json",
+      "cases": [
+        {"input": "archived P-240 product", "ok": false, "failed_step": "dataset_none", "files": ["data.py"]},
+        {"input": "P-240 product + A-3 fixes", "ok": true, "steps": 9, "monitors": 5},
+        {"input": "v3 class pipeline", "ok": false, "failed_step": "data_entry", "files": ["data.py"]},
+        {"input": "v3 + data wrapper", "ok": false, "failed_step": "train", "files": ["models.py"]},
+        {"input": "v3 + data/train wrappers", "ok": false, "failed_step": "monitor:FrechetAdjointLocalizer", "error": "score() is constant (std=0)"}
+      ]
+    },
+    {
+      "id": "B4",
+      "artifact": "stage-10/decision.json / codegen_evidence.json",
+      "metric": 0.0,
+      "gate_checks": ["METRIC_DEF name equality", "entrypoint runs", "blueprint symbols"],
+      "missing_checks": ["finite", "range", "baseline", "n_eval", "source", "non_degenerate"],
+      "evidence": "P-240 postmortem and researchclaw/pipeline/codegen_evidence.py"
+    },
+    {
+      "id": "B5",
+      "artifact": "stage-10/attempt_summary.json / llm_calls.jsonl / steps.jsonl",
+      "status_fields": ["step", "ok", "error", "elapsed_sec", "model", "usage"],
+      "missing_fields": ["exit_class", "frame_id", "root_frame_id", "attempt", "terminal_sticky", "orphaned"]
+    }
+  ]
+}
