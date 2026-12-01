@@ -3489,7 +3489,7 @@ flowchart LR
 
 <a name="feat-arc-stage10-remediation-w3-w6" id="feat-arc-stage10-remediation-w3-w6"></a>
 <details>
-<summary><b>arc-stage10-remediation-w3-w6</b> ｜ 设计 ｜ P-248</summary>
+<summary><b>arc-stage10-remediation-w3-w6</b> ｜ 设计 ｜ P-248 ｜ 2 轮</summary>
 
 **派生状态**：`done` —— PROGRESS 状态列 = done
 
@@ -3502,11 +3502,11 @@ flowchart LR
 
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
-| research | RESEARCH.md ✓ | W3–W6 方案前置盘点（用户：生成 W3-W6 修复方案） | 2026-12-01 14:02 | 四条 W 的缺口与落点确认；批次划分 P-249..P-252。 | #1 2026-12-01 |
-| design | DESIGN.md ✓ | W3–W6 决策集 | 2026-12-01 14:05 | 每条含接口/改动面/红用例/验收/回滚。 | #1 2026-12-01 |
-| implement | IMPLEMENTATION.md — | 方案文档落盘 | 2026-12-01 14:08 | W3–W6 方案可逐条立项。 | #1 2026-12-01 |
-| verify | CHECKLIST.md — | 方案批门禁复核 | 2026-12-01 14:11 | 零代码方案批门禁全绿。 | #1 2026-12-01 |
-| finalize | —（finalize 不新增制品） | P-248 收口 | 2026-12-01 14:14 | P-248 方案落档完成，文档 digest 绑定。 | #1 2026-12-01 |
+| research | RESEARCH.md ✓ | W3–W6 方案前置盘点（用户：生成 W3-W6 修复方案） | 2026-12-01 14:02 | 四条 W 的缺口与落点确认；批次划分 P-249..P-252。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| design | DESIGN.md ✓ | W3–W6 决策集 | 2026-12-01 14:05 | 每条含接口/改动面/红用例/验收/回滚。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| implement | IMPLEMENTATION.md — | 方案文档落盘 | 2026-12-01 14:08 | W3–W6 方案可逐条立项。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| verify | CHECKLIST.md — | 方案批门禁复核 | 2026-12-01 14:11 | 零代码方案批门禁全绿。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| finalize | —（finalize 不新增制品） | P-248 收口 | 2026-12-01 14:14 | P-248 方案落档完成，文档 digest 绑定。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 
@@ -3930,7 +3930,7 @@ flowchart LR
 | P-245 | B-36 P2 调研：Claude Science 逆向报告的调用复用价值（T3，P2）：① **来源**——外部报告 `D:\rea-main\reports\claude-science-reverse-engineering.md`（ClaudeScience 0.1.75，静态分析，未启动/未登录）；② **动态补充**——本机 CC Switch `127.0.0.1:15721` 实测：`GET /v1/models` 200 `{"models":[]}`、`POST /v1/messages` + `x-api-key` 200 且 `claude-opus-5`→`halogen-qwen3.8-flash-next`、`/v1/chat/completions` 401/404/500 不稳定、`count_tokens` 404；证据存 `probes/cc-switch.json`；③ **裁决**——D-1 只复用模型调用契约（现有 AnthropicAdapter + `b-station-anthropic`）；D-2 本地网关仅开发/回退、base_url 不带 `/v1`；D-3 空模型列表回落 fallback；D-4 不复用 313 控制面/Electron；D-5 compute_provider 式注册延后；D-6 第 10 章 Run Frame/Grant/Boot 作为后续证据链候选；D-7 本批零代码；④ **边界**——不转发 OAuth Bearer、不读令牌、不把 CC Switch 当生产依赖；⑤ **后续**——空模型列表回归、Anthropic base_url 归一化、frame 级 `exit_class` 三态 | finalize | 2026-12-01 | P2 |
 | P-246 | B-36 P1 调研：B 站运行可靠性与 Stage 10 失效分类（T3，P1）：① **第 10 章裁决**——Run Frame/Grant/Boot 可解决约 70% 运行可靠性问题（kill 后 orphaned、PID 复用、重复 attempt、失败分类、证据复算、清理残留），不解决 alignment/探针误报/指标 0；社区对照 Temporal/Airflow/Prefect/Dagster/K8s Lease/Nomad/Ray/MLflow/Argo/systemd/fencing/idempotency，并记录事件历史膨胀反例（Temporal 51,200 events/50MB，需 Continue-As-New）；② **三类失效**——alignment 是 LLM 判官（同生成模型、输入截断、默认放行、软判官硬阻断）；探针是测试 oracle（剩余误报主因 monitor 输入语义不匹配，如 `controls/hidden/adjoint`）；指标 0 是评测有效性（证据门只校验 `METRIC_DEF` 名称，`_try` 吞异常返回 0）；③ **门顺序**——v3 中 alignment 先失败，探针/指标门未执行并触发整阶段重试；建议硬结构→探针 hard→指标契约→alignment 软判官；④ **路线**——P-247 Frame/exit_class、P-248 boot/lease/orphan、P-249 metric_contract、P-250 alignment 校准、P-251 探针三层；⑤ **边界**——零代码、不重跑 B 站、不引入完整编排器 | finalize | 2026-12-01 | P1 |
 | P-247 | B-36 P1 实施：Stage 10 门顺序与指标契约（W1+W2，T1，P0）：① **触发**——P-246 DESIGN §7 W1/W2；v3 中 alignment 判官先失败导致 probe/metric 未执行且整阶段重试；指标门只校验 `METRIC_DEF` 名称，`_try` 吞异常返回 0 仍可全绿；② **实现（W1）**——`StageResult.exit_class`（None 保留历史重试）；新增 `stage10_gates.py`：`gate_report.json` 原子追加 + `should_retry` 仅放行 `infra/server/capacity`；executor 对 quality/contract 失败不再整阶段重试；alignment 改软 gate（`stage10_gate_order_v2` 默认开，warn + `alignment_quality` 后继续；关闭恢复旧 FAILED/重试）；alignment/metric_scan/smoke/probe/entrypoint/evidence 均写 gate；③ **实现（W2）**——新增 `metric_contract.validate_metrics`（missing/non-finite/n_eval/fallback-zero/higher-zero-unverified/not-better-than-baseline）与 `metric_scan.scan_source`（宽泛 `except` 的 `pass`、任意 `except` 返回 `0/0.0/None` 为 fail，窄类型 `pass` 为 warn）；Stage 12 产出指标后校验并写 `metric_contract.json`，失败返回 `metric_invalid`；`stage10_metric_contract` 默认开，关闭转 warn；④ **测试**——定向 73 passed；Stage 10/executor 六套 367 passed；E4 三例拒绝 + 合法 0 放行；⑤ **边界**——未实现 W3–W6、`METRICS_JSON`/canary；未重放 B 站 v3、未部署 | finalize | 2026-12-01 | P0 |
-| P-248 | B-36 P1 方案：Stage 10 W3–W6 修复方案（T3，P1）：① **现状盘点**——alignment 仍是同模型/12k 截断/缺省 aligned=true（P-247 后仅软 gate）；probe `ProbeResult` 只有 ok/failed_step，monitor 常数一次即硬失败，无 monitor 输入协商与可选依赖白名单；lease 有 fencing/TTL 但只有 PID 判活；`outbox.run_pending` 与 hash-chained `event_log` 已存在，可复用；无 run_frame/orphaned/ready_proof；② **W3**——A1 确定性检查（技术名/符号/条件数/核心调用）+ A2 核心钩子函数体证据 + A3 `build_reviewer_llm` 评分表；E1 20 样本 FPR≤10%/FNR≤20%/unknown≤20% 前保持 warn；③ **W4**——`ProbeResult.layer`（hard_fail/soft_warn/unknown），仅 hard 阻断；monitor 常数连续两次才 hard；`build_monitor_inputs` 协商；`ModuleNotFoundError.name` 白名单；E2 10/10、E3 5 变体 0 误报；④ **W5**——lease 增 `boot_id/pid_start_time`，ready proof，orphaned 派生状态，启动先 reconcile 再 `outbox.run_pending`，`exit_class` 桥接进程退出码；B 站演练 R1/R3/R4/R9；⑤ **W6**——按 `(stage, attempt)` 从 events/attempts/stage_events/gate_report 折叠 `run_frame.json`，`frame_digest` 可复算，Grant 内容哈希最后做；F2/F4/F9/F10；⑥ **批次**——P-249 W3、P-250 W4、P-251 W5、P-252 W6；W3/W4/W5 可并行，W6 最后；零代码、不部署 | finalize | 2026-12-01 | P1 |
+| P-248 | B-36 P1 方案：Stage 10 W3–W6 修复方案（T3，P1）：① **现状盘点**——alignment 仍是同模型/12k 截断/缺省 aligned=true（P-247 后仅软 gate）；probe `ProbeResult` 字段为 ok/failed_step/error/steps/elapsed_sec/files/raw，monitor 常数一次即硬失败，无 monitor 输入协商与可选依赖白名单；lease 有 fencing/TTL 但只有 PID 判活；`outbox.run_pending` 与 hash-chained `event_log` 已存在，可复用；无 run_frame/orphaned/ready_proof；② **W3**——A1 确定性检查（技术名/blueprint 符号/条件数/探针契约名核心调用）+ A2 核心钩子函数体证据 + A3 `build_reviewer_llm` 评分表；E1 20 样本 FPR≤10%/FNR≤20%/unknown≤20% 前保持 `stage10_alignment_judge=warn`；③ **W4**——`ProbeResult.layer`（hard_fail/soft_warn/unknown），仅 hard 阻断；monitor 常数取单次 `run_probe` 内两次采样均常数才 hard；`build_monitor_inputs` 协商 + 异常规则表区分 unknown 与真缺陷；`stage10_probe_layers` 默认 `v1` 灰度；`ModuleNotFoundError.name` 白名单；E2 10/10、E3 5 变体 0 误报；④ **W5**——lease 增 `boot_id/pid_start_time`（Linux /proc stat 第 22 字段含 comm 解析陷阱、Windows GetProcessTimes），ready proof 由 worker 写/supervisor 记录且不改 acquire 接管语义，orphaned 派生状态，启动先 `reconcile_orphans` 再 `outbox.run_pending`，`classify_result` 按 exit_class→AttemptRecord→文本三级判别；fencing 校验收敛到 EventLog/stage_events 写路径；B 站演练 R1/R3/R4/R9；⑤ **W6**——按 `(stage, attempt)` 从 events/attempts/stage_events/gate_report 折叠 `run_frame.json`，`frame_digest` 可复算，`record_gate` 向后兼容补 attempt（D-W6-7），artifacts 哈希按 evidence_refs 限流 + 50MB 上限，Grant 内容哈希最后做；F2/F4/F9/F10；⑥ **批次**——P-249 W3、P-250 W4、P-251 W5、P-252 W6、P-253 W2 残项（METRICS_JSON/canary/独立复算/证据门调契约）；W3/W4/W5/W6 可并行；零代码、不部署 | finalize | 2026-12-01 | P1 |
 | … | **另有 235 条已完成折叠** | — | — | — |
 
 ## ⑂ fork / 支线
