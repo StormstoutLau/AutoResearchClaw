@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-01",
+  "target": "CC Switch local proxy",
+  "endpoint": "http://127.0.0.1:15721",
+  "method": "curl empty/minimal requests; dummy api key only; no real credentials recorded",
+  "checks": [
+    {
+      "request": "GET /v1/models (no auth)",
+      "status": 200,
+      "body": {"models": []},
+      "note": "payload key is 'models', not 'data'; ARC parse_models_payload falls back to UNKNOWN limits"
+    },
+    {
+      "request": "POST /v1/chat/completions {} (no auth)",
+      "status": 401
+    },
+    {
+      "request": "POST /v1/chat/completions {} (Authorization: Bearer test)",
+      "status": 404
+    },
+    {
+      "request": "POST /v1/chat/completions {model:claude-opus-5,messages:[]} (Authorization: Bearer test)",
+      "status": 500
+    },
+    {
+      "request": "POST /v1/messages {} (no auth)",
+      "status": 400,
+      "note": "not 401: proxy does not enforce inbound auth on the Anthropic path"
+    },
+    {
+      "request": "POST /v1/messages/count_tokens {}",
+      "status": 404
+    },
+    {
+      "request": "POST /v1/messages minimal (x-api-key: test, anthropic-version: 2023-06-01)",
+      "status": 200,
+      "request_model": "claude-opus-5",
+      "response_model": "halogen-qwen3.8-flash-next",
+      "stop_reason": "max_tokens",
+      "content_types": ["thinking"],
+      "usage": {"input_tokens": 57, "output_tokens": 16}
+    }
+  ]
+}
