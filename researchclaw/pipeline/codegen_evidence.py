@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+from researchclaw.pipeline.metric_contract import validate_metrics
 from researchclaw.utils.paths import safe_join
 
 EVIDENCE_NAME = "codegen_evidence.json"
@@ -653,8 +654,19 @@ def evaluate_stage10_evidence(
     files: Mapping[str, str],
     metric: str,
     delivered_dir: Path | None = None,
+    metrics: Mapping[str, Any] | None = None,
+    metric_direction: str = "",
+    n_eval: int | None = None,
+    baseline: float | None = None,
+    canary: float | None = None,
 ) -> EvidenceReport:
-    """Run all M2 gates and return the aggregate report."""
+    """Run all M2 gates and return the aggregate report.
+
+    P-256 (R-253d): when numeric ``metrics`` are available (for example a
+    smoke ``results.json`` from an earlier attempt), the value-level
+    ``validate_metrics`` contract runs alongside the name-only consistency
+    check; without values the gate keeps its previous static behaviour.
+    """
     report = EvidenceReport()
     delivered = collect_delivered(files, delivered_dir)
     blueprint = load_blueprint(stage_dir)
@@ -673,6 +685,23 @@ def evaluate_stage10_evidence(
         report.failures.extend(check_symbol_contract(blueprint, delivered))
         declared_metric = _find_metric(blueprint) or str(metric or "")
         report.failures.extend(check_metric_consistency(declared_metric, delivered))
+        if metrics is not None:
+            contract = validate_metrics(
+                dict(metrics),
+                metric_key=declared_metric,
+                direction=metric_direction,
+                source="structured",
+                n_eval=n_eval,
+                baseline=baseline,
+                canary=canary,
+            )
+            for issue in contract.failures:
+                report.failures.append(EvidenceFailure(
+                    code=f"metric_contract_{issue.code}",
+                    detail=issue.detail,
+                ))
+            for issue in contract.warnings:
+                report.warnings.append(f"metric_contract_{issue.code}: {issue.detail}")
         warnings, synthetic = check_data_source(blueprint, delivered)
         report.warnings.extend(warnings)
         report.synthetic_data = synthetic

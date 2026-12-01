@@ -73,10 +73,14 @@ def record_gate(
     reason: str = "",
     anchors: list[str] | None = None,
     extra: dict | None = None,
+    attempt: int | None = None,
 ) -> dict:
     """Append one gate outcome atomically and return the new record.
 
     ``status`` is one of ``pass`` / ``warn`` / ``fail`` / ``skip``.
+    ``attempt`` (P-252 / W6) lets a frame attribute a gate to one stage
+    attempt; legacy callers leave it unset and the frame assigns those records
+    to the latest attempt.
     """
     payload = _read(stage_dir)
     record = {
@@ -86,6 +90,8 @@ def record_gate(
         "reason": reason,
         "anchors": list(anchors or []),
     }
+    if attempt is not None:
+        record["attempt"] = int(attempt)
     if extra:
         record["extra"] = extra
     payload["gates"].append(record)

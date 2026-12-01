@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-alignment-calibration-RESEARCH
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-stage10-remediation-w3-w6-DESIGN]
@@ -45,6 +45,6 @@ upstream: arc-stage10-remediation-w3-w6-DESIGN
 | A-2 | A2 证据包含 data/train/monitor 核心钩子的函数体，不只签名 |
 | A-3 | A3 使用 `build_reviewer_llm`；无 reviewer 时回退生成模型并记 `independent=false` |
 | A-4 | 判官返回非 JSON/传输失败 → `unknown`，不做硬门 |
-| A-5 | `stage10_alignment_judge=warn` 默认只记 gate；`hard` 且 `stage10_gate_order_v2=True` 才 FAILED |
-| A-6 | v2 门顺序下最多 1 次定向修复；legacy 保持 2 次 |
+| A-5 | `stage10_alignment_judge=warn` 默认只记 gate；`hard` 且 `stage10_gate_order_v2=True` 且 verdict=`misaligned` 才 FAILED（带 `alignment_quality`）；`unknown` 在任何模式都只 warn 不阻断；legacy（v2=False）保持 P-247 回滚契约（misaligned → FAILED + exit_class=None + 整阶段重试） |
+| A-6 | v2 门顺序下仅 `misaligned` 触发最多 1 次定向修复（unknown 不修复）；legacy 保持 2 次 |
 | A-7 | 新增定向测试全绿，Stage 10 回归不下降 |

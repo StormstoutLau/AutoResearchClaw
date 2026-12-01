@@ -192,3 +192,38 @@ class TestEvidenceAndJudge:
 def test_alignment_report_round_trip() -> None:
     report = AlignmentReport(verdict="unknown", evidence_digest="sha256:x")
     assert report.to_dict()["verdict"] == "unknown"
+
+
+class TestGateWiring:
+    """P-250 review fixes (A-1/A-2): the Stage 10 gate block must keep the
+    legacy rollback contract and never block on unknown."""
+
+    def _gate_source(self) -> str:
+        import inspect
+
+        from researchclaw.pipeline.stage_impls import (
+            _code_generation as module,
+        )
+
+        return inspect.getsource(module)
+
+    def test_legacy_path_fails_with_unset_exit_class(self) -> None:
+        source = self._gate_source()
+        assert "_legacy_alignment" in source
+        assert 'exit_class=None,' in source
+
+    def test_hard_block_requires_misaligned(self) -> None:
+        source = self._gate_source()
+        assert '_alignment_verdict == "misaligned" and _alignment_judge_mode == "hard"' in source
+
+    def test_unknown_only_warns(self) -> None:
+        source = self._gate_source()
+        assert 'alignment %s recorded as alignment_quality' in source
+
+    def test_repair_only_for_misaligned(self) -> None:
+        source = self._gate_source()
+        assert 'alignment_report.verdict == "misaligned":' in source
+
+    def test_gate_attempt_is_wired(self) -> None:
+        source = self._gate_source()
+        assert 'kwargs.setdefault("attempt", _gate_attempt)' in source

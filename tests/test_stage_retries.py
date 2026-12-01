@@ -7,8 +7,10 @@ from researchclaw.pipeline.stages import Stage, StageStatus
 
 
 class _Result:
-    def __init__(self, status: StageStatus) -> None:
+    def __init__(self, status: StageStatus, exit_class: str | None = None) -> None:
         self.status = status
+        # P-247 added StageResult.exit_class; the fake must mirror it.
+        self.exit_class = exit_class
 
 
 def test_zero_retries_calls_once() -> None:
