@@ -8,13 +8,18 @@ provenance, not just the ``METRIC_DEF`` name.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, Mapping
+
+import yaml
 
 ALLOWED_SOURCES = frozenset(
     {"provider", "structured", "stdout_parsed", "estimate", "fallback", "unknown"}
 )
+EXPECTATION_NAME = "metric_expectation.json"
 
 
 @dataclass(frozen=True)
@@ -44,7 +49,7 @@ class MetricContractResult:
         }
 
 
-def _metric_values(metrics: dict[str, Any], metric_key: str) -> list[float]:
+def metric_values(metrics: dict[str, Any], metric_key: str) -> list[float]:
     """Collect numeric values for *metric_key* from a flat metrics mapping.
 
     Accepts the exact key, ``<prefix>/<metric>`` and ``<metric>_mean`` because
@@ -78,15 +83,20 @@ def validate_metrics(
     source: str = "unknown",
     n_eval: int | None = None,
     baseline: float | None = None,
+    canary: float | None = None,
+    expected_conditions: int | None = None,
+    per_condition: Mapping[str, Any] | None = None,
 ) -> MetricContractResult:
     """Validate metric value, sample count and provenance.
 
-    Rules (P-246 D-8):
+    Rules (P-246 D-8 / P-256 R-253d):
     - metric must exist and be finite;
     - ``n_eval`` must be positive;
     - ``source="fallback"`` with a zero metric is a silent failure;
-    - a zero metric for a ``higher`` metric without a baseline is unverified;
-    - a metric not better than the provided baseline is rejected.
+    - a zero metric for a ``higher`` metric is only legal when the baseline is
+      also zero **and** a non-zero canary proves the evaluation ran;
+    - a metric not better than the provided baseline is rejected;
+    - the observed per-condition count must match the plan.
     """
     failures: list[MetricIssue] = []
     warnings: list[MetricIssue] = []
@@ -95,7 +105,7 @@ def validate_metrics(
         warnings.append(MetricIssue(
             "metric_source_unknown", f"unknown metric source {source!r}", "warn",
         ))
-    values = _metric_values(metrics, metric_key)
+    values = metric_values(metrics, metric_key)
     if not values:
         failures.append(MetricIssue(
             "metric_missing", f"metric {metric_key!r} not found in results",
@@ -114,6 +124,20 @@ def validate_metrics(
         failures.append(MetricIssue(
             "metric_n_eval", "no numeric evaluations found",
         ))
+    if expected_conditions is not None:
+        expected = int(expected_conditions)
+        if expected <= 0:
+            failures.append(MetricIssue(
+                "metric_condition_count",
+                f"expected_conditions={expected} must be positive",
+            ))
+        elif isinstance(per_condition, Mapping) and per_condition:
+            if len(per_condition) != expected:
+                failures.append(MetricIssue(
+                    "metric_condition_count",
+                    f"plan expects {expected} conditions; results expose "
+                    f"{len(per_condition)}",
+                ))
 
     finite = [v for v in values if math.isfinite(v)]
     if finite:
@@ -127,11 +151,23 @@ def validate_metrics(
             if baseline is None:
                 failures.append(MetricIssue(
                     "metric_zero_unverified",
-                    "higher-is-better metric is zero without a baseline/canary",
+                    "higher-is-better metric is zero without a baseline",
+                ))
+            elif canary is None:
+                failures.append(MetricIssue(
+                    "metric_canary_missing",
+                    "zero metric with a zero baseline needs a non-zero canary",
+                ))
+            elif not math.isfinite(float(canary)) or abs(float(canary)) <= 1e-12:
+                failures.append(MetricIssue(
+                    "metric_canary_zero",
+                    f"canary={canary!r} does not prove the evaluation ran",
                 ))
             else:
                 warnings.append(MetricIssue(
-                    "metric_zero", "metric is zero but baseline is zero too", "warn",
+                    "metric_zero",
+                    "metric is zero, baseline is zero and canary is non-zero",
+                    "warn",
                 ))
         if baseline is not None and math.isfinite(float(baseline)):
             base = float(baseline)
@@ -155,3 +191,115 @@ def validate_metrics(
     if not values:
         return MetricContractResult(False, failures, warnings, [])
     return MetricContractResult(not failures, failures, warnings, values)
+
+
+# ---------------------------------------------------------------------------
+# P-256 (R-253d): Stage 11 metric expectation + Stage 12 independent recompute
+# ---------------------------------------------------------------------------
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def parse_metric_expectation(exp_plan: str) -> dict:
+    """Independently read metric/baseline/canary/conditions from the plan.
+
+    Stage 11 writes this block; Stage 12 consumes it so the runtime does not
+    silently re-derive (or lose) the declared baseline/canary.
+    """
+    expectation: dict[str, Any] = {
+        "metric": None,
+        "direction": None,
+        "baseline": None,
+        "canary": None,
+        "expected_conditions": None,
+    }
+    try:
+        data = yaml.safe_load(str(exp_plan or ""))
+    except (yaml.YAMLError, ValueError):
+        return expectation
+    if not isinstance(data, (dict, list)):
+        return expectation
+    conditions: list[str] = []
+
+    def _take(key: str, value: Any) -> None:
+        if key in ("primary_metric", "metric_key", "metric"):
+            if expectation["metric"] is None:
+                if isinstance(value, str) and value.strip():
+                    expectation["metric"] = value.strip()
+                elif isinstance(value, list):
+                    first = next(
+                        (str(item).strip() for item in value
+                         if isinstance(item, str) and str(item).strip()),
+                        None,
+                    )
+                    expectation["metric"] = first
+        elif key in ("metric_direction", "direction"):
+            if expectation["direction"] is None and isinstance(value, str):
+                direction = value.strip().lower()
+                if direction in ("higher", "maximize", "max", "lower",
+                                 "minimize", "min"):
+                    expectation["direction"] = direction
+        elif key == "higher_is_better":
+            if expectation["direction"] is None and isinstance(value, bool):
+                expectation["direction"] = "higher" if value else "lower"
+        elif key in ("baseline_metric", "baseline"):
+            if expectation["baseline"] is None:
+                expectation["baseline"] = _as_float(value)
+        elif key in ("canary_metric", "canary", "canary_score"):
+            if expectation["canary"] is None:
+                expectation["canary"] = _as_float(value)
+        elif key in ("conditions", "treatments"):
+            if isinstance(value, dict):
+                conditions.extend(str(name) for name in value)
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, dict):
+                        name = item.get("name") or item.get("id")
+                        if name:
+                            conditions.append(str(name))
+                    elif isinstance(item, str):
+                        conditions.append(item)
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                _take(str(key).lower(), value)
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(data)
+    names = {name for name in conditions if name}
+    if names:
+        expectation["expected_conditions"] = len(names)
+    return expectation
+
+
+def write_metric_expectation(stage_dir: str | Path, exp_plan: str) -> dict:
+    """Persist Stage 11's independent metric expectation."""
+    expectation = parse_metric_expectation(exp_plan)
+    target = Path(stage_dir) / EXPECTATION_NAME
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(expectation, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return expectation
+
+
+def load_metric_expectation(run_dir: str | Path) -> dict:
+    """Read the Stage 11 expectation; any problem yields ``{}``."""
+    path = Path(run_dir) / "stage-11" / EXPECTATION_NAME
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
