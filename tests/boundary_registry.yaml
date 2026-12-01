@@ -645,11 +645,11 @@ subprocess_calls:
 
   - id: S-064
     relpath: researchclaw/pipeline/integration_probe.py
-    qualname: run_probe
+    qualname: _run_probe_once
     ordinal: 1
     category: A
     env: inherit
-    reason: "P-242 integration probe via the host Python interpreter (sys.executable probe.py ...)"
+    reason: "P-242 integration probe via the host Python interpreter (sys.executable probe.py ...); P-244 moved the subprocess body into _run_probe_once"
     owner: P-106
     expires: null
 

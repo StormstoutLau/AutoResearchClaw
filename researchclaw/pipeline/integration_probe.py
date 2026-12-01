@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -202,7 +203,13 @@ class _ProbeConfig:
 
     def __init__(self, base):
         if base is not None:
-            for key, value in vars(base).items():
+            # P-244 (H-9): a __slots__ config has no __dict__; fall back to the
+            # reduced attributes instead of crashing the probe subprocess.
+            try:
+                attrs = vars(base).items()
+            except TypeError:
+                attrs = ()
+            for key, value in attrs:
                 setattr(self, key, value)
         for key, value in REDUCED.items():
             setattr(self, key, value)
@@ -303,6 +310,28 @@ def _is_stub_body(body):
             continue
         return False
     return True
+
+
+def _constructor_accepts_config(cls):
+    """P-244 (H-8): can ``cls(config)`` satisfy the constructor signature?
+
+    A constructor that needs a keyword-only or second required positional
+    parameter (e.g. ``(window)``) is reported as a contract mismatch.  A plain
+    ``(config)`` constructor that raises internally keeps its own error text so
+    the repair prompt is not pointed at the wrong problem.
+    """
+    try:
+        sig = inspect.signature(cls)
+    except (TypeError, ValueError):
+        return True
+    required_positional = 0
+    for param in sig.parameters.values():
+        if param.kind is param.KEYWORD_ONLY and param.default is param.empty:
+            return False
+        if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
+            if param.default is param.empty:
+                required_positional += 1
+    return required_positional <= 1
 
 
 def _monitor_classes(project, modules):
@@ -546,11 +575,15 @@ def run(project, min_samples):
         try:
             monitor = cls(config)
         except (TypeError, AttributeError) as exc:
-            message = (
-                f"{cls_name} must accept (config), not (window): {exc}"
-            )
-            _fail(steps, "monitor:" + cls_name, started,
-                  AssertionError(message))
+            if _constructor_accepts_config(cls):
+                _fail(steps, "monitor:" + cls_name, started, exc)
+                message = f"{type(exc).__name__}: {exc}"
+            else:
+                message = (
+                    f"{cls_name} must accept (config), not (window): {exc}"
+                )
+                _fail(steps, "monitor:" + cls_name, started,
+                      AssertionError(message))
             files = [f for f in (_module_file(cls),) if f]
             return _result(
                 False, "monitor:" + cls_name, steps, message,
@@ -610,7 +643,7 @@ def _parse_payload(stdout: str) -> dict | None:
     return None
 
 
-def run_probe(
+def _run_probe_once(
     exp_dir: Path,
     *,
     timeout_sec: int = 180,
@@ -698,6 +731,48 @@ def run_probe(
             elapsed_sec=elapsed,
             raw=payload,
         )
+
+
+_NONFINITE_RE = re.compile(r"\b(?:nan|inf|infinity)\b|non-finite", re.IGNORECASE)
+
+
+def _is_nonfinite_failure(result: ProbeResult) -> bool:
+    """P-244 (H-3): is this a stochastic non-finite failure worth one retry?"""
+    if result.ok:
+        return False
+    if result.failed_step in (
+        None, "timeout", "probe_error", "import_modules", "data_entry",
+    ):
+        return False
+    return bool(_NONFINITE_RE.search(result.error or ""))
+
+
+def run_probe(
+    exp_dir: Path,
+    *,
+    timeout_sec: int = 180,
+    min_samples: int = 64,
+) -> ProbeResult:
+    """Run the probe, retrying once on a non-finite failure (P-241 boundary).
+
+    The retry re-executes the same project code with the same seeds, so only a
+    stochastic NaN/Inf observation can change; structural failures are never
+    retried.
+    """
+    result = _run_probe_once(
+        exp_dir, timeout_sec=timeout_sec, min_samples=min_samples,
+    )
+    if result.ok or not _is_nonfinite_failure(result):
+        return result
+    retry = _run_probe_once(
+        exp_dir, timeout_sec=timeout_sec, min_samples=min_samples,
+    )
+    retry.raw = dict(retry.raw or {})
+    retry.raw["retry_of"] = {
+        "failed_step": result.failed_step,
+        "error": result.error,
+    }
+    return retry
 
 
 def write_probe_report(stage_dir: Path, result: ProbeResult) -> Path:

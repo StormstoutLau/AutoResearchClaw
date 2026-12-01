@@ -320,6 +320,14 @@ def test_experiment_config_defaults_mode_is_sandbox():
     assert defaults.metric_direction == "minimize"
 
 
+def test_experiment_config_probe_min_samples_is_configurable():
+    from researchclaw.config import _parse_experiment_config
+
+    assert ExperimentConfig().probe_min_samples == 64
+    assert _parse_experiment_config({"probe_min_samples": 32}).probe_min_samples == 32
+    assert _parse_experiment_config({"probe_min_samples": 0}).probe_min_samples == 1
+
+
 def test_sandbox_config_defaults_match_expected_values():
     from researchclaw.config import DEFAULT_PYTHON_PATH
 
