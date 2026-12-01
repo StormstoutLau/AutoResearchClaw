@@ -32,6 +32,63 @@ class ProbeResult:
     raw: dict = field(default_factory=dict)
 
 
+# P-243 (H-1): only the missing-entry failure may be described as "no
+# module-level entry"; a runtime exception from an existing entry must keep its
+# own error text.  The probe uses this exact message for the missing case.
+MISSING_TRAIN_ENTRY = "no white-listed training entry found"
+
+
+def repair_issues(result: ProbeResult, target: str) -> str:
+    """Build the ``code_repair`` issue text for one probe failure.
+
+    H-1: ``failed_step == "train"`` has two meanings — no whitelisted entry,
+    and an existing entry that raised.  The contract guidance is only valid for
+    the former; otherwise the model is told to add a duplicate entry instead of
+    fixing the runtime error.  Traceback is appended for both.
+    """
+    issues = (
+        f"Integration probe failed at step "
+        f"'{result.failed_step}': {result.error}"
+    )
+    if result.failed_step == "data_entry":
+        issues += (
+            "\n\nNo module-level data entry matched the probe whitelist. "
+            f"In {target}, add a module-level `get_dataset(config)` "
+            "(or load_dataset/make_dataset/build_dataset) that returns a "
+            "Mapping with 'X' (2-D array, T>=64 rows), 'y_next' (length T) "
+            "and optional boolean 'cal_mask'/'test_mask'. Keep any existing "
+            "class-based pipeline intact; the wrapper may delegate to it. "
+            "Also, if no module-level `train_model`/`fit_model`/`train` "
+            "exists anywhere, add `train_model(config, dataset)` in the "
+            "same file returning a model with `forward()` (or "
+            "`(model, history)`); it may delegate to existing Trainer or "
+            "model classes. Do not modify main.py."
+        )
+    elif (
+        result.failed_step == "train"
+        and result.error.startswith(MISSING_TRAIN_ENTRY)
+    ):
+        issues += (
+            "\n\nNo module-level training entry matched the probe "
+            f"whitelist. In {target}, add `train_model(config, "
+            "dataset)` (or fit_model/train) that returns a model with "
+            "`forward()` (or `(model, history)`); it may delegate to "
+            "existing Trainer or model classes. Do not modify main.py."
+        )
+    traceback_text = next(
+        (
+            step.get("traceback", "")
+            for step in reversed(result.steps)
+            if not step.get("ok", True)
+        ),
+        "",
+    )
+    if traceback_text:
+        issues += "\n\n" + traceback_text
+    return issues
+
+
+
 PROBE_SCRIPT = r'''import argparse
 import ast
 import importlib

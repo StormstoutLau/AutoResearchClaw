@@ -7,7 +7,9 @@ import subprocess
 from pathlib import Path
 
 from researchclaw.pipeline.integration_probe import (
+    MISSING_TRAIN_ENTRY,
     ProbeResult,
+    repair_issues,
     run_probe,
     write_probe_report,
 )
@@ -319,6 +321,67 @@ def test_write_probe_report_is_valid_json(tmp_path: Path) -> None:
     assert payload["files"] == ["data.py"]
     assert payload["steps"][0]["step"] == "import_modules"
     assert payload["raw"]["ok"] is True
+
+
+def test_repair_issues_train_runtime_error_keeps_its_own_text() -> None:
+    result = ProbeResult(
+        ok=False,
+        failed_step="train",
+        error="RuntimeError: matmul shape mismatch",
+        steps=[{
+            "step": "train",
+            "ok": False,
+            "traceback": "Traceback (most recent call last): ...",
+        }],
+    )
+
+    text = repair_issues(result, "models.py")
+
+    assert "RuntimeError: matmul shape mismatch" in text
+    assert "No module-level training entry" not in text
+    assert "Traceback" in text
+
+
+def test_repair_issues_missing_train_entry_requests_contract() -> None:
+    result = ProbeResult(
+        ok=False,
+        failed_step="train",
+        error=MISSING_TRAIN_ENTRY,
+        steps=[{"step": "train", "ok": False}],
+    )
+
+    text = repair_issues(result, "models.py")
+
+    assert "train_model(config" in text
+    assert "Do not modify main.py" in text
+
+
+def test_repair_issues_data_entry_requests_dataset_contract() -> None:
+    result = ProbeResult(
+        ok=False,
+        failed_step="data_entry",
+        error="no white-listed data entry found",
+        steps=[{"step": "data_entry", "ok": False}],
+    )
+
+    text = repair_issues(result, "data.py")
+
+    assert "get_dataset(config)" in text
+    assert "train_model(config" in text
+
+
+def test_probe_repair_code_accepts_named_target_only() -> None:
+    from researchclaw.pipeline.stage_impls._code_generation import (
+        _probe_repair_code,
+    )
+
+    content = (
+        "```filename:data.py\nprint('data')\n```\n\n"
+        "```filename:models.py\nprint('models')\n```\n"
+    )
+
+    assert _probe_repair_code(content, "models.py") == "print('models')"
+    assert _probe_repair_code(content, "monitors.py") == ""
 
 
 def test_timeout_is_reported(tmp_path: Path, monkeypatch) -> None:
