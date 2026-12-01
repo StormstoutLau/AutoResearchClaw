@@ -25,7 +25,7 @@ from researchclaw.runtime.admission import (
     preflight_budget,
 )
 from researchclaw.runtime.exit_codes import CONFIG, RETRYABLE, is_retryable
-from researchclaw.runtime.lease import is_expired, is_pid_alive, read_lease, release
+from researchclaw.runtime.lease import is_lease_live, read_lease, release
 
 DEFAULT_MAX_RESTARTS = 5
 DEFAULT_MAX_WALL_SECONDS = 1800
@@ -110,7 +110,9 @@ class Supervisor:
         lease = read_lease(self.run_dir)
         if lease is None or lease.released:
             return
-        if is_expired(lease) or not is_pid_alive(lease.pid):
+        # P-251 (W5): never reclaim on PID alone.  is_lease_live checks the
+        # boot_id/start-time identity when both sides provide one.
+        if not is_lease_live(lease):
             release(self.run_dir, lease)
             self._log({"event": "stale_lease_released", "fencing": lease.fencing,
                        "pid": lease.pid})

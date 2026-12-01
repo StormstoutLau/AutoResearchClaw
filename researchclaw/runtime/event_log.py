@@ -56,6 +56,10 @@ class EventQuotaExceeded(RuntimeError):
     """Single-run event volume cap (A1-6) reached."""
 
 
+class FencingViolation(RuntimeError):
+    """A writer used a fencing token lower than one already observed."""
+
+
 def canonical_json(obj: object) -> str:
     """Deterministic JSON used for both line encoding and payload hashing."""
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -142,6 +146,7 @@ class EventLog:
         self.max_run_events = max_run_events
         self.fsync = fsync
         self.fencing = fencing
+        self._max_fencing = int(fencing)
         self.truncated = False
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._last_seq = 0
@@ -329,6 +334,14 @@ class EventLog:
     ) -> EventEnvelope:
         """Append one event and fsync it. Raises on any durability failure."""
         payload = payload or {}
+        incoming_fencing = self.fencing if fencing is None else int(fencing)
+        # P-251 (W5): a writer holding an older lease token must not append.
+        if incoming_fencing < self._max_fencing:
+            raise FencingViolation(
+                "fencing token %d is lower than the highest observed %d"
+                % (incoming_fencing, self._max_fencing)
+            )
+        self._max_fencing = max(self._max_fencing, incoming_fencing)
         payload_text = canonical_json(payload)
         env = EventEnvelope(
             seq=self._last_seq + 1,
