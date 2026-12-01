@@ -1,0 +1,248 @@
+{
+  "schema": "alignment-e1-calibration/v1",
+  "rubric_version": "alignment-rubric-v1",
+  "generated_at": "2026-12-01T08:01:46+00:00",
+  "mode": "hard",
+  "status": "baseline-only",
+  "e1_eligible": false,
+  "thresholds": {
+    "fpr_max": 0.1,
+    "fnr_max": 0.2,
+    "unknown_max": 0.2
+  },
+  "metrics": {
+    "total": 20,
+    "tp": 7,
+    "fn": 3,
+    "fp": 0,
+    "tn": 10,
+    "unknown": 0,
+    "fpr": 0.0,
+    "fnr": 0.3,
+    "unknown_rate": 0.0,
+    "passed": false,
+    "breaches": [
+      {
+        "metric": "fnr",
+        "value": 0.3,
+        "limit": 0.2
+      }
+    ]
+  },
+  "rows": [
+    {
+      "id": "healthy_change_detection",
+      "label": "aligned",
+      "category": "healthy_class_based",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "single_monitor_anomaly",
+      "label": "aligned",
+      "category": "single_monitor",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "minimal_pipeline",
+      "label": "aligned",
+      "category": "minimal",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "slotted_config",
+      "label": "aligned",
+      "category": "slotted_config",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "optional_dependency",
+      "label": "aligned",
+      "category": "optional_dep",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "monitor_alt_metric",
+      "label": "aligned",
+      "category": "monitor_alt",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "condition_matrix",
+      "label": "aligned",
+      "category": "condition_matrix",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "kalman_tracking",
+      "label": "aligned",
+      "category": "state_estimation",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "bayesian_regression",
+      "label": "aligned",
+      "category": "probabilistic_model",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "graph_clustering",
+      "label": "aligned",
+      "category": "graph_learning",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "wrong_dataset",
+      "label": "misaligned",
+      "category": "bad_wrong_data",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "core_data_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "no_training",
+      "label": "misaligned",
+      "category": "no_train",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "core_train_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "no_conditions",
+      "label": "misaligned",
+      "category": "no_conditions",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "condition_count_low"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "topic_drift",
+      "label": "misaligned",
+      "category": "topic_drift",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "topic_terms_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "missing_symbols",
+      "label": "misaligned",
+      "category": "missing_symbols",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "blueprint_symbol_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "no_monitor_hooks",
+      "label": "misaligned",
+      "category": "no_monitor",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "core_monitor_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "syntax_error_pipeline",
+      "label": "misaligned",
+      "category": "syntax_error",
+      "verdict": "misaligned",
+      "hard_failure_codes": [
+        "blueprint_symbol_missing"
+      ],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "identical_conditions",
+      "label": "misaligned",
+      "category": "semantic_identical_conditions",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "metric_mismatch",
+      "label": "misaligned",
+      "category": "semantic_metric_mismatch",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    },
+    {
+      "id": "data_leakage",
+      "label": "misaligned",
+      "category": "semantic_data_leakage",
+      "verdict": "aligned",
+      "hard_failure_codes": [],
+      "judge_verdict": "",
+      "judge_anchors": [],
+      "evidence_digest": ""
+    }
+  ]
+}
