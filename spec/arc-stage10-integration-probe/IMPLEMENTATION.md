@@ -52,6 +52,8 @@ upstream: arc-stage10-integration-probe-DESIGN
 
 ## 6. 边界
 
-- B 站部署验证：首轮实跑生成物为类式数据管线，探针报 `data_entry`（候选 `data.py`），暴露 D-12 缺口；本批已补一轮修复提示，重跑结果待回填。
+- B 站部署验收（2026-12-01）：v3 生成阶段 15,865.8s / 99 次调用，但既有 alignment 门判定主题-实验持续不一致（2 次 regen 后仍失败），Stage 10 在探针之前终止；该失败不归因于 P-242。
+- 探针在真实产物上的独立验收：归档 P-240 产物 → `dataset_none`（候选 `data.py`）；按 A-3 修复后 → `ok=true`（9 步、5 个 monitor 全过）；v3 类式数据管线 → `data_entry`（候选 `data.py`），D-12 修复路径就绪。
+- 类式管线若同时缺少白名单训练入口（`train_model/fit_model/train`），探针会在 `train` 步骤失败；这属于 D-5 的既有边界，扩容需另行裁决。
 - 未实现 R-2/R-3；指标质量仍由后续批次处理。
 - 探针失败后的修复只作用于一个文件、一轮。

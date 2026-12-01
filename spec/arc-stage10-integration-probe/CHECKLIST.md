@@ -27,6 +27,7 @@ upstream: arc-stage10-integration-probe-IMPLEMENTATION
 | C-11 | 超时 | `failed_step=timeout`，不抛异常 | ✅ |
 | C-12 | 签名判定 | 使用 `inspect.signature`，不靠捕获 `TypeError` | ✅ |
 | C-19 | 类式数据管线 | 无白名单入口 → `data_entry` 且 `files` 含 `data.py`，进入一轮修复 | ✅ |
+| C-20 | B 站真实产物 | P-240 坏产物 → `dataset_none`；A-3 修复后 → `ok=true`（5 monitor）；v3 类式产物 → `data_entry` + `data.py` 候选 | ✅ |
 
 ## 2. 接入核验
 
