@@ -3086,7 +3086,11 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # generated data/train/monitor code directly so a None dataset, a broken
     # forward(), or a monitor that needs a window fails Stage 10 here, before
     # the evidence gate.  One repair round, one file.
-    _probe = run_probe(exp_dir, timeout_sec=180)
+    _probe = run_probe(
+        exp_dir,
+        timeout_sec=180,
+        min_samples=config.experiment.probe_min_samples,
+    )
     write_probe_report(stage_dir, _probe)
     artifacts.append("integration_probe.json")
     if not _probe.ok:
@@ -3137,7 +3141,11 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     _probe_path = exp_dir / _probe_target
                     _probe_path.parent.mkdir(parents=True, exist_ok=True)
                     _probe_path.write_text(_probe_fixed, encoding="utf-8")
-                    _probe = run_probe(exp_dir, timeout_sec=180)
+                    _probe = run_probe(
+                        exp_dir,
+                        timeout_sec=180,
+                        min_samples=config.experiment.probe_min_samples,
+                    )
                     write_probe_report(stage_dir, _probe)
         if not _probe.ok:
             logger.error(

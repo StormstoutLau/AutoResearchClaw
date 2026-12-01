@@ -9,6 +9,7 @@ from pathlib import Path
 from researchclaw.pipeline.integration_probe import (
     MISSING_TRAIN_ENTRY,
     ProbeResult,
+    _is_nonfinite_failure,
     repair_issues,
     run_probe,
     write_probe_report,
@@ -382,6 +383,146 @@ def test_probe_repair_code_accepts_named_target_only() -> None:
 
     assert _probe_repair_code(content, "models.py") == "print('models')"
     assert _probe_repair_code(content, "monitors.py") == ""
+
+
+HISTORY_MONITORS_PY = '''
+class HistoryMonitor:
+    def __init__(self, config):
+        self.config = config
+
+    def fit_calibration(self, model, dataset, history):
+        assert history is not None
+
+    def score(self, model, dataset, history):
+        assert history is not None
+        return dataset["X"][:, 0]
+'''
+
+
+def test_monitor_receives_history_when_signature_accepts_it(tmp_path: Path) -> None:
+    root = _write_project(tmp_path / "exp", monitors=HISTORY_MONITORS_PY)
+
+    result = run_probe(root)
+
+    assert result.ok, result.error
+
+
+def test_import_failure_reports_import_modules(tmp_path: Path) -> None:
+    root = _write_project(tmp_path / "exp")
+    (root / "broken.py").write_text("def (\n", encoding="utf-8")
+
+    result = run_probe(root)
+
+    assert result.failed_step == "import_modules"
+    assert "broken.py" in result.files
+
+
+def test_monitor_internal_constructor_error_keeps_its_own_text(
+    tmp_path: Path,
+) -> None:
+    monitors = '''
+class BrokenMonitor:
+    def __init__(self, config):
+        raise AttributeError("missing hidden_dim")
+
+    def fit_calibration(self, model, dataset):
+        self.cal = dataset["X"]
+
+    def score(self, model, dataset):
+        return dataset["X"][:, 0]
+'''
+    root = _write_project(tmp_path / "exp", monitors=monitors)
+
+    result = run_probe(root)
+
+    assert result.failed_step == "monitor:BrokenMonitor"
+    assert "AttributeError" in result.error
+    assert "must accept (config)" not in result.error
+
+
+def test_slotted_config_does_not_crash_probe(tmp_path: Path) -> None:
+    config = '''
+class Config:
+    __slots__ = ("seed", "hidden_dim")
+
+    def __init__(self):
+        self.seed = 0
+        self.hidden_dim = 16
+'''
+    root = _write_project(tmp_path / "exp", config=config, monitors=None)
+
+    result = run_probe(root)
+
+    assert result.ok, result.error
+
+
+def test_nonfinite_failure_predicate_discriminates() -> None:
+    assert _is_nonfinite_failure(ProbeResult(
+        ok=False,
+        failed_step="monitor:M",
+        error="AssertionError: M.score() returned non-finite values",
+    ))
+    assert _is_nonfinite_failure(ProbeResult(
+        ok=False,
+        failed_step="dataset_shape",
+        error="AssertionError: X contains non-finite values",
+    ))
+    assert not _is_nonfinite_failure(ProbeResult(
+        ok=False,
+        failed_step="train",
+        error="AssertionError: no white-listed training entry found",
+    ))
+    assert not _is_nonfinite_failure(ProbeResult(
+        ok=False,
+        failed_step="timeout",
+        error="timeout after 180s: nan",
+    ))
+
+
+def test_run_probe_retries_once_on_nonfinite(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from researchclaw.pipeline import integration_probe as probe
+
+    calls: list[tuple[int, int]] = []
+    first = ProbeResult(
+        ok=False,
+        failed_step="monitor:M",
+        error="AssertionError: score() returned non-finite values",
+    )
+    second = ProbeResult(ok=True, steps=[{"step": "import_modules", "ok": True}])
+
+    def _fake(exp_dir, *, timeout_sec=180, min_samples=64):
+        calls.append((timeout_sec, min_samples))
+        return first if len(calls) == 1 else second
+
+    monkeypatch.setattr(probe, "_run_probe_once", _fake)
+
+    result = probe.run_probe(tmp_path, timeout_sec=9, min_samples=7)
+
+    assert result.ok
+    assert calls == [(9, 7), (9, 7)]
+    assert result.raw["retry_of"]["failed_step"] == "monitor:M"
+
+
+def test_run_probe_does_not_retry_structural_failure(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from researchclaw.pipeline import integration_probe as probe
+
+    calls: list[int] = []
+
+    def _fake(exp_dir, *, timeout_sec=180, min_samples=64):
+        calls.append(1)
+        return ProbeResult(ok=False, failed_step="dataset_none",
+                           error="dataset is None")
+
+    monkeypatch.setattr(probe, "_run_probe_once", _fake)
+
+    result = probe.run_probe(tmp_path)
+
+    assert result.ok is False
+    assert len(calls) == 1
 
 
 def test_timeout_is_reported(tmp_path: Path, monkeypatch) -> None:
