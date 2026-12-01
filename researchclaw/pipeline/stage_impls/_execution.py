@@ -36,7 +36,8 @@ from researchclaw.pipeline._helpers import (
     _write_stage_meta,
 )
 from researchclaw.pipeline.metric_contract import validate_metrics as _validate_metrics
-from researchclaw.pipeline.stage10_gates import record_gate as _record_gate
+from researchclaw.pipeline.stage10_gates import record_gate as _gate_record
+from researchclaw.runtime.attempt import next_attempt_number as _next_attempt_number
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 from researchclaw.utils.paths import safe_join
@@ -823,6 +824,12 @@ def _execute_experiment_run(
         # swallowed exceptions; a real zero and an exception swallowed in
         # main() look identical in results.json.  Validate the value, sample
         # count and provenance of what Stage 12 actually produced.
+        _gate_attempt = _next_attempt_number(run_dir, int(Stage.EXPERIMENT_RUN))
+
+        def _record_gate(*args, **kwargs):
+            kwargs.setdefault("attempt", _gate_attempt)
+            return _gate_record(*args, **kwargs)
+
         _contract_n_eval = _payload_number(structured_results, "n_eval", "n_seeds")
         _contract = _validate_metrics(
             effective_metrics or {},

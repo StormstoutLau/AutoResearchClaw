@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-runtime-reliability-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-stage10-runtime-reliability-DESIGN]
@@ -30,7 +30,8 @@ upstream: arc-stage10-runtime-reliability-DESIGN
 - **ready**：worker 在 `_runtime_begin` acquire 成功后写 `ready.json`（stage=0 表示 run 级就绪）。
 - **orphan**：`_runtime_begin` 在 acquire 前扫描；过期/身份不匹配写 `orphans.json`，按 `(pid, fencing, expires_at)` 去重，不改 StageStatus。
 - **exit class**：`classify_result` 映射 infra/server/capacity→75，quality/contract→65，config→78，revoked→77，paused→85；None/unknown 回退文本（默认 75）。
-- **fencing**：EventLog 维护 `_max_fencing`，append 低 token 抛 `FencingViolation`；默认 token 行为不变。
+- **fencing**：EventLog 维护 `_max_fencing`，append 低 token 抛 `FencingViolation`；初始化时下限取 lease.json 的 fencing；`llm/client` budget 事件复用 worker 的 active EventLog（回退读 lease fencing 构造）。
+- **复审修订（v1.1）**：新增 `test_lease_fencing_is_the_floor` 回归；已知限制顺延——Windows boot epoch 时钟敏感、orphan 无 resolved 清理、`classify_result` AttemptRecord 二级空转、ready attempt 硬编码。
 
 ## 3. 测试
 

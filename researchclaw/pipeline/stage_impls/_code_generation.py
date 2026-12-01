@@ -72,8 +72,9 @@ from researchclaw.pipeline.metric_scan import (
 from researchclaw.pipeline.stage10_alignment import (
     build_report as _build_alignment_report,
 )
-from researchclaw.pipeline.stage10_gates import record_gate as _record_gate
+from researchclaw.pipeline.stage10_gates import record_gate as _gate_record
 from researchclaw.pipeline import patch_edit
+from researchclaw.runtime.attempt import next_attempt_number as _next_attempt_number
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 from researchclaw.utils.paths import safe_join
@@ -2710,7 +2711,10 @@ def _execute_code_generation(
             alignment_report.evidence_digest,
         )
         try:
-            if not alignment_ok:
+            # P-250 review fix (A-1): only a ``misaligned`` verdict triggers
+            # repair.  ``unknown`` is insufficient evidence — it must neither
+            # repair nor block (P-246 E1-e).
+            if alignment_report.verdict == "misaligned":
                 logger.warning(
                     "Stage 10: Topic-experiment MISALIGNMENT detected: %s",
                     alignment_note,
@@ -2860,8 +2864,6 @@ def _execute_code_generation(
                     )
         except Exception as exc:
             logger.debug("Alignment check failed: %s", exc)
-        if alignment_ok and not alignment_note:
-            _journal_alignment(stage_dir, "initial", "done", all_code_for_check)
 
     # --- FIX-7: Ablation distinctness check ---
     main_code = files.get("main.py", "")
@@ -2968,6 +2970,14 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     if (stage_dir / "validation_report.md").exists():
         artifacts.append("validation_report.md")
 
+    # P-252 review fix (D-18): attribute every gate record to the current
+    # attempt so a frame can fold gates per (stage, attempt).
+    _gate_attempt = _next_attempt_number(run_dir, int(Stage.CODE_GENERATION))
+
+    def _record_gate(*args, **kwargs):
+        kwargs.setdefault("attempt", _gate_attempt)
+        return _gate_record(*args, **kwargs)
+
     # BUG-R6-01: Fail stage if alignment check detected persistent mismatch
     # after all regen attempts, instead of silently proceeding.
     # P-247 (W1): with gate_order_v2 the LLM alignment judge is a soft signal:
@@ -2975,19 +2985,23 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # the stage or trigger a whole-stage retry before the deterministic probe
     # and metric contract have run.
     if not alignment_ok:
-        # P-249 (W3): blocking requires both v2 gate order and an explicit
-        # hard judge.  ``warn`` (default) and legacy gate order only record.
+        # P-250 review fixes (A-1/A-2):
+        # - legacy (gate_order_v2=False) keeps the P-247 rollback contract:
+        #   persistent misalignment FAILs the stage with exit_class unset so
+        #   the executor's whole-stage retry behaviour is restored;
+        # - under v2, blocking requires an explicit ``hard`` judge AND a
+        #   ``misaligned`` verdict; ``unknown`` never blocks (P-246 E1-e).
         _alignment_judge_mode = str(
             getattr(config.experiment, "stage10_alignment_judge", "warn") or "warn"
         ).strip().lower()
-        _soft_alignment = not (
-            bool(getattr(config.experiment, "stage10_gate_order_v2", True))
-            and _alignment_judge_mode == "hard"
+        _legacy_alignment = not bool(
+            getattr(config.experiment, "stage10_gate_order_v2", True)
+        )
+        _alignment_verdict = (
+            alignment_report.verdict if alignment_report is not None else "unknown"
         )
         _alignment_extra = {
-            "verdict": (
-                alignment_report.verdict if alignment_report is not None else "unknown"
-            ),
+            "verdict": _alignment_verdict,
             "independent": (
                 bool(alignment_report.independent)
                 if alignment_report is not None else False
@@ -2997,23 +3011,15 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 if alignment_report is not None else []
             ),
         }
-        _record_gate(
-            stage_dir,
-            "alignment",
-            "warn" if _soft_alignment else "fail",
-            # Legacy mode keeps exit_class unset so the executor's historical
-            # retry behaviour is restored when the rollback switch is off.
-            exit_class="alignment_quality" if _soft_alignment else None,
-            reason=alignment_note,
-            extra=_alignment_extra,
-        )
-        if _soft_alignment:
-            logger.warning(
-                "Stage 10: persistent topic-experiment misalignment recorded "
-                "as alignment_quality (soft gate): %s",
-                alignment_note,
+        if _legacy_alignment:
+            _record_gate(
+                stage_dir,
+                "alignment",
+                "fail",
+                exit_class=None,
+                reason=alignment_note,
+                extra=_alignment_extra,
             )
-        else:
             logger.error(
                 "Stage 10: Persistent topic-experiment misalignment after all "
                 "regen attempts. Failing stage. Reason: %s",
@@ -3026,6 +3032,42 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
                 error=f"Topic-experiment misalignment: {alignment_note}",
             )
+        if _alignment_verdict == "misaligned" and _alignment_judge_mode == "hard":
+            _record_gate(
+                stage_dir,
+                "alignment",
+                "fail",
+                exit_class="alignment_quality",
+                reason=alignment_note,
+                extra=_alignment_extra,
+            )
+            logger.error(
+                "Stage 10: persistent topic-experiment misalignment (hard "
+                "judge): %s",
+                alignment_note,
+            )
+            return StageResult(
+                stage=Stage.CODE_GENERATION,
+                status=StageStatus.FAILED,
+                artifacts=tuple(artifacts),
+                evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
+                error=f"Topic-experiment misalignment: {alignment_note}",
+                exit_class="alignment_quality",
+            )
+        # warn mode, or unknown under hard mode: record, never block.
+        _record_gate(
+            stage_dir,
+            "alignment",
+            "warn",
+            exit_class="alignment_quality",
+            reason=alignment_note,
+            extra=_alignment_extra,
+        )
+        logger.warning(
+            "Stage 10: alignment %s recorded as alignment_quality (soft "
+            "gate): %s",
+            _alignment_verdict, alignment_note,
+        )
     else:
         _record_gate(
             stage_dir, "alignment", "pass",

@@ -1,4 +1,4 @@
-﻿# PROGRESS 待办登记
+# PROGRESS 待办登记
 
 > 依据 SPEC_PROCESS 约定建立（每步完成后更新）。状态词表：`pending / in-progress / blocked / done`。
 > 登记日期：2026-11-06

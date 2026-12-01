@@ -3043,7 +3043,7 @@ flowchart LR
 
 <a name="feat-arc-stage10-alignment-calibration" id="feat-arc-stage10-alignment-calibration"></a>
 <details>
-<summary><b>arc-stage10-alignment-calibration</b> ｜ 验收 ｜ P-249</summary>
+<summary><b>arc-stage10-alignment-calibration</b> ｜ 验收 ｜ P-249 ｜ 2 轮</summary>
 
 **派生状态**：`done` —— PROGRESS 状态列 = done
 
@@ -3056,11 +3056,11 @@ flowchart LR
 
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
-| research | RESEARCH.md ✓ | W3 实施前现状取证（用户：进入 P-249–P-252 实施） | 2026-12-01 16:02 | 确认 A1/A2/A3 拆分与接入点；E1 校准集不在本批。 | #1 2026-12-01 |
-| design | DESIGN.md ✓ | A1/A2/A3 与门控决策 | 2026-12-01 16:05 | 决策均可单测与回滚。 | #1 2026-12-01 |
-| implement | IMPLEMENTATION.md ✓ | W3 代码与测试落地 | 2026-12-01 16:08 | 默认 warn 软门；hard 可阻断；unknown 不升级。 | #1 2026-12-01 |
-| verify | CHECKLIST.md ✓ | W3 测试与门禁复核 | 2026-12-01 16:11 | 验收点可机读复现。 | #1 2026-12-01 |
-| finalize | —（finalize 不新增制品） | P-249 收口 | 2026-12-01 16:14 | P-249 实施完成，文档 digest 绑定。 | #1 2026-12-01 |
+| research | RESEARCH.md ✓ | W3 实施前现状取证（用户：进入 P-249–P-252 实施） | 2026-12-01 16:02 | 确认 A1/A2/A3 拆分与接入点；E1 校准集不在本批。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| design | DESIGN.md ✓ | A1/A2/A3 与门控决策 | 2026-12-01 16:05 | 决策均可单测与回滚。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| implement | IMPLEMENTATION.md ✓ | W3 代码与测试落地 | 2026-12-01 16:08 | 默认 warn 软门；hard 可阻断；unknown 不升级。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| verify | CHECKLIST.md ✓ | W3 测试与门禁复核 | 2026-12-01 16:11 | 验收点可机读复现。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| finalize | —（finalize 不新增制品） | P-249 收口 | 2026-12-01 16:14 | P-249 实施完成，文档 digest 绑定。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 
@@ -3493,7 +3493,7 @@ flowchart LR
 
 <a name="feat-arc-stage10-probe-layers" id="feat-arc-stage10-probe-layers"></a>
 <details>
-<summary><b>arc-stage10-probe-layers</b> ｜ 验收 ｜ P-250</summary>
+<summary><b>arc-stage10-probe-layers</b> ｜ 验收 ｜ P-250 ｜ 2 轮</summary>
 
 **派生状态**：`done` —— PROGRESS 状态列 = done
 
@@ -3506,11 +3506,11 @@ flowchart LR
 
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
-| research | RESEARCH.md ✓ | W4 实施前现状取证 | 2026-12-01 16:32 | 确认三态分类落点与 PROBE_SCRIPT 双份维护边界；v1 默认保旧。 | #1 2026-12-01 |
-| design | DESIGN.md ✓ | 三态与常数重试决策 | 2026-12-01 16:35 | 决策均可单元测试与回滚。 | #1 2026-12-01 |
-| implement | IMPLEMENTATION.md ✓ | W4 代码与测试落地 | 2026-12-01 16:38 | v1 完全兼容；v2 可显式开启。 | #1 2026-12-01 |
-| verify | CHECKLIST.md ✓ | W4 测试与门禁复核 | 2026-12-01 16:41 | 验收点可机读复现。 | #1 2026-12-01 |
-| finalize | —（finalize 不新增制品） | P-250 收口 | 2026-12-01 16:44 | P-250 实施完成，文档 digest 绑定。 | #1 2026-12-01 |
+| research | RESEARCH.md ✓ | W4 实施前现状取证 | 2026-12-01 16:32 | 确认三态分类落点与 PROBE_SCRIPT 双份维护边界；v1 默认保旧。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| design | DESIGN.md ✓ | 三态与常数重试决策 | 2026-12-01 16:35 | 决策均可单元测试与回滚。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| implement | IMPLEMENTATION.md ✓ | W4 代码与测试落地 | 2026-12-01 16:38 | v1 完全兼容；v2 可显式开启。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| verify | CHECKLIST.md ✓ | W4 测试与门禁复核 | 2026-12-01 16:41 | 验收点可机读复现。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| finalize | —（finalize 不新增制品） | P-250 收口 | 2026-12-01 16:44 | P-250 实施完成，文档 digest 绑定。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 
@@ -3718,7 +3718,7 @@ flowchart LR
 
 <a name="feat-arc-stage10-run-frame" id="feat-arc-stage10-run-frame"></a>
 <details>
-<summary><b>arc-stage10-run-frame</b> ｜ 验收 ｜ P-252</summary>
+<summary><b>arc-stage10-run-frame</b> ｜ 验收 ｜ P-252 ｜ 2 轮</summary>
 
 **派生状态**：`done` —— PROGRESS 状态列 = done
 
@@ -3731,11 +3731,11 @@ flowchart LR
 
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
-| research | RESEARCH.md ✓ | W6 实施前现状取证 | 2026-12-01 17:32 | 确认 frame 作为纯投影的字段来源与 gate attempt 缺口。 | #1 2026-12-01 |
-| design | DESIGN.md ✓ | W6 决策集 | 2026-12-01 17:35 | 决策可单测与回滚。 | #1 2026-12-01 |
-| implement | IMPLEMENTATION.md ✓ | W6 代码与测试落地 | 2026-12-01 17:38 | 帧投影、digest、幂等、篡改检出均可用。 | #1 2026-12-01 |
-| verify | CHECKLIST.md ✓ | W6 测试与门禁复核 | 2026-12-01 17:41 | 验收点可机读复现。 | #1 2026-12-01 |
-| finalize | —（finalize 不新增制品） | P-252 收口 | 2026-12-01 17:44 | P-252 实施完成，文档 digest 绑定。 | #1 2026-12-01 |
+| research | RESEARCH.md ✓ | W6 实施前现状取证 | 2026-12-01 17:32 | 确认 frame 作为纯投影的字段来源与 gate attempt 缺口。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| design | DESIGN.md ✓ | W6 决策集 | 2026-12-01 17:35 | 决策可单测与回滚。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| implement | IMPLEMENTATION.md ✓ | W6 代码与测试落地 | 2026-12-01 17:38 | 帧投影、digest、幂等、篡改检出均可用。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| verify | CHECKLIST.md ✓ | W6 测试与门禁复核 | 2026-12-01 17:41 | 验收点可机读复现。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| finalize | —（finalize 不新增制品） | P-252 收口 | 2026-12-01 17:44 | P-252 实施完成，文档 digest 绑定。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 
@@ -3743,7 +3743,7 @@ flowchart LR
 
 <a name="feat-arc-stage10-runtime-reliability" id="feat-arc-stage10-runtime-reliability"></a>
 <details>
-<summary><b>arc-stage10-runtime-reliability</b> ｜ 验收 ｜ P-251</summary>
+<summary><b>arc-stage10-runtime-reliability</b> ｜ 验收 ｜ P-251 ｜ 2 轮</summary>
 
 **派生状态**：`done` —— PROGRESS 状态列 = done
 
@@ -3756,11 +3756,11 @@ flowchart LR
 
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
-| research | RESEARCH.md ✓ | W5 实施前现状取证 | 2026-12-01 17:02 | 确认身份判活、ready、orphan、exit_class 桥接、fencing 校验五个落点… | #1 2026-12-01 |
-| design | DESIGN.md ✓ | W5 决策集 | 2026-12-01 17:05 | 七项均可单测，B 站演练单列。 | #1 2026-12-01 |
-| implement | IMPLEMENTATION.md ✓ | W5 代码与测试落地 | 2026-12-01 17:08 | 本地实现完成；B 站演练待部署。 | #1 2026-12-01 |
-| verify | CHECKLIST.md ✓ | W5 测试与门禁复核 | 2026-12-01 17:11 | 本地验收可机读复现；B 站演练未执行。 | #1 2026-12-01 |
-| finalize | —（finalize 不新增制品） | P-251 收口 | 2026-12-01 17:14 | P-251 实施完成，文档 digest 绑定。 | #1 2026-12-01 |
+| research | RESEARCH.md ✓ | W5 实施前现状取证 | 2026-12-01 17:02 | 确认身份判活、ready、orphan、exit_class 桥接、fencing 校验五个落点… | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| design | DESIGN.md ✓ | W5 决策集 | 2026-12-01 17:05 | 七项均可单测，B 站演练单列。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| implement | IMPLEMENTATION.md ✓ | W5 代码与测试落地 | 2026-12-01 17:08 | 本地实现完成；B 站演练待部署。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| verify | CHECKLIST.md ✓ | W5 测试与门禁复核 | 2026-12-01 17:11 | 本地验收可机读复现；B 站演练未执行。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
+| finalize | —（finalize 不新增制品） | P-251 收口 | 2026-12-01 17:14 | P-251 实施完成，文档 digest 绑定。 | 2 轮：#1 2026-12-01 · #2 2026-12-01 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 

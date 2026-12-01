@@ -54,7 +54,9 @@ def _attempt_number(run_dir: Path, stage: int, attempt: int | None) -> int:
 
 def _events(run_dir: Path, stage: int, attempt: int) -> list[dict]:
     try:
-        rows = EventLog(run_dir, run_dir.name).read_all()
+        # P-252 review fix (D-20): the projection is read-only — it must
+        # never mkdir or truncate a torn tail in the source log.
+        rows = EventLog(run_dir, run_dir.name, read_only=True).read_all()
     except (OSError, ValueError):
         return []
     out = []
@@ -123,7 +125,9 @@ def fold(run_dir: str | Path, stage: int, attempt: int | None = None) -> dict:
         elif kind == "stage.failed":
             status = "failed"
         elif kind == "stage.retried":
-            status = "retried"
+            # P-252 review fix (D-17): a retried attempt has no terminal
+            # state of its own — never report it as done/failed (F9).
+            status = "incomplete"
 
     timestamps = [str(row.get("ts")) for row in events if row.get("ts")]
     started_at = timestamps[0] if timestamps else str(attempt_record.get("started_at") or "")

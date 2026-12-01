@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-runtime-reliability-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-01
 depends: [arc-stage10-runtime-reliability-IMPLEMENTATION]
@@ -22,7 +22,7 @@ upstream: arc-stage10-runtime-reliability-IMPLEMENTATION
 | C-6 | orphan | 过期 lease → 一条记录；重复调用幂等；不改 StageStatus | ✅ |
 | C-7 | live lease | 自身 lease 不产生 orphan | ✅ |
 | C-8 | exit_class 映射 | infra→75；metric_invalid/alignment_quality/probe_contract/hard_contract→65；None 回退文本 | ✅ |
-| C-9 | fencing | 低 token 抛 `FencingViolation`；默认 token 正常 | ✅ |
+| C-9 | fencing | 低 token 抛 `FencingViolation`；`_max_fencing` 下限取 lease fencing；budget 事件复用 active log | ✅ |
 | C-10 | 运行时回归 | lease/event_log/runner 50 passed | ✅ |
 | C-11 | 新增测试 | 18 passed | ✅ |
 | C-12 | B 站演练 | R1/R3/R4/R9 未执行（需部署） | ⏳ |

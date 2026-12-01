@@ -445,9 +445,10 @@ def judge(
 def decide(report: AlignmentReport, *, mode: str = "warn") -> str:
     """Fold A1 + A3 into one verdict.
 
-    ``mode`` is advisory here: ``warn`` records the verdict without blocking,
-    ``hard`` lets the caller block on ``misaligned``.  ``unknown`` never
-    blocks (P-246 E1).
+    The verdict is folded from evidence only: A1 hard failures and the A3
+    judge verdict decide the outcome; ``unknown`` is never upgraded.  ``mode``
+    is advisory metadata for callers (the gate block in Stage 10 decides
+    whether a ``misaligned`` verdict blocks).
     """
     if report.hard_failures:
         return "misaligned"

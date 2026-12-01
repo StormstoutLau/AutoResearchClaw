@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-run-frame-RESEARCH
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-stage10-remediation-w3-w6-DESIGN]
@@ -41,7 +41,7 @@ upstream: arc-stage10-remediation-w3-w6-DESIGN
 
 | ID | 判据 |
 |---|---|
-| A-1 | `fold(stage, attempt)` 输出 status/exit_class/gates/artifacts/evidence_refs/event_seq_range |
+| A-1 | `fold(stage, attempt)` 输出 status/exit_class/gates/artifacts/evidence_refs/event_seq_range；`retried` 后无终态 → status=`incomplete`；投影为只读（不 mkdir/不截断 events） |
 | A-2 | `frame_digest` 可复算；连续构建幂等；`run_frame.json` 不重复帧 |
 | A-3 | 手改 events 后 `verify_frame` 返回 False |
 | A-4 | 历史 gate（无 attempt）只进入最新 attempt 帧 |
