@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-failure-modes-RESEARCH
 type: design
-version: 1.1
+version: 1.2
 status: verified
 date: 2026-12-01
 depends: [arc-claude-science-reuse-DESIGN]
@@ -18,6 +18,7 @@ upstream: arc-claude-science-reuse-DESIGN
 1. **第 10 章能解决约 70% 的“运行可靠性”问题**（孤儿/未知状态、重复 attempt、失败分类、证据可复算、PID 复用），**不能解决“生成质量”问题**（alignment、探针语义误报、指标 0）。
 2. **三个 Stage 10 问题不是同一类**：alignment 是 LLM 语义判官，探针是测试 oracle，指标 0 是评测有效性；当前把它们串成一条门链，且让最不可靠的 LLM 判官先否决硬证据。
 3. **最紧急的结构缺陷是门的顺序**：v3 的 alignment 判官先失败，探针与指标门根本没机会执行，随后整阶段重试 3 次，成本被重复支付。
+4. **修复方案**：按 [DESIGN §7](./DESIGN.md) 的 W1–W6 执行——W1 门顺序/失败分级、W2 指标契约、W3 alignment 校准、W4 probe 三层、W5 B 站 boot/lease/orphan、W6 Frame/证据链；每条含改动面、验收、回滚开关。
 
 ## 2. B 站运行问题取证
 
@@ -111,7 +112,9 @@ upstream: arc-claude-science-reuse-DESIGN
 - 第 10 章的引用不意味着引入 Temporal/Argo；建议按 stage attempt 做轻量帧。
 - 外部结论来自公开论文/文档；未对 Claude Science 做动态运行（见 P-245）。
 
-## 9. 异构复审记录（2026-12-01，v1.1）
+## 9. 异构复审记录（v1.1）与修复方案（v1.2）
+
+> v1.2：基于复审结论生成 Stage 10 修复方案 W1–W6，详见 [DESIGN §7](./DESIGN.md)；本节 v1.1 复审结论不变。
 
 复审方式：换模型 + 独立子代理交叉核验。**结论：0 Major / 3 Minor，无幻觉数字**。
 

@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-failure-modes-DESIGN
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-stage10-failure-modes-RESEARCH]
@@ -62,15 +62,18 @@ B 站恢复
   → pending_ops 清理；intent 无 outcome → unknown
 ```
 
-## 4. 实施路线（建议，不绑定）
+## 4. 修复优先级（工作流，批次号立项时确定）
 
-| 批次 | 内容 | 依赖 |
-|---|---|---|
-| P-247 | Run Frame lite + exit_class + 三态（旁路） | 无 |
-| P-248 | boot/lease/orphan + ready proof + 心跳 | P-247 审计事件 |
-| P-249 | metric_contract + 静默失败扫描 + canary | P-247 |
-| P-250 | alignment 校准（E1）与软判官降级 | P-247 证据 |
-| P-251 | probe 三层 + monitor 输入协商 + 变异/误报套件 | P-247 |
+| 顺序 | 工作流 | 内容 | 依赖 |
+|---|---|---|---|
+| W1 | 门顺序与失败分级（P0） | 硬结构 → probe hard → metric contract → alignment 软判官；`exit_class` 分类；alignment 失败不整阶段重试 | 无 |
+| W2 | 指标契约（P0） | `metric_contract` + 静默失败扫描 + canary/基线；`METRICS_JSON` 结构化输出 | W1 的 gate report |
+| W3 | Alignment 校准（P1） | A1/A2 确定性检查 + 独立 reviewer 的 A3 评分表；E1 校准通过后才可硬门 | W1 证据 |
+| W4 | Probe 三层（P1） | hard/soft/unknown；monitor 输入协商；可选依赖分类；变异/误报套件 | W1 |
+| W5 | B 站可靠性（P1） | boot_id/pid_start_time/ready_proof；lease 身份；orphaned reconciler；pending_ops | W1 审计事件 |
+| W6 | Frame/证据链（P2） | `run_frame.json` + `frame_events` hash chain；按 stage attempt 折叠；事件上限/快照 | W1/W5 |
+
+优先 W1+W2：先消除“软判官先否决”和“全绿但 metric=0”；W3/W4 再降误报；W5 可与 W2 并行；W6 最后收口。
 
 ## 5. 验收（本批为调研，后续按 E1–E5）
 
@@ -88,3 +91,70 @@ B 站恢复
 - 本批不改 alignment/探针/指标门/lease 代码。
 - 不重跑 B 站；不实现 Run Frame/Grant/Boot。
 - 不评价指标质量本身（R-3 边界）。
+
+## 7. Stage 10 修复方案（基于 v1.1 复审）
+
+### W1 门顺序与失败分级
+
+- **目标**：软判官不再先否决硬证据；每次失败有可机读 `exit_class`。
+- **改动面**：`_code_generation.py` 的 `_execute_code_generation` 拆为四段（硬结构 → probe → metric contract → alignment）；新增 `gate_report.json`（每门 status/reason/anchor）；alignment 块移到 probe/metric 之后；`StageResult` 增加可选 `exit_class`；`executor._call_with_retries` 只对 `infra/server/capacity` 重试，`alignment_quality/probe_contract/metric_invalid/policy_denied` 不整阶段重试。
+- **验收**：E5（v3 重放时 probe/metric 必须执行）；alignment 失败不再产生 2 次重生成 + 3 次整阶段重试。
+- **回滚**：`stage10_gate_order_v2` 开关，默认关；开启后新顺序生效。
+
+### W2 指标契约与静默失败
+
+- **目标**：杜绝“所有门全绿、metric=0”。
+- **改动面**：新增 `pipeline/metric_contract.py`（finite/range/direction/n_eval/baseline/source/non_degenerate）；新增 `pipeline/metric_scan.py`（AST 扫描 main.py 中围绕指标计算的宽泛 `except: return 0.0/pass`）；main.py prompt 增 `METRICS_JSON:`（metric/value/n_eval/per_condition/source）；`evaluate_stage10_evidence` 调契约。
+- **规则**：`source=fallback` 且 value=0 直接拒绝；合法 0 需 `n_eval>0`、baseline 也为 0、canary 非 0；`n_eval` 与 per-condition 数不一致拒绝。
+- **验收**：E4（3 个静默失败 3/3 拒绝，合法 0 放行）。
+- **回滚**：`metric_contract=warn` 模式，只记 `metric_invalid` 不阻断。
+
+### W3 Alignment 校准
+
+- **目标**：把 LLM 判官从硬门降为可校准软信号。
+- **改动面**：新增 `pipeline/stage10_alignment.py`：`hard_checks(topic, files, blueprint)`（技术名/符号/条件数/核心调用）+ `judge(evidence, reviewer_llm)`（评分表、证据锚点、`aligned/misaligned/unknown`）；使用 `build_reviewer_llm`（非生成模型）；输入含 `get_dataset`/`train_model`/monitor hooks 的函数体；记录 prompt/response sha。
+- **验收**：E1 在 20 个标注产物上 FPR ≤10%、FNR ≤20%、unknown ≤20% 才允许作为硬门；否则保持 warning。
+- **回滚**：`alignment_judge=warn`（默认）。
+
+### W4 Probe 三层与输入协商
+
+- **目标**：hard_fail 才阻断；soft/unknown 记录不误杀。
+- **改动面**：`ProbeResult` 增 `layer`；`_check_scores` 常数/小样本降 `soft_warn`；monitor 调用前尝试 `build_monitor_inputs(config, ds, model)` 或声明键，缺失则 `unknown`；`ModuleNotFoundError.name` 可选依赖白名单；新增变异套件（10 缺陷）与误报套件（5 合法变体）。
+- **验收**：E2 10/10 捕获；E3 0 误报。
+- **回滚**：`probe_layer=legacy` 回到硬失败语义。
+
+### W5 B 站 boot/lease/orphan
+
+- **目标**：kill 后状态可判定；PID 复用不误判；部署不再盲等 TTL。
+- **改动面**：新增 `runtime/boot.py`（boot_id、pid_start_time、exe_sha256、阶段链、ready_proof）；`lease.py` 增 `boot_id/pid_start_time`；`supervisor._clear_stale_lease` 用 boot 身份；新增 reconciler（到期 running frames → `orphaned`）；`pending_ops` 清理队列；B 站 `stop` 改 SIGTERM + 等 `clean_shutdown`，`start` 等 `ready_proof`。
+- **验收**：R1 `kill -9` → `orphaned`；R3 端口通但 boot_id 不符 → UNKNOWN；R9 PID 复用 → UNKNOWN；R4 优雅退出 `dirty=false`。
+- **回滚**：`boot_proof=warn` 只记录不阻断；保留 TTL 兜底。
+
+### W6 Frame/证据链
+
+- **目标**：报告可由事件独立复算；重复 attempt 幂等。
+- **改动面**：新增 `runtime/frame.py`；每 stage attempt 写 `run_frame.json` + `frame_events.jsonl`（`prev_sha256` 链）；`fold(events)` 生成 `status/exit_class/usage/cost/artifacts`；`(root_frame_id, attempt)` 唯一；终态粘性；事件上限（警告 10k/10MB，硬轮转 20k/20MB）。
+- **验收**：F2 空产物 `[]`；F4 重复落库幂等；F9 改 1 字节 `head_sha256` 失败；F10 终态不可覆盖。
+- **回滚**：`run_frame=off`，仅保留现有 JSONL。
+
+## 8. 验收矩阵
+
+| 工作流 | 红用例 | 成功指标 | 门禁 |
+|---|---|---|---|
+| W1 | E5 + 重复 attempt | alignment_quality 不再整阶段重试；gate_report 四门状态齐全 | step-gate + 定向测试 |
+| W2 | E4 | 3/3 静默失败拒绝；合法 0 放行 | metric_contract 测试 |
+| W3 | E1 | FPR ≤10%、FNR ≤20%、unknown ≤20% | 校准报告 + 人工抽检 |
+| W4 | E2/E3 | 10/10 捕获；0 误报 | 变异/误报套件 |
+| W5 | R1/R3/R4/R9 | orphaned/UNKNOWN 正确；ready_proof 可验 | B 站演练 |
+| W6 | F2/F4/F9/F10 | 报告可复算；重复幂等；链校验通过 | frame 测试 |
+
+## 9. 风险与回滚
+
+| 风险 | 缓解 | 回滚 |
+|---|---|---|
+| 移动 alignment 后劣质代码进入 probe/metric | W1 先开 `gate_order_v2` 的 report-only；硬结构仍在前 | 关闭开关 |
+| metric contract 误杀合法 0 | baseline/canary 双条件；先 warn 一周 | `metric_contract=warn` |
+| 判官校准样本小 | E1 未达标不做硬门；记录 unknown | `alignment_judge=warn` |
+| probe unknown 掩盖真实缺陷 | 统计 unknown 率并人工抽检；unknown 不静默 | `probe_layer=legacy` |
+| boot 改造影响部署 | 先 warn 双写；B 站脚本灰度 | `boot_proof=warn` |
+| 事件日志膨胀 | 按 stage attempt 分帧；上限+快照 | `run_frame=off` |
