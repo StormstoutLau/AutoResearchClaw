@@ -307,11 +307,25 @@ def _runtime_begin(run_dir: Path, run_id: str, payload: dict) -> tuple[object, o
     try:
         from researchclaw.runtime.lease import acquire
         from researchclaw.runtime.event_log import EventLog
+        from researchclaw.runtime.orphan import reconcile_orphans
+        from researchclaw.runtime.ready import write_ready_proof
     except Exception:  # noqa: BLE001 - runtime layer missing is a hard error at import time
         raise
+    # P-251 (W5): record a stale lease as orphaned before a new worker tries
+    # to take it over.  Reconciliation never rewrites StageStatus.
+    try:
+        reconcile_orphans(run_dir)
+    except Exception:  # noqa: BLE001 - diagnostic only
+        logger.debug("orphan reconciliation skipped", exc_info=True)
     lease = acquire(run_dir, ttl=600)
     log = EventLog(run_dir, run_id, fencing=lease.fencing)
     _ACTIVE_EVENT_LOGS[run_id] = log
+    # P-251 (W5): a port being open is not a ready proof; the worker writes
+    # this only after the lease is held and the runtime is initialized.
+    try:
+        write_ready_proof(run_dir, stage=0, attempt=1)
+    except Exception:  # noqa: BLE001 - ready proof is diagnostic
+        logger.debug("ready proof write skipped", exc_info=True)
     # R-3（P-030）：长 Stage 会超过租约 TTL，必须后台续期，否则可被第二写者接管。
     try:
         from researchclaw.runtime.lease import LeaseKeeper

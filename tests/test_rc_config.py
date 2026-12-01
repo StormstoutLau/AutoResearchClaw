@@ -328,6 +328,50 @@ def test_experiment_config_probe_min_samples_is_configurable():
     assert _parse_experiment_config({"probe_min_samples": 0}).probe_min_samples == 1
 
 
+def test_experiment_config_stage10_gate_switches_are_configurable():
+    from researchclaw.config import _parse_experiment_config
+
+    defaults = ExperimentConfig()
+    assert defaults.stage10_gate_order_v2 is True
+    assert defaults.stage10_metric_contract is True
+    assert (
+        _parse_experiment_config({"stage10_gate_order_v2": False}).stage10_gate_order_v2
+        is False
+    )
+    assert (
+        _parse_experiment_config({"stage10_metric_contract": False}).stage10_metric_contract
+        is False
+    )
+
+
+def test_experiment_config_alignment_judge_is_configurable():
+    from researchclaw.config import _parse_experiment_config
+
+    assert ExperimentConfig().stage10_alignment_judge == "warn"
+    assert (
+        _parse_experiment_config({"stage10_alignment_judge": "hard"}).stage10_alignment_judge
+        == "hard"
+    )
+    assert (
+        _parse_experiment_config({"stage10_alignment_judge": "bogus"}).stage10_alignment_judge
+        == "warn"
+    )
+
+
+def test_experiment_config_probe_layers_is_configurable():
+    from researchclaw.config import _parse_experiment_config
+
+    assert ExperimentConfig().stage10_probe_layers == "v1"
+    assert (
+        _parse_experiment_config({"stage10_probe_layers": "v2"}).stage10_probe_layers
+        == "v2"
+    )
+    assert (
+        _parse_experiment_config({"stage10_probe_layers": "bogus"}).stage10_probe_layers
+        == "v1"
+    )
+
+
 def test_sandbox_config_defaults_match_expected_values():
     from researchclaw.config import DEFAULT_PYTHON_PATH
 

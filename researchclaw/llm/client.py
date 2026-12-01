@@ -516,18 +516,41 @@ class LLMClient:
         """Write ``budget_exhausted`` when a run context exists; never blocks."""
         try:
             from researchclaw.cost_tracker import get_global_tracker
-            from researchclaw.runtime.event_log import EventLog
 
             tracker = get_global_tracker()
             if tracker.run_dir is None or not tracker.run_id:
                 return
-            EventLog(tracker.run_dir, tracker.run_id).append(
-                "budget_exhausted",
-                {
-                    "budget_usd": float(self.config.run_budget_usd),
-                    "spent_usd": float(tracker.total_cost_usd),
-                    "error": str(exc),
-                },
+            payload = {
+                "budget_usd": float(self.config.run_budget_usd),
+                "spent_usd": float(tracker.total_cost_usd),
+                "error": str(exc),
+            }
+            # P-251 review fix (C-14): reuse the worker's own EventLog when
+            # one is active so seq/fencing stay consistent; a second instance
+            # would chain from a stale tail.
+            log = None
+            try:
+                from researchclaw.pipeline import runner as _runner
+
+                log = _runner._ACTIVE_EVENT_LOGS.get(tracker.run_id)
+            except Exception:  # noqa: BLE001 - runner may not be loaded
+                log = None
+            if log is not None:
+                log.append("budget_exhausted", payload)
+                return
+            fencing = 0
+            try:
+                from researchclaw.runtime.lease import read_lease
+
+                lease = read_lease(tracker.run_dir)
+                if lease is not None:
+                    fencing = lease.fencing
+            except Exception:  # noqa: BLE001
+                fencing = 0
+            from researchclaw.runtime.event_log import EventLog
+
+            EventLog(tracker.run_dir, tracker.run_id, fencing=fencing).append(
+                "budget_exhausted", payload,
             )
         except Exception as exc:  # noqa: BLE001 - accounting must not mask the block
             logger.debug("budget_exhausted event skipped: %s", exc)

@@ -139,6 +139,7 @@ from researchclaw.pipeline.stage_impls._experiment_design import (  # noqa: E402
 from researchclaw.pipeline.stage_impls._code_generation import (  # noqa: E402
     _execute_code_generation,
 )
+from researchclaw.pipeline.stage10_gates import should_retry  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Stages 11-13 (extracted to stage_impls/_execution.py)
@@ -617,6 +618,12 @@ def _call_with_retries(call: Callable[[], StageResult], max_retries: int, stage:
     for attempt in range(attempts):
         result = call()
         if result.status is not StageStatus.FAILED:
+            return result
+        if not should_retry(result.exit_class):
+            logger.warning(
+                "Stage %s failed with exit_class=%s — not retrying",
+                stage.name, result.exit_class,
+            )
             return result
         if attempt + 1 < attempts:
             logger.warning(

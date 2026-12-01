@@ -155,6 +155,48 @@ class TestStage12HardGuards:
         sr = self._call_experiment_run(stage_dir, run_dir, cfg, result)
         assert sr.status == StageStatus.FAILED
 
+    def test_zero_higher_metric_is_rejected_by_contract(
+        self, stage_dir: Path, run_dir: Path,
+    ) -> None:
+        """P-247 W2: a zero metric for a higher-is-better target is unverified."""
+        cfg = _make_config()
+        cfg.experiment.metric_direction = "maximize"
+        result = MagicMock()
+        result.returncode = 0
+        result.timed_out = False
+        result.metrics = {"accuracy": 0.0}
+        result.stdout = "Training complete"
+        result.stderr = ""
+        result.elapsed_sec = 120.0
+
+        sr = self._call_experiment_run(stage_dir, run_dir, cfg, result)
+        assert sr.status == StageStatus.FAILED
+        assert sr.exit_class == "metric_invalid"
+        assert "Metric contract failed" in (sr.error or "")
+        assert (stage_dir / "metric_contract.json").exists()
+
+    def test_legal_zero_metric_passes_contract(
+        self, stage_dir: Path, run_dir: Path,
+    ) -> None:
+        """P-247 W2: zero with a zero baseline is a real result, not a failure."""
+        cfg = _make_config()
+        cfg.experiment.metric_direction = "minimize"
+        project = stage_dir / "runs" / "sandbox" / "_project"
+        project.mkdir(parents=True)
+        (project / "results.json").write_text(
+            json.dumps({"baseline": 0.0, "n_eval": 3}), encoding="utf-8",
+        )
+        result = MagicMock()
+        result.returncode = 0
+        result.timed_out = False
+        result.metrics = {"accuracy": 0.0}
+        result.stdout = "Training complete"
+        result.stderr = ""
+        result.elapsed_sec = 120.0
+
+        sr = self._call_experiment_run(stage_dir, run_dir, cfg, result)
+        assert sr.status == StageStatus.DONE
+
 
 # ---------------------------------------------------------------------------
 # Test: Stage 20 hard guard (VerifiedRegistry zero values)
