@@ -23,7 +23,7 @@ upstream: arc-stage10-alignment-calib-e1-IMPLEMENTATION
 | C-7 | 结果产物 | `probes/e1-hard-baseline.json` 含指标与逐 case 行 | ✅ |
 | C-8 | 运行时零改动 | 未改 alignment 逻辑/默认开关；`stage10_alignment_judge` 仍 `warn` | ✅ |
 | C-9 | 定向测试 | 新增 6 passed；alignment 回归 18 passed | ✅ |
-| C-10 | 真实 judge 校准 | 本机无 reviewer 端点，待配置后重跑 | ⏳ |
+| C-10 | 真实 judge 校准 | Nemotron 3 Ultra (nvidia/nemotron-3-ultra-550b-a55b) 通过 OpenRouter 校准通过：FPR=0%、FNR=5.88%、unknown=10%、`e1_eligible=true` | ✅ |
 
 ## 2. 门禁
 
