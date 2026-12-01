@@ -24,6 +24,7 @@ upstream: arc-stage10-integration-probe-RESEARCH
 | D-8 | 失败只做**一轮**修复：取 `result.files` 中第一个在 `files` 里的文件，走 `code_repair`，编译通过后写回并重探针一次 | 无限重试 / 多文件全改 | 与 P-226 stop-loss 一致；避免大范围重写 |
 | D-9 | 模块导入失败按硬失败（`import_modules`） | 视为环境 warning | 不可导入的交付模块完全未被验证 |
 | D-10 | 无 `llm` 或无候选文件时不做修复，直接失败 | 跳过探针 / 放行 | 宁可 fail loudly |
+| D-11 | 训练入口缺失（P-241 D-5 边界）：无 `train_model`/`fit_model`/`train` 时，`train` 失败返回 `training`/`models` 等候选并做一轮修复（要求新增 `train_model(config, ds)`，可委托类式 `Trainer`/模型类）；仍缺失才失败 | 反射构造 `Trainer`/模型（猜参） | 类式训练 API 合法；猜参会重演 C-3，且 `Trainer.train(model, loader)` 无法从数据集直接推出 |
 
 ## 2. 接口
 
@@ -45,7 +46,6 @@ def write_probe_report(stage_dir: Path, result: ProbeResult) -> Path: ...
 ```
 
 探针脚本输出单行 JSON：`{ok, failed_step, error, steps, files, elapsed_sec}`；`files` 是修复候选（数据模块 / 训练模块 / 失败 monitor 的定义模块）。
-
 ## 3. 行为
 
 ```text
@@ -78,3 +78,4 @@ smoke ok
 | A-8 | 探针不写项目目录；总耗时 ≤180s |
 | A-9 | 失败/成功都写 `integration_probe.json` |
 | A-10 | 超时 → `failed_step=timeout`，不抛异常 |
+| A-11 | 无白名单训练入口 → `train` 且 `files` 含 `models.py`/`training.py` 候选，进入一轮修复 |

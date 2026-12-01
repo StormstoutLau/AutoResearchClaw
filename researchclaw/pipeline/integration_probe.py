@@ -344,6 +344,33 @@ def _data_candidates(project, modules):
     return preferred or others
 
 
+def _train_candidates(project, modules):
+    """Files that may host a missing training entry (D-5 fail-with-repair)."""
+    preferred = []
+    others = []
+    for path in sorted(project.glob("*.py")):
+        if path.name == "main.py":
+            continue
+        module = modules.get(path.stem)
+        if module is None or isinstance(module, Exception):
+            continue
+        if path.stem in ("training", "train", "models", "model", "fit"):
+            preferred.append(path.name)
+            continue
+        if any(
+            isinstance(value, type)
+            and (
+                callable(getattr(value, "forward", None))
+                or callable(getattr(value, "train", None))
+            )
+            for value in vars(module).values()
+        ):
+            preferred.append(path.name)
+        else:
+            others.append(path.name)
+    return preferred or others
+
+
 def run(project, min_samples):
     started_all = time.time()
     steps = []
@@ -407,10 +434,20 @@ def run(project, min_samples):
 
     started = time.time()
     train_fn = None
+    train_name, train_fn = _find_train(modules)
+    if train_name is None:
+        message = "no white-listed training entry found"
+        steps.append({
+            "step": "train",
+            "ok": False,
+            "error": message,
+            "elapsed_sec": _elapsed(started),
+        })
+        return _result(
+            False, "train", steps, message,
+            _train_candidates(project, modules), started_all,
+        )
     try:
-        train_name, train_fn = _find_train(modules)
-        if train_name is None:
-            raise AssertionError("no white-listed training entry found")
         count, varargs = _positional_count(train_fn)
         if count >= 2 or varargs:
             trained = train_fn(config, ds)

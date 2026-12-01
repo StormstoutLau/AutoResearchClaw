@@ -130,6 +130,21 @@ def train_model(config, dataset):
     assert "models.py" in result.files
 
 
+def test_missing_train_entry_reports_train_with_candidates(tmp_path: Path) -> None:
+    models = '''
+class Model:
+    def forward(self, x):
+        return x
+'''
+    root = _write_project(tmp_path / "exp", models=models)
+
+    result = run_probe(root)
+
+    assert result.ok is False
+    assert result.failed_step == "train"
+    assert "models.py" in result.files
+
+
 def test_monitor_requiring_window_fails(tmp_path: Path) -> None:
     monitors = '''
 class WindowMonitor:

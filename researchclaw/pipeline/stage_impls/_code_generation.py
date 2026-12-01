@@ -3100,7 +3100,19 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     "Mapping with 'X' (2-D array, T>=64 rows), 'y_next' (length T) "
                     "and optional boolean 'cal_mask'/'test_mask'. Keep any existing "
                     "class-based pipeline intact; the wrapper may delegate to it. "
-                    "Do not modify main.py."
+                    "Also, if no module-level `train_model`/`fit_model`/`train` "
+                    "exists anywhere, add `train_model(config, dataset)` in the "
+                    "same file returning a model with `forward()` (or "
+                    "`(model, history)`); it may delegate to existing Trainer or "
+                    "model classes. Do not modify main.py."
+                )
+            elif _probe.failed_step == "train":
+                _probe_issues += (
+                    "\n\nNo module-level training entry matched the probe "
+                    f"whitelist. In {_probe_target}, add `train_model(config, "
+                    "dataset)` (or fit_model/train) that returns a model with "
+                    "`forward()` (or `(model, history)`); it may delegate to "
+                    "existing Trainer or model classes. Do not modify main.py."
                 )
             if _probe_tb:
                 _probe_issues += "\n\n" + _probe_tb
