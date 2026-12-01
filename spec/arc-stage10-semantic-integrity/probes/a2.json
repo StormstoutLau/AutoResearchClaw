@@ -1,0 +1,30 @@
+{
+  "ok": false,
+  "failed_step": "train",
+  "steps": [
+    {
+      "step": "import_modules",
+      "ok": true,
+      "elapsed_sec": 0.029850482940673828
+    },
+    {
+      "step": "data:get_dataset",
+      "ok": true,
+      "elapsed_sec": 0.013641119003295898
+    },
+    {
+      "step": "dataset_shape",
+      "ok": true,
+      "elapsed_sec": 1.1920928955078125e-05
+    },
+    {
+      "step": "train",
+      "ok": false,
+      "error": "ValueError: matmul: Input operand 1 has a mismatch in its core dimension 0, with gufunc signature (n?,k),(k,m?)->(n?,m?) (size 1 is different from 16)",
+      "traceback": "Traceback (most recent call last):\n  File \"/home/scott-lau/p241_probe.py\", line 261, in run\n    train_name, trained = _train(modules, config, ds)\n                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/scott-lau/p241_probe.py\", line 126, in _train\n    return name, fn(config, dataset)\n                 ^^^^^^^^^^^^^^^^^^^\n  File \"/tmp/p241_a2/models.py\", line 207, in train_model\n    hidden, pred, cache, tau = _forward_with_params(model, params, readout, xb)\n                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/tmp/p241_a2/models.py\", line 139, in _forward_with_params\n    pred = _matmul(z, readout_params[\"W\"][None, :]) + readout_params[\"b\"][0, 0]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/tmp/p241_a2/models.py\", line 16, in _matmul\n    return np.matmul(a, b)\n           ^^^^^^^^^^^^^^^\nValueError: matmul: Input operand 1 has a mismatch in its core dimension 0, with gufunc signature (n?,k),(k,m?)->(n?,m?) (size 1 is different from 16)\n",
+      "elapsed_sec": 0.001012563705444336
+    }
+  ],
+  "error": "ValueError: matmul: Input operand 1 has a mismatch in its core dimension 0, with gufunc signature (n?,k),(k,m?)->(n?,m?) (size 1 is different from 16)",
+  "elapsed_sec": 0.001
+}

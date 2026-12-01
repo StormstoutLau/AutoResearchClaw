@@ -1,0 +1,33 @@
+{
+  "ok": true,
+  "failed_step": null,
+  "steps": [
+    {
+      "step": "import_modules",
+      "ok": true,
+      "elapsed_sec": 0.029158353805541992
+    },
+    {
+      "step": "data:get_dataset",
+      "ok": true,
+      "elapsed_sec": 0.00555109977722168
+    },
+    {
+      "step": "dataset_shape",
+      "ok": true,
+      "elapsed_sec": 3.4332275390625e-05
+    },
+    {
+      "step": "train:train_model",
+      "ok": true,
+      "elapsed_sec": 4.5299530029296875e-06
+    },
+    {
+      "step": "monitors",
+      "ok": true,
+      "skipped": "no monitor classes"
+    }
+  ],
+  "error": null,
+  "elapsed_sec": 0.035
+}
