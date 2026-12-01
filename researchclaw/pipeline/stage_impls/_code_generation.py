@@ -60,6 +60,7 @@ from researchclaw.pipeline.entrypoint_contract import (
     synthesize_entrypoint,
 )
 from researchclaw.pipeline.integration_probe import (
+    repair_issues as _probe_repair_issues,
     run_probe,
     write_probe_report,
 )
@@ -243,6 +244,19 @@ def _request_repair_response(
             llm, system, user, max_tokens=max(32768, int(max_tokens)),
         )
     return resp
+
+
+def _probe_repair_code(content: str, target: str) -> str:
+    """P-243 (H-4): accept only the block named for *target*.
+
+    The bare ``_extract_code_block`` fallback could write another file's first
+    fence into the target when the reply named the wrong file.  Ambiguous
+    replies now skip the repair instead of corrupting the target.
+    """
+    block = _extract_named_block(content, target)
+    if isinstance(block, str) and block.strip():
+        return block
+    return ""
 
 
 def _contract_issues(
@@ -3080,42 +3094,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             (name for name in _probe.files if name in files), None
         )
         if llm is not None and _probe_target is not None:
-            _probe_tb = next(
-                (
-                    step.get("traceback", "")
-                    for step in reversed(_probe.steps)
-                    if not step.get("ok", True)
-                ),
-                "",
-            )
-            _probe_issues = (
-                f"Integration probe failed at step "
-                f"'{_probe.failed_step}': {_probe.error}"
-            )
-            if _probe.failed_step == "data_entry":
-                _probe_issues += (
-                    "\n\nNo module-level data entry matched the probe whitelist. "
-                    f"In {_probe_target}, add a module-level `get_dataset(config)` "
-                    "(or load_dataset/make_dataset/build_dataset) that returns a "
-                    "Mapping with 'X' (2-D array, T>=64 rows), 'y_next' (length T) "
-                    "and optional boolean 'cal_mask'/'test_mask'. Keep any existing "
-                    "class-based pipeline intact; the wrapper may delegate to it. "
-                    "Also, if no module-level `train_model`/`fit_model`/`train` "
-                    "exists anywhere, add `train_model(config, dataset)` in the "
-                    "same file returning a model with `forward()` (or "
-                    "`(model, history)`); it may delegate to existing Trainer or "
-                    "model classes. Do not modify main.py."
-                )
-            elif _probe.failed_step == "train":
-                _probe_issues += (
-                    "\n\nNo module-level training entry matched the probe "
-                    f"whitelist. In {_probe_target}, add `train_model(config, "
-                    "dataset)` (or fit_model/train) that returns a model with "
-                    "`forward()` (or `(model, history)`); it may delegate to "
-                    "existing Trainer or model classes. Do not modify main.py."
-                )
-            if _probe_tb:
-                _probe_issues += "\n\n" + _probe_tb
+            # P-243 (H-1): the train contract guidance is only added for a
+            # missing entry; a runtime exception keeps its own error text.
+            _probe_issues = _probe_repair_issues(_probe, _probe_target)
             _probe_ctx = "\n\n".join(
                 f"```filename:{_name}\n{_code}\n```"
                 for _name, _code in files.items()
@@ -3126,13 +3107,23 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 issues_text=_probe_issues,
                 all_files_ctx=_probe_ctx,
             )
-            _probe_resp = _chat_with_prompt(
+            # P-243 (H-2): whole-file repairs can truncate; reuse the B-28
+            # retry (escalates to 32768) instead of a bare chat call.
+            _probe_resp = _request_repair_response(
                 llm, _probe_prompt.system, _probe_prompt.user,
+                max_tokens=_code_max_tokens,
             )
-            _probe_fixed = (
-                _extract_named_block(_probe_resp.content, _probe_target)
-                or _extract_code_block(_probe_resp.content)
+            # P-243 (H-4): never fall back to an arbitrary first fence — an
+            # ambiguous reply skips this repair round rather than corrupting
+            # the target file.
+            _probe_fixed = _probe_repair_code(
+                _probe_resp.content, _probe_target,
             )
+            if not _probe_fixed:
+                logger.warning(
+                    "Stage 10: probe repair reply has no block for %s — "
+                    "skipping repair", _probe_target,
+                )
             if _probe_fixed.strip():
                 try:
                     compile(_probe_fixed, _probe_target, "exec")
