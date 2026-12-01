@@ -343,6 +343,24 @@ def test_repair_issues_train_runtime_error_keeps_its_own_text() -> None:
     assert "Traceback" in text
 
 
+def test_repair_issues_recurrent_cell_dimension_hint() -> None:
+    result = ProbeResult(
+        ok=False,
+        failed_step="train",
+        error=(
+            "RuntimeError: input has inconsistent input_size: "
+            "got 16 expected 4"
+        ),
+        steps=[{"step": "train", "ok": False}],
+    )
+
+    text = repair_issues(result, "models.py")
+
+    assert "GRUCell" in text
+    assert "hidden_dim" in text
+    assert "No module-level training entry" not in text
+
+
 def test_repair_issues_missing_train_entry_requests_contract() -> None:
     result = ProbeResult(
         ok=False,

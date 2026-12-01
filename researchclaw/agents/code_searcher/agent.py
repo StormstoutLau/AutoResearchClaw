@@ -188,12 +188,18 @@ class CodeSearchAgent:
 
         # 4. Search GitHub code (use remaining queries)
         code_snippets: list[str] = []
-        for query in queries[1:self._max_code_searches + 1]:
-            try:
-                snippets = self._github.search_code(query, max_results=5)
-                result.snippets_found.extend(snippets)
-            except Exception:
-                logger.warning("Code search failed for query: %s", query)
+        if not self._github.has_token:
+            logger.info(
+                "Skipping GitHub code search: GITHUB_TOKEN is not set "
+                "(code search requires authentication)."
+            )
+        else:
+            for query in queries[1:self._max_code_searches + 1]:
+                try:
+                    snippets = self._github.search_code(query, max_results=5)
+                    result.snippets_found.extend(snippets)
+                except Exception:
+                    logger.warning("Code search failed for query: %s", query)
 
         # 5. Read key files from top repos
         for repo in result.repos_found[:self._max_repos]:
