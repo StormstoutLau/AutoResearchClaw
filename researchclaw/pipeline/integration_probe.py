@@ -89,36 +89,71 @@ def _classify_failure(
 
 # P-243 (H-1): only the missing-entry failure may be described as "no
 # module-level entry"; a runtime exception from an existing entry must keep its
-# own error text.  The probe uses this exact message for the missing case.
+# own error text.  The probe uses these exact messages for the missing cases.
 MISSING_TRAIN_ENTRY = "no white-listed training entry found"
+MISSING_DATA_ENTRY = "no white-listed data entry found"
+
+# P-260 v1.1 review: generated code sometimes assumes a config field that
+# config.py never declares (the B-station run read ``config.data.input_dim``
+# inside a ``dataset.get`` default argument, which Python evaluates eagerly).
+# The same speculation can surface from ``get_dataset`` (reported at
+# ``data_entry``) or from ``train_model`` (reported at ``train``), so the
+# hint must fire for both steps.
+_ATTR_ERROR_RE = re.compile(r"has no attribute '(\w+)'")
+
+
+def _config_field_hint(attr: str) -> str:
+    """Repair guidance for a speculative config-field lookup (P-260)."""
+    return (
+        f"\n\nConfig field mismatch: the code reads a config field "
+        f"('{attr}') that config.py does not declare. Do not read "
+        "speculative fields such as `config.data.input_dim`; only use "
+        "fields declared in config.py. Derive the feature dimension from "
+        "`dataset['X'].shape[1]` and use 1 or a declared config field only "
+        "as a fallback. Never put a speculative `config...` lookup in a "
+        "`dataset.get(..., default)` argument because the default is "
+        "evaluated eagerly."
+    )
 
 
 def repair_issues(result: ProbeResult, target: str) -> str:
     """Build the ``code_repair`` issue text for one probe failure.
 
-    H-1: ``failed_step == "train"`` has two meanings — no whitelisted entry,
-    and an existing entry that raised.  The contract guidance is only valid for
-    the former; otherwise the model is told to add a duplicate entry instead of
-    fixing the runtime error.  Traceback is appended for both.
+    H-1: ``failed_step == "train"`` and ``failed_step == "data_entry"`` each
+    have two meanings — no whitelisted entry, and an existing entry that
+    raised.  The contract guidance is only valid for the former; otherwise the
+    model is told to add a duplicate entry instead of fixing the runtime
+    error.  Traceback is appended for both.
     """
     issues = (
         f"Integration probe failed at step "
         f"'{result.failed_step}': {result.error}"
     )
+    attr_match = _ATTR_ERROR_RE.search(result.error)
+    config_field_error = (
+        attr_match is not None and "config" in result.error.lower()
+    )
     if result.failed_step == "data_entry":
-        issues += (
-            "\n\nNo module-level data entry matched the probe whitelist. "
-            f"In {target}, add a module-level `get_dataset(config)` "
-            "(or load_dataset/make_dataset/build_dataset) that returns a "
-            "Mapping with 'X' (2-D array, T>=64 rows), 'y_next' (length T) "
-            "and optional boolean 'cal_mask'/'test_mask'. Keep any existing "
-            "class-based pipeline intact; the wrapper may delegate to it. "
-            "Also, if no module-level `train_model`/`fit_model`/`train` "
-            "exists anywhere, add `train_model(config, dataset)` in the "
-            "same file returning a model with `forward()` (or "
-            "`(model, history)`); it may delegate to existing Trainer or "
-            "model classes. Do not modify main.py."
-        )
+        if config_field_error:
+            # P-260 v1.1 review: a speculative config lookup inside
+            # ``get_dataset`` surfaces here; the whitelist text below would
+            # tell the model to add an entry that already exists (H-1).
+            issues += _config_field_hint(attr_match.group(1))
+        elif MISSING_DATA_ENTRY in result.error or not result.error:
+            issues += (
+                "\n\nNo module-level data entry matched the probe whitelist. "
+                f"In {target}, add a module-level `get_dataset(config)` "
+                "(or load_dataset/make_dataset/build_dataset) that returns a "
+                "Mapping with 'X' (2-D array, T>=64 rows), 'y_next' (length T) "
+                "and optional boolean 'cal_mask'/'test_mask'. Keep any existing "
+                "class-based pipeline intact; the wrapper may delegate to it. "
+                "Also, if no module-level `train_model`/`fit_model`/`train` "
+                "exists anywhere, add `train_model(config, dataset)` in the "
+                "same file returning a model with `forward()` (or "
+                "`(model, history)`); it may delegate to existing Trainer or "
+                "model classes. Do not modify main.py."
+            )
+        # else: an existing data entry raised — keep its own error text (H-1).
     elif (
         result.failed_step == "train"
         and result.error.startswith(MISSING_TRAIN_ENTRY)
@@ -130,6 +165,12 @@ def repair_issues(result: ProbeResult, target: str) -> str:
             "`forward()` (or `(model, history)`); it may delegate to "
             "existing Trainer or model classes. Do not modify main.py."
         )
+    elif result.failed_step == "train" and config_field_error:
+        # P-260: generated training code sometimes assumes a config field that
+        # config.py never declares.  The default argument in
+        # ``dataset.get('X', np.zeros((0, config.data.input_dim)))`` is
+        # evaluated eagerly, so the lookup fails even when 'X' exists.
+        issues += _config_field_hint(attr_match.group(1))
     elif (
         result.failed_step == "train"
         and "inconsistent input_size" in result.error

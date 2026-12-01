@@ -353,7 +353,9 @@ def ensure_data_entry_contract(blueprint: dict[str, Any]) -> bool:
         "signature": "(config) -> dict",
         "pseudocode": (
             "1. Build or load the dataset from config; use a deterministic "
-            "synthetic fallback when external data is unavailable.\n"
+            "synthetic fallback when external data is unavailable. Only use "
+            "fields declared in config.py — never speculative fields such as "
+            "`config.data.input_dim`.\n"
             "2. Return a mapping with 'X' (2-D array, shape [T, F]) and "
             "'y_next' (length T); T must satisfy the probe minimum.\n"
             "3. Optionally include 'cal_mask' and 'test_mask' (bool arrays of "
@@ -435,7 +437,8 @@ def ensure_train_entry_contract(blueprint: dict[str, Any]) -> bool:
             "from this project when available.\n"
             "2. Infer the input feature dimension from dataset['X'].shape[1] "
             "and construct the model with that input size; never hardcode a "
-            "feature count from config.\n"
+            "feature count from config. Do not read `config.data.input_dim`; "
+            "only use fields declared in config.py.\n"
             "3. Train it on dataset['X'] and dataset['y_next'] using config "
             "(short deterministic run; never leave an untrained stub).\n"
             "4. Return (model, history), where model.forward(x) is callable.\n"

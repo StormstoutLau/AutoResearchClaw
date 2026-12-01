@@ -343,6 +343,25 @@ def test_repair_issues_train_runtime_error_keeps_its_own_text() -> None:
     assert "Traceback" in text
 
 
+def test_repair_issues_missing_config_input_dim_hint() -> None:
+    result = ProbeResult(
+        ok=False,
+        failed_step="train",
+        error=(
+            "AttributeError: 'DataConfig' object has no attribute "
+            "'input_dim'"
+        ),
+        steps=[{"step": "train", "ok": False}],
+    )
+
+    text = repair_issues(result, "models.py")
+
+    assert "config.data.input_dim" in text
+    assert "dataset['X'].shape[1]" in text
+    assert "evaluated eagerly" in text
+    assert "No module-level training entry" not in text
+
+
 def test_repair_issues_recurrent_cell_dimension_hint() -> None:
     result = ProbeResult(
         ok=False,
@@ -359,6 +378,45 @@ def test_repair_issues_recurrent_cell_dimension_hint() -> None:
     assert "GRUCell" in text
     assert "hidden_dim" in text
     assert "No module-level training entry" not in text
+
+
+def test_repair_issues_data_entry_runtime_error_keeps_its_own_text() -> None:
+    """P-260 v1.1 review: an entry that raised must not get whitelist text."""
+    result = ProbeResult(
+        ok=False,
+        failed_step="data_entry",
+        error=(
+            "get_dataset: AttributeError: 'DataConfig' object has no "
+            "attribute 'window_stride'"
+        ),
+        steps=[{"step": "data_entry", "ok": False}],
+    )
+
+    text = repair_issues(result, "data.py")
+
+    assert "No module-level data entry matched" not in text
+    assert "window_stride" in text
+    assert "declared in config.py" in text
+
+
+def test_repair_issues_data_entry_config_input_dim_hint() -> None:
+    """The eager-default config speculation also fires on the data path."""
+    result = ProbeResult(
+        ok=False,
+        failed_step="data_entry",
+        error=(
+            "get_dataset: AttributeError: 'DataConfig' object has no "
+            "attribute 'input_dim'"
+        ),
+        steps=[{"step": "data_entry", "ok": False}],
+    )
+
+    text = repair_issues(result, "data.py")
+
+    assert "config.data.input_dim" in text
+    assert "dataset['X'].shape[1]" in text
+    assert "evaluated eagerly" in text
+    assert "No module-level data entry matched" not in text
 
 
 def test_repair_issues_missing_train_entry_requests_contract() -> None:
