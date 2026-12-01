@@ -137,6 +137,7 @@ class EventLog:
         max_run_events: int = DEFAULT_MAX_RUN_EVENTS,
         fsync: bool = True,
         fencing: int = 0,
+        read_only: bool = False,
     ) -> None:
         self.run_dir = Path(run_dir)
         self.run_id = run_id
@@ -146,9 +147,22 @@ class EventLog:
         self.max_run_events = max_run_events
         self.fsync = fsync
         self.fencing = fencing
+        self.read_only = read_only
+        # P-251 review fix (C-14): the floor must include the fencing token
+        # recorded on the lease, so a stale writer cannot re-open a log with
+        # its own lower token after a takeover.
         self._max_fencing = int(fencing)
+        if not read_only:
+            try:
+                from researchclaw.runtime.lease import read_lease
+                lease = read_lease(self.run_dir)
+                if lease is not None:
+                    self._max_fencing = max(self._max_fencing, lease.fencing)
+            except Exception:  # noqa: BLE001 - lease read is best effort
+                pass
         self.truncated = False
-        self.run_dir.mkdir(parents=True, exist_ok=True)
+        if not read_only:
+            self.run_dir.mkdir(parents=True, exist_ok=True)
         self._last_seq = 0
         self._last_hash = ZERO_HASH
         self._seg_first = None
@@ -193,7 +207,10 @@ class EventLog:
             if self.truncated:
                 # F-1b（P-160）：torn tail 必须截断后再追加，否则后续事件
                 # 会被 read_all 的“遇到坏行即停止”永久遮蔽。
-                self._truncate_active(good)
+                # P-252 review fix (D-20): a read-only projection never
+                # rewrites the log — it reports the torn tail instead.
+                if not self.read_only:
+                    self._truncate_active(good)
             self._seg_count = len(good)
             self._seg_bytes = self.path.stat().st_size
             self._total_bytes += self._seg_bytes

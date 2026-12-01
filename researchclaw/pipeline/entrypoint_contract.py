@@ -228,6 +228,15 @@ def build_entrypoint_prompt(
         "7. Keep it runnable on CPU with the packages already used by the "
         "other modules (numpy/scipy/pandas by default).",
         "8. Output a single ```python code block containing the whole file.",
+        "9. After the final metric line, print exactly one machine-readable "
+        "`METRICS_JSON:` line with compact JSON: "
+        '{\"metric\": <name>, \"value\": <float>, \"n_eval\": <int>, '
+        '\"per_condition\": {<name>: <float>}, \"source\": \"measured\"}. '
+        "The value MUST be measured; never print a fallback zero.",
+        "10. If a module defines monitor hooks (`fit_calibration`/`score` or "
+        "`evaluate_monitor`), call it using the dict returned by that "
+        "module's `build_monitor_inputs(dataset, config)` when the helper "
+        "exists, so probes and runtime pass the same inputs.",
     ]
     if plan_excerpt:
         parts += ["", "Experiment plan excerpt:", plan_excerpt]

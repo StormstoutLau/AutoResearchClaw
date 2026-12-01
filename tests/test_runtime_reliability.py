@@ -129,3 +129,24 @@ class TestFencing:
         log = EventLog(tmp_path, "run-1", fencing=2)
         log.append("run.started", {})
         log.append("run.completed", {})
+
+    def test_lease_fencing_is_the_floor(self, tmp_path: Path) -> None:
+        # P-251 review fix (C-14): a stale writer reopening the log with its
+        # own lower token must be rejected after a takeover.
+        acquire(tmp_path, ttl=60)
+        lease = read_lease(tmp_path)
+        assert lease is not None and lease.fencing >= 1
+        log = EventLog(tmp_path, "run-1", fencing=0)
+        with pytest.raises(FencingViolation):
+            log.append("run.started", {}, fencing=0)
+
+    def test_read_only_never_truncates_torn_tail(self, tmp_path: Path) -> None:
+        # P-252 review fix (D-20): a projection must not rewrite the log.
+        log = EventLog(tmp_path, "run-1", fencing=1)
+        log.append("run.started", {"n": 1})
+        with (tmp_path / "events.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write('{"torn": true\n')
+        before = (tmp_path / "events.jsonl").read_text(encoding="utf-8")
+        EventLog(tmp_path, "run-1", read_only=True).read_all()
+        after = (tmp_path / "events.jsonl").read_text(encoding="utf-8")
+        assert before == after

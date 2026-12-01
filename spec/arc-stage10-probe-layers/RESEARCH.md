@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-probe-layers-RESEARCH
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-stage10-remediation-w3-w6-DESIGN]
@@ -43,7 +43,7 @@ upstream: arc-stage10-remediation-w3-w6-DESIGN
 |---|---|
 | A-1 | v2 下失败被分为 hard_fail/soft_warn/unknown，并带 code |
 | A-2 | 可选依赖 `ModuleNotFoundError.name` 在白名单内为 soft；其他 import 失败为 hard |
-| A-3 | monitor 首次常数为 soft；同一 run_probe 内第二次仍常数为 hard（`monitor_constant_2`） |
+| A-3 | monitor 首次常数为 soft；**同一 probe run 内对同一 monitor 重采样一次**，第二次仍常数为 hard（`monitor_constant_2`）；builder 签名失配为 unknown |
 | A-4 | monitor 语义不匹配（KeyError/IndexError/ValueError + shape/length/window/key）为 unknown |
 | A-5 | 支持 `build_monitor_inputs(config, ds, model)`；缺失时回退原调用 |
 | A-6 | 调用层只有 hard 才修复/FAILED；soft/unknown 记 gate warn 后继续 |
