@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-failure-modes-RESEARCH
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-01
 depends: [arc-claude-science-reuse-DESIGN]
@@ -39,11 +39,11 @@ upstream: arc-claude-science-reuse-DESIGN
 | Lease 字段 | Kubernetes Lease | `holderIdentity`、`leaseDurationSeconds`、`renewTime`、`leaseTransitions` [9][10] | 现有 lease 已有 fencing，缺 `boot_id + pid_start_time` |
 | lost vs failed | Nomad Allocation | `prevent_reschedule_on_lost` 可标记 unknown 等待重连 [11] | 与 `orphaned` 语义一致；不要立即抢占 |
 | 用户停止 vs 失败 | Ray `STOPPED`、MLflow `KILLED` | 均独立于 `FAILED` [12][13][14] | 手工 `pkill` 应记 `cancelled` |
-| 终止原因枚举 | Argo phases、Dagster failure reason | Pending/Running/Succeeded/Failed/Error/Timeout [15][16] | 映射 `exit_class` |
+| 终止原因枚举 | Argo phases/events、Dagster run monitoring | Argo 有明确 phases（Pending/Running/Succeeded/Failed/Error）与 `WorkflowTimedOut` 事件 [15][16]；Dagster 提供崩溃 run 检测与取消超时 [7] | 映射 `exit_class` |
 | ready 证明 | systemd `READY=1` / `WATCHDOG=1` | 启动完成才 READY；超时未 ping 即 failed [17][18] | 替代“端口通即活” |
 | fencing token | Kleppmann | 锁服务发单调 token，资源侧拒绝低 token 写入 [19] | 现有 fencing 需确认所有写路径校验 |
 | 幂等重试 | Stripe Idempotency-Key | 同 key 重试返回首次结果 [20] | `(root_frame_id, attempt)` 唯一 + 产物内容寻址 |
-| 运行时验证 | Runtime Verification | monitor 只对明确规约报警，需分级 [21] | 探针 hard/soft/unknown 分层 |
+| 运行时验证 | Runtime Verification（RV-LTL） | monitor 语义只区分「已满足/已违反/未定」，RV-LTL 把未定细化为 probably-true/presumably-false [21]；hard/soft 分级是本仓借鉴，非原文主张 | 探针 hard/soft/unknown 分层 |
 
 ## 4. 第 10 章对 B 站问题的判定
 
@@ -75,7 +75,7 @@ upstream: arc-claude-science-reuse-DESIGN
 
 **剩余误报源**：monitor 期待 `controls/hidden/adjoint` 而探针传原始 ds；可选依赖 import；小样本；`Config()` 需参；训练超时。v3 的 `FrechetAdjointLocalizer std=0` 属 harness 不匹配，不等于 monitor 必坏。
 
-**外部证据**：测试 oracle 问题 [27]；变形测试用关系替代绝对 oracle [28]；flaky test 研究显示单次失败不足以判契约破裂 [29]；CodeT/Self-Debugging 证明执行反馈有效，但依赖可信测试 [30][31]。
+**外部证据**：测试 oracle 问题 [27]；变形测试用关系替代绝对 oracle [28]；flaky test 研究显示单次失败不足以判契约破裂 [29]；CodeT/Self-Debugging 证明执行反馈有效，但依赖可信测试 [30][31]；运行时验证的 monitor 语义只区分「已满足/已违反/未定」（RV-LTL 细化为 probably-true/false）[21]——「hard/soft/unknown 分级」是本仓借鉴，非原文主张。
 
 ### 5.3 指标 0
 
@@ -111,7 +111,19 @@ upstream: arc-claude-science-reuse-DESIGN
 - 第 10 章的引用不意味着引入 Temporal/Argo；建议按 stage attempt 做轻量帧。
 - 外部结论来自公开论文/文档；未对 Claude Science 做动态运行（见 P-245）。
 
-## 9. 参考
+## 9. 异构复审记录（2026-12-01，v1.1）
+
+复审方式：换模型 + 独立子代理交叉核验。**结论：0 Major / 3 Minor，无幻觉数字**。
+
+| 项 | 核验内容 | 结果 |
+|---|---|---|
+| 仓内锚点 | alignment 块（`llm.chat`/`max_tokens=1024`/默认 `aligned=true`/12k 截断/2 次重生成/blueprint 锚定）、alignment 先于 probe、`_call_with_retries`、lease 字段与 `_clear_stale_lease`、`_check_scores`/非有限重试、`check_metric_consistency` 仅名称、B1–B3 数字自洽 | 19 项全部属实 |
+| 外部数字 | Temporal 51,200 events/50MB（警告 10,240/10MB）、Prefect 9min/180s/`PREFECT_FLOWS_HEARTBEAT_FREQUENCY`、Airflow zombie threshold 300s、FNR 73.2%(HumanEval)/87.9%(MBPP)、静态缺陷误报 76%(328/105)、Nomad `prevent_reschedule_on_lost`、Ray `STOPPED`、MLflow `KILLED`、K8s Lease 字段、Argo phases+`WorkflowTimedOut`、Kleppmann fencing、Stripe 幂等、MT-Bench §3.3 self-enhancement bias、G-Eval CoT、flaky 201/51、oracle problem、metamorphic testing、CodeT、Self-Debugging、silent failure、Goodhart、spec gaming | 逐条回源确认 |
+| Minor-1 | §5.2/[21] 原文把「hard/soft 分级」归于运行时验证文献——RV-LTL 实际是有限轨迹三值/四值语义（已满足/已违反/未定 → probably-true/false） | 已修正：分级为本仓借鉴，非原文主张 |
+| Minor-2 | §3 OpenLineage「六态」只列了五态 | 已补 OTHER |
+| Minor-3 | §3 终止原因枚举归因含混 | 已改为：枚举属 Argo phases/events；Dagster 归崩溃检测与取消超时 |
+
+## 10. 参考
 
 仓内：[P-242 CHECKLIST](../arc-stage10-integration-probe/CHECKLIST.md)、[P-245 RESEARCH](../arc-claude-science-reuse/RESEARCH.md)、[probes/b-station-observations.json](./probes/b-station-observations.json)。
 
