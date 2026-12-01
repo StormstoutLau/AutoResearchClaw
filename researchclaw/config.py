@@ -640,6 +640,9 @@ class ExperimentConfig:
     # P-249 (W3): alignment judge mode.  ``warn`` records the verdict without
     # blocking; ``hard`` may block after E1 calibration passes.
     stage10_alignment_judge: str = "warn"
+    # P-250 (W4): probe result layers.  ``v1`` keeps the historical two-valued
+    # behaviour; ``v2`` enables hard/soft/unknown and constant-score retry.
+    stage10_probe_layers: str = "v1"
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     docker: DockerSandboxConfig = field(default_factory=DockerSandboxConfig)
     agentic: AgenticConfig = field(default_factory=AgenticConfig)
@@ -1497,6 +1500,12 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
             if str(data.get("stage10_alignment_judge", "warn")).strip().lower()
             in ("warn", "hard")
             else "warn"
+        ),
+        stage10_probe_layers=(
+            str(data.get("stage10_probe_layers", "v1")).strip().lower()
+            if str(data.get("stage10_probe_layers", "v1")).strip().lower()
+            in ("v1", "v2")
+            else "v1"
         ),
         sandbox=SandboxConfig(
             python_path=sandbox_data.get("python_path", DEFAULT_PYTHON_PATH),

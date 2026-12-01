@@ -3144,14 +3144,21 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # generated data/train/monitor code directly so a None dataset, a broken
     # forward(), or a monitor that needs a window fails Stage 10 here, before
     # the evidence gate.  One repair round, one file.
+    _probe_layers = str(
+        getattr(config.experiment, "stage10_probe_layers", "v1") or "v1"
+    ).strip().lower()
+    if _probe_layers not in ("v1", "v2"):
+        _probe_layers = "v1"
     _probe = run_probe(
         exp_dir,
         timeout_sec=180,
         min_samples=config.experiment.probe_min_samples,
+        layers=_probe_layers,
     )
     write_probe_report(stage_dir, _probe)
     artifacts.append("integration_probe.json")
-    if not _probe.ok:
+    _probe_hard = getattr(_probe, "layer", "hard_fail") == "hard_fail"
+    if _probe_hard:
         _probe_target = next(
             (name for name in _probe.files if name in files), None
         )
@@ -3203,9 +3210,10 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         exp_dir,
                         timeout_sec=180,
                         min_samples=config.experiment.probe_min_samples,
+                        layers=_probe_layers,
                     )
                     write_probe_report(stage_dir, _probe)
-        if not _probe.ok:
+        if getattr(_probe, "layer", "hard_fail") == "hard_fail":
             _record_gate(
                 stage_dir, "probe", "fail",
                 exit_class="probe_contract",
@@ -3226,7 +3234,19 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 ),
                 exit_class="probe_contract",
             )
-    _record_gate(stage_dir, "probe", "pass")
+    _probe_layer = getattr(_probe, "layer", "hard_fail")
+    if _probe_layer in ("soft_warn", "unknown"):
+        _record_gate(
+            stage_dir, "probe", "warn",
+            exit_class="probe_contract",
+            reason=f"{_probe_layer}/{_probe.code}: {_probe.error}",
+        )
+        logger.warning(
+            "Stage 10: probe %s (%s): %s",
+            _probe_layer, _probe.code, _probe.error,
+        )
+    else:
+        _record_gate(stage_dir, "probe", "pass")
 
     # P-178: refuse to ship a non-runnable entrypoint (config-only main.py etc.)
     _main_code = files.get("main.py", "") if isinstance(files, dict) else ""

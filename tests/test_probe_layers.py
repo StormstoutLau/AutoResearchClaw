@@ -1,0 +1,118 @@
+"""Tests for P-250 probe layers (W4)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from researchclaw.pipeline import integration_probe as ip
+
+
+class TestClassifyFailure:
+    def test_v1_is_always_hard(self) -> None:
+        assert ip._classify_failure("data_entry", "boom", "v1") == (
+            "hard_fail", "data_entry",
+        )
+
+    def test_optional_dependency_is_soft(self) -> None:
+        layer, code = ip._classify_failure(
+            "import_modules",
+            "ModuleNotFoundError: No module named 'xgboost'",
+            "v2",
+        )
+        assert (layer, code) == ("soft_warn", "optional_dep_missing")
+
+    def test_non_optional_import_is_hard(self) -> None:
+        layer, code = ip._classify_failure(
+            "import_modules",
+            "ModuleNotFoundError: No module named 'my_project'",
+            "v2",
+        )
+        assert (layer, code) == ("hard_fail", "import_failed")
+
+    def test_monitor_constant_is_soft_first(self) -> None:
+        layer, code = ip._classify_failure(
+            "monitor:M", "AssertionError: M.score() is constant (std=0)", "v2",
+        )
+        assert (layer, code) == ("soft_warn", "monitor_constant_first")
+
+    def test_monitor_semantic_mismatch_is_unknown(self) -> None:
+        layer, code = ip._classify_failure(
+            "monitor:M", "KeyError: 'window'", "v2",
+        )
+        assert (layer, code) == ("unknown", "monitor_input_mismatch")
+
+    def test_monitor_runtime_error_is_hard(self) -> None:
+        layer, code = ip._classify_failure(
+            "monitor:M", "RuntimeError: boom", "v2",
+        )
+        assert (layer, code) == ("hard_fail", "monitor_failed")
+
+    def test_data_and_train_failures_are_hard(self) -> None:
+        for step in ("data_entry", "dataset_none", "dataset_shape", "train"):
+            assert ip._classify_failure(step, "boom", "v2")[0] == "hard_fail"
+
+
+class TestConstantRetry:
+    def _constant(self) -> ip.ProbeResult:
+        return ip.ProbeResult(
+            ok=False,
+            failed_step="monitor:M",
+            error="M.score() is constant (std=0)",
+            layer="soft_warn",
+            code="monitor_constant_first",
+        )
+
+    def test_two_consecutive_constants_become_hard(self, monkeypatch) -> None:
+        calls: list[dict] = []
+
+        def fake(exp_dir, **kwargs):
+            calls.append(kwargs)
+            return self._constant()
+
+        monkeypatch.setattr(ip, "_run_probe_once", fake)
+        result = ip.run_probe(Path("exp"), layers="v2")
+        assert result.layer == "hard_fail"
+        assert result.code == "monitor_constant_2"
+        assert len(calls) == 2
+        assert "constant_retry_of" in (result.raw or {})
+
+    def test_second_run_passes_returns_pass(self, monkeypatch) -> None:
+        calls: list[int] = []
+
+        def fake(exp_dir, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                return self._constant()
+            return ip.ProbeResult(ok=True, layer="ok")
+
+        monkeypatch.setattr(ip, "_run_probe_once", fake)
+        result = ip.run_probe(Path("exp"), layers="v2")
+        assert result.ok is True
+        assert len(calls) == 2
+
+    def test_v1_does_not_retry_constant(self, monkeypatch) -> None:
+        calls: list[int] = []
+
+        def fake(exp_dir, **kwargs):
+            calls.append(1)
+            return ip.ProbeResult(
+                ok=False, failed_step="monitor:M",
+                error="M.score() is constant (std=0)",
+                layer="hard_fail", code="monitor:M",
+            )
+
+        monkeypatch.setattr(ip, "_run_probe_once", fake)
+        result = ip.run_probe(Path("exp"), layers="v1")
+        assert result.layer == "hard_fail"
+        assert len(calls) == 1
+
+
+def test_probe_report_includes_layer_and_code(tmp_path: Path) -> None:
+    result = ip.ProbeResult(
+        ok=False, failed_step="monitor:M", error="constant",
+        layer="soft_warn", code="monitor_constant_first",
+    )
+    path = ip.write_probe_report(tmp_path, result)
+    text = path.read_text(encoding="utf-8")
+    assert '"layer": "soft_warn"' in text
+    assert '"code": "monitor_constant_first"' in text

@@ -358,6 +358,20 @@ def test_experiment_config_alignment_judge_is_configurable():
     )
 
 
+def test_experiment_config_probe_layers_is_configurable():
+    from researchclaw.config import _parse_experiment_config
+
+    assert ExperimentConfig().stage10_probe_layers == "v1"
+    assert (
+        _parse_experiment_config({"stage10_probe_layers": "v2"}).stage10_probe_layers
+        == "v2"
+    )
+    assert (
+        _parse_experiment_config({"stage10_probe_layers": "bogus"}).stage10_probe_layers
+        == "v1"
+    )
+
+
 def test_sandbox_config_defaults_match_expected_values():
     from researchclaw.config import DEFAULT_PYTHON_PATH
 
