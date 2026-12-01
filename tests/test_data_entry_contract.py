@@ -73,6 +73,7 @@ def test_injects_get_dataset_into_data_module() -> None:
     assert "get_dataset" in declared_symbols(blueprint, "data.py")
     assert "X" in functions[0]["pseudocode"]
     assert "y_next" in functions[0]["pseudocode"]
+    assert "config.data.input_dim" in functions[0]["pseudocode"]
 
 
 def test_no_injection_when_whitelisted_entry_already_declared() -> None:

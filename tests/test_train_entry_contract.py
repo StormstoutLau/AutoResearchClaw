@@ -73,6 +73,7 @@ def test_injects_train_model_into_training_module() -> None:
     assert "forward" in functions[0]["pseudocode"]
     assert "history" in functions[0]["pseudocode"]
     assert "shape[1]" in functions[0]["pseudocode"]
+    assert "config.data.input_dim" in functions[0]["pseudocode"]
 
 
 def test_no_injection_when_whitelisted_entry_already_declared() -> None:
@@ -176,3 +177,5 @@ def test_prompts_require_module_level_training_entry() -> None:
     assert "shape[1]" in generation.user
     assert "RECURRENT CELL DIMENSIONS" in generation.user
     assert "GRUCell" in generation.user
+    assert "CONFIG FIELD DISCIPLINE" in generation.user
+    assert "config.data.input_dim" in generation.user
