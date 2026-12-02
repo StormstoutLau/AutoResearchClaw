@@ -186,6 +186,25 @@ def repair_issues(result: ProbeResult, target: str) -> str:
             "projected size), not `input_dim`; alternatively pass the raw "
             "input features directly to the cell."
         )
+    elif (
+        str(result.failed_step or "").startswith("monitor:")
+        and "returned an empty array" in result.error
+    ):
+        # P-261: a monitor that reads extra dataset keys (controls, masks,
+        # changepoint metadata) returns [] when those keys are absent.  The
+        # probe now uses build_monitor_inputs(...) for both fit and score, but
+        # the builder must still derive missing signals from X instead of
+        # filling them with zeros.
+        issues += (
+            "\n\nMonitor score() returned an empty array. It must return a "
+            "non-empty 1-D finite array for the test split. Ensure "
+            "`build_monitor_inputs(dataset, config=None)` returns every key "
+            "your hooks read, using the exact keyword names the hooks accept. "
+            "If a key (for example 'controls') is absent from the dataset, "
+            "derive it from `dataset['X']` (e.g. a rolling standard deviation) "
+            "instead of filling it with zeros; a constant zero series is also "
+            "rejected."
+        )
     traceback_text = next(
         (
             step.get("traceback", "")
@@ -525,6 +544,105 @@ def _call_method(fn, model, ds, history):
     return fn()
 
 
+def _call_builder(builder, config, ds, model):
+    """Call ``build_monitor_inputs`` using its declared parameter order.
+
+    P-261: the documented contract is ``(dataset, config=None)``, but older
+    generated modules used ``(config, dataset)``.  The previous probe always
+    called ``(config, ds, model)``, so every builder raised TypeError and the
+    monitor fell back to the raw dataset.  Bind candidate argument lists
+    against the real signature and pick the first one that fits.
+    """
+    try:
+        sig = inspect.signature(builder)
+    except (TypeError, ValueError):
+        return None
+    params = list(sig.parameters.values())
+    first = params[0].name.lower() if params else ""
+    if "config" in first or first == "cfg":
+        candidates = [(config, ds), (config, ds, model), (config,)]
+    else:
+        candidates = [(ds, config), (ds,), (config, ds), (config, ds, model)]
+    for args in candidates:
+        try:
+            sig.bind(*args)
+        except TypeError:
+            continue
+        try:
+            return builder(*args)
+        except Exception:
+            continue
+    return None
+
+
+def _call_hook(fn, inputs, model, ds, history):
+    """Call a monitor hook with builder kwargs when its signature accepts them.
+
+    ``build_monitor_inputs`` is documented to return hook keyword arguments.
+    A generated monitor may instead expose ``score(model, dataset)``; in that
+    case merge the builder keys into the dataset and use the positional path.
+    A hook that names only a subset of the builder keys receives that subset.
+    """
+    if isinstance(inputs, dict) and inputs:
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            sig = None
+        if sig is not None:
+            accepted = {
+                name for name, param in sig.parameters.items()
+                if param.kind in (
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.KEYWORD_ONLY,
+                )
+            }
+            subset = {key: value for key, value in inputs.items() if key in accepted}
+            if subset:
+                try:
+                    sig.bind(**subset)
+                except TypeError:
+                    pass
+                else:
+                    return fn(**subset)
+        merged = dict(ds)
+        merged.update(inputs)
+        return _call_method(fn, model, merged, history)
+    return _call_method(fn, model, ds, history)
+
+
+def _monitor_inputs(modules, config, ds, model, cls):
+    """Merge builders, letting the module that defines the monitor win.
+
+    Several generated modules expose a generic ``build_monitor_inputs``; the
+    config module often returns zero-filled placeholders.  Merge the others
+    first and the monitor's own module last so its derived keys (for example a
+    non-constant ``controls`` series) are not overwritten.
+    """
+    target = _module_file(cls) or ""
+    if target.endswith(".py"):
+        target = target[:-3]
+    ordered = []
+    target_builder = None
+    for name, module in modules.items():
+        if isinstance(module, Exception):
+            continue
+        builder = getattr(module, "build_monitor_inputs", None)
+        if not callable(builder):
+            continue
+        if name == target:
+            target_builder = builder
+        else:
+            ordered.append(builder)
+    if target_builder is not None:
+        ordered.append(target_builder)
+    merged = {}
+    for builder in ordered:
+        inputs = _call_builder(builder, config, ds, model)
+        if isinstance(inputs, dict):
+            merged.update(inputs)
+    return merged or None
+
+
 def _data_candidates(project, modules):
     """Files that may host a missing data entry (D-12 fail-with-repair)."""
     preferred = []
@@ -712,38 +830,18 @@ def run(project, min_samples, layers="v1"):
                 f"{type(exc).__name__}: {exc}", files, started_all,
             )
         try:
-            _call_method(monitor.fit_calibration, model, ds, history)
+            _inputs = _monitor_inputs(modules, config, ds, model, cls)
+            _call_hook(monitor.fit_calibration, _inputs, model, ds, history)
 
             def _sample_scores():
-                _inputs = None
-                for _mod in modules.values():
-                    if isinstance(_mod, Exception):
-                        continue
-                    _builder = getattr(_mod, "build_monitor_inputs", None)
-                    if callable(_builder):
-                        try:
-                            _inputs = _builder(config, ds, model)
-                        except Exception:
-                            _inputs = None
-                        break
                 if isinstance(_inputs, dict):
-                    try:
-                        result = monitor.score(**_inputs)
-                    except Exception as exc:
-                        # P-250 (W4): a builder/monitor signature mismatch is
-                        # a harness mismatch, not a broken monitor.
-                        raise AssertionError(
-                            "builder monitor inputs mismatch: "
-                            f"{type(exc).__name__}: {exc}"
-                        ) from exc
                     steps.append({
                         "step": "monitor_inputs:" + cls_name,
                         "ok": True,
                         "source": "builder",
                         "elapsed_sec": 0.0,
                     })
-                    return result
-                return _call_method(monitor.score, model, ds, history)
+                return _call_hook(monitor.score, _inputs, model, ds, history)
 
             stats = _check_scores(cls_name, _sample_scores())
         except AssertionError as first_error:
