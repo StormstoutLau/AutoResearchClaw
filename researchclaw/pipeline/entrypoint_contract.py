@@ -16,6 +16,8 @@ from __future__ import annotations
 import ast
 from typing import Mapping
 
+from researchclaw.pipeline.metric_scan import scan_source as _scan_metric_source
+
 # A main.py rarely needs more than a few thousand tokens; 32768 leaves room
 # for models that emit long preamble before the code block.
 ENTRYPOINT_MAX_TOKENS = 32768
@@ -78,7 +80,8 @@ def entrypoint_issues(main_code: str) -> list[str]:
     """Reasons why ``main.py`` cannot serve as an experiment entrypoint.
 
     Empty list means the file satisfies the contract:
-    it parses, has a ``__main__`` guard, and prints ``METRIC_DEF``.
+    it parses, has a ``__main__`` guard, prints ``METRIC_DEF``, and has no
+    hard silent-failure handler (P-263).
     """
     code = str(main_code or "")
     if not code.strip():
@@ -93,6 +96,18 @@ def entrypoint_issues(main_code: str) -> list[str]:
         issues.append('main.py missing `if __name__ == "__main__":` block')
     if "METRIC_DEF" not in code:
         issues.append("main.py never prints METRIC_DEF")
+    # P-263: the metric-contract gate rejects silent handlers later, after the
+    # stage has already spent hours.  Treat the same hard findings as an
+    # entrypoint contract failure so the candidate is regenerated here.
+    for finding in _scan_metric_source(code):
+        if finding.severity != "fail":
+            continue
+        issues.append(
+            f"main.py line {finding.line}: {finding.code} "
+            f"({finding.detail}). Replace `except ...: pass` or a constant "
+            "fallback with an explicit fallback value and a `WARN:` line on "
+            "stderr; silent handlers are rejected."
+        )
     return issues
 
 
@@ -237,6 +252,10 @@ def build_entrypoint_prompt(
         "`evaluate_monitor`), call it using the dict returned by that "
         "module's `build_monitor_inputs(dataset, config)` when the helper "
         "exists, so probes and runtime pass the same inputs.",
+        "11. NEVER use a silent exception handler (`except Exception: pass`, "
+        "bare `except: pass`, or `except ...: return 0/None`). On failure set "
+        "an explicit fallback value and print a `WARN: <reason>` line to "
+        "stderr; the metric contract gate rejects silent handlers.",
     ]
     if plan_excerpt:
         parts += ["", "Experiment plan excerpt:", plan_excerpt]

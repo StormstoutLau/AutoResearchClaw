@@ -44,6 +44,23 @@ NO_GUARD_MAIN = (
     "    print(np.mean([1.0, 2.0]))\n"
 )
 
+SILENT_MAIN = (
+    "import numpy as np\n"
+    "\n"
+    "\n"
+    "def run() -> None:\n"
+    "    try:\n"
+    "        score = float(np.mean([1.0, 2.0]))\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
+    "    print(f'accuracy: {score:.6f}')\n"
+    "\n"
+    "\n"
+    "if __name__ == '__main__':\n"
+    "    run()\n"
+)
+
 
 class _FakeLLM:
     def __init__(self, responses: list[str]) -> None:
@@ -84,6 +101,64 @@ class TestEntrypointIssues:
     def test_empty_is_reported(self) -> None:
         assert entrypoint_issues("") == ["main.py is empty or missing"]
 
+    def test_silent_except_pass_is_reported(self) -> None:
+        code = (
+            "def run() -> None:\n"
+            "    try:\n"
+            "        value = 1.0\n"
+            "    except Exception:\n"
+            "        pass\n"
+            "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
+            "    print('accuracy: 1.0')\n"
+            "\n"
+            "if __name__ == '__main__':\n"
+            "    run()\n"
+        )
+        issues = entrypoint_issues(code)
+        assert any("silent_except_pass" in issue for issue in issues)
+
+    def test_constant_fallback_return_is_reported(self) -> None:
+        code = (
+            "def _safe():\n"
+            "    try:\n"
+            "        return 1.0\n"
+            "    except Exception:\n"
+            "        return 0.0\n"
+            "\n"
+            "def run() -> None:\n"
+            "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
+            "    print(f'accuracy: {_safe():.6f}')\n"
+            "\n"
+            "if __name__ == '__main__':\n"
+            "    run()\n"
+        )
+        issues = entrypoint_issues(code)
+        assert any("silent_fallback_return" in issue for issue in issues)
+
+    def test_narrow_except_pass_is_not_hard(self) -> None:
+        code = (
+            "def run() -> None:\n"
+            "    try:\n"
+            "        value = 1.0\n"
+            "    except ValueError:\n"
+            "        pass\n"
+            "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
+            "    print('accuracy: 1.0')\n"
+            "\n"
+            "if __name__ == '__main__':\n"
+            "    run()\n"
+        )
+        assert entrypoint_issues(code) == []
+
+    def test_entrypoint_prompt_forbids_silent_handlers(self) -> None:
+        prompt = build_entrypoint_prompt(
+            topic="t",
+            metric="accuracy",
+            files={"data.py": "def get_dataset(config):\n    return {}\n"},
+        )
+        assert "silent exception handler" in prompt
+        assert "WARN:" in prompt
+
     def test_summarize_modules_lists_classes(self) -> None:
         summary = summarize_modules(
             {"models.py": "class Detector:\n    pass\n\n\ndef score():\n    pass\n"},
@@ -94,6 +169,20 @@ class TestEntrypointIssues:
 
 
 class TestEnsureEntrypoint:
+    def test_regenerates_silent_handler_candidate(self, tmp_path: Path) -> None:
+        llm = _FakeLLM([_fenced(SILENT_MAIN), _fenced(RUNNABLE_MAIN)])
+        files = {"main.py": SILENT_MAIN}
+        out = _ensure_entrypoint(
+            files,
+            llm=llm,
+            pm=PromptManager(),
+            topic="t",
+            metric="accuracy",
+            exp_dir=tmp_path / "experiment",
+        )
+        assert entrypoint_issues(out["main.py"]) == []
+        assert len(llm.calls) == 2
+
     def test_generates_missing_main(self, tmp_path: Path) -> None:
         llm = _FakeLLM([_fenced(RUNNABLE_MAIN)])
         files = {"config.py": "X = 1\n"}
