@@ -60,6 +60,7 @@ from researchclaw.pipeline.entrypoint_contract import (
     synthesize_entrypoint,
 )
 from researchclaw.pipeline.integration_probe import (
+    check_entry_completeness,
     repair_issues as _probe_repair_issues,
     run_probe,
     write_probe_report,
@@ -119,6 +120,25 @@ def _quarantine_stale(
             ", ".join(moved),
         )
     return moved
+
+
+def _experiment_sources(exp_dir: Path, files: dict[str, str]) -> dict[str, str]:
+    """Merge in-memory files with the modules already written under ``exp_dir``.
+
+    P-262: an entrypoint repair can replace ``files`` with only the repaired
+    subset (``main.py``).  The probe reads modules from disk, so a failure in
+    ``data.py`` was skipped as "not in generated files".  Disk modules are
+    valid probe-repair targets; in-memory content still wins when both exist.
+    """
+    merged: dict[str, str] = {}
+    if exp_dir.is_dir():
+        for path in sorted(exp_dir.glob("*.py")):
+            try:
+                merged[path.name] = path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+    merged.update(files)
+    return merged
 
 
 def _blueprint_file_names(blueprint: Any) -> set[str]:
@@ -1023,6 +1043,7 @@ _DEEP_CRITICAL_KEYWORDS = (
     "copy-paste", "identical method signatures",
     "identical AST", "NOT a real ablation",
     "shadows stdlib/pip",
+    "has no return",
 )
 
 
@@ -2384,6 +2405,10 @@ def _execute_code_generation(
 
     # --- P1.1+P1.2: Deep quality analysis (class quality, scoping, API) ---
     deep_warnings = deep_validate_files(files)
+    # P-262: a syntactically valid data module can still be truncated before
+    # its return; make that a critical deep issue so the repair cycle rewrites
+    # the file instead of letting the probe report an opaque dataset_none.
+    deep_warnings.extend(check_entry_completeness(files))
     for w in deep_warnings:
         logger.warning("Stage 10 deep quality: %s", w)
     complexity_warnings.extend(deep_warnings)
@@ -2496,6 +2521,7 @@ def _execute_code_generation(
                 )
                 # Re-check after repair
                 deep_warnings_after = deep_validate_files(files)
+                deep_warnings_after.extend(check_entry_completeness(files))
                 fixed, remaining = _deep_repair_counts(
                     _baseline, deep_warnings_after,
                 )
@@ -3197,6 +3223,28 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     ).strip().lower()
     if _probe_layers not in ("v1", "v2"):
         _probe_layers = "v1"
+    # P-262: fail on a truncated data entry with the file/function named.
+    # Compilation and smoke checks cannot see a function that ends early and
+    # implicitly returns None; the probe would only report dataset_none.
+    _probe_sources = _experiment_sources(exp_dir, files)
+    _incomplete_entries = check_entry_completeness(_probe_sources)
+    if _incomplete_entries:
+        _incomplete_reason = "; ".join(_incomplete_entries[:3])
+        _record_gate(
+            stage_dir, "entry_contract", "fail",
+            exit_class="hard_contract", reason=_incomplete_reason,
+        )
+        logger.error(
+            "Stage 10: incomplete generated entry: %s", _incomplete_reason
+        )
+        return StageResult(
+            stage=Stage.CODE_GENERATION,
+            status=StageStatus.FAILED,
+            artifacts=tuple(artifacts),
+            evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
+            error="generated entry incomplete: " + _incomplete_reason,
+            exit_class="hard_contract",
+        )
     _probe = run_probe(
         exp_dir,
         timeout_sec=180,
@@ -3207,8 +3255,11 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     artifacts.append("integration_probe.json")
     _probe_hard = getattr(_probe, "layer", "hard_fail") == "hard_fail"
     if _probe_hard:
+        # P-262: repair targets come from disk as well as the in-memory map;
+        # an entrypoint repair may have reduced ``files`` to main.py while the
+        # probe failed in data.py on disk.
         _probe_target = next(
-            (name for name in _probe.files if name in files), None
+            (name for name in _probe.files if name in _probe_sources), None
         )
         if llm is not None and _probe_target is not None:
             # P-243 (H-1): the train contract guidance is only added for a
@@ -3216,7 +3267,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             _probe_issues = _probe_repair_issues(_probe, _probe_target)
             _probe_ctx = "\n\n".join(
                 f"```filename:{_name}\n{_code}\n```"
-                for _name, _code in files.items()
+                for _name, _code in _probe_sources.items()
             )
             _probe_prompt = _pm.sub_prompt(
                 "code_repair",
@@ -3251,6 +3302,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     )
                 else:
                     files[_probe_target] = _probe_fixed
+                    _probe_sources[_probe_target] = _probe_fixed
                     _probe_path = exp_dir / _probe_target
                     _probe_path.parent.mkdir(parents=True, exist_ok=True)
                     _probe_path.write_text(_probe_fixed, encoding="utf-8")
@@ -3270,8 +3322,8 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
         else:
             logger.warning(
                 "Stage 10: probe repair skipped — probe files %s not in "
-                "generated files %s",
-                _probe.files, sorted(files)[:8],
+                "experiment sources %s",
+                _probe.files, sorted(_probe_sources)[:8],
             )
         if getattr(_probe, "layer", "hard_fail") == "hard_fail":
             _record_gate(

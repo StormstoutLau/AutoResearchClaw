@@ -9,6 +9,7 @@ contract so the stage can fail before the evidence gate.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -116,6 +117,65 @@ def _config_field_hint(attr: str) -> str:
     )
 
 
+# P-262: keep aligned with DATA_PREFIXES / DATA_SUFFIX inside PROBE_SCRIPT.
+_ENTRY_DATA_PREFIXES = ("get_", "load_", "make_", "build_")
+_ENTRY_DATA_SUFFIX = "dataset"
+
+
+def _function_has_return(node: ast.AST) -> bool:
+    """True when ``node`` contains a return outside nested functions/classes."""
+    stack = list(getattr(node, "body", []) or [])
+    while stack:
+        child = stack.pop()
+        if isinstance(
+            child,
+            (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef),
+        ):
+            continue
+        if isinstance(child, ast.Return):
+            return True
+        stack.extend(ast.iter_child_nodes(child))
+    return False
+
+
+def check_entry_completeness(files: dict[str, str]) -> list[str]:
+    """P-262: flag a data entry that cannot return a dataset.
+
+    A generated module can be syntactically valid and still end in the middle
+    of ``get_dataset``.  B station run b12 produced a 381-line ``data.py`` that
+    stopped right after the split fractions, so ``get_dataset`` implicitly
+    returned ``None``; compile/smoke passed and the probe only reported
+    ``dataset_none``.  This static check names the file and function before the
+    probe runs.
+    """
+    warnings: list[str] = []
+    for fname, code in files.items():
+        if not str(fname).endswith(".py") or not isinstance(code, str):
+            continue
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            # Syntax failures are handled by the validation/repair path.
+            continue
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if not (
+                node.name.startswith(_ENTRY_DATA_PREFIXES)
+                and node.name.endswith(_ENTRY_DATA_SUFFIX)
+            ):
+                continue
+            if _function_has_return(node):
+                continue
+            warnings.append(
+                f"[{fname}] data entry '{node.name}' has no return statement "
+                "— the file is likely truncated; "
+                f"`{node.name}(...)` must return a mapping with 'X' "
+                "(2-D, T>=64 rows) and 'y_next' (length T)"
+            )
+    return warnings
+
+
 def repair_issues(result: ProbeResult, target: str) -> str:
     """Build the ``code_repair`` issue text for one probe failure.
 
@@ -154,6 +214,19 @@ def repair_issues(result: ProbeResult, target: str) -> str:
                 "model classes. Do not modify main.py."
             )
         # else: an existing data entry raised — keep its own error text (H-1).
+    elif result.failed_step == "dataset_none":
+        # P-262: a None dataset is usually a truncated data module, not a
+        # runtime error inside a complete function.  Name the missing return
+        # so the repair round rewrites the whole file instead of guessing.
+        issues += (
+            "\n\nThe white-listed data entry returned None. "
+            "`get_dataset(config)` must return a mapping with 'X' "
+            "(2-D, T>=64 rows) and 'y_next' (length T). A None result "
+            "usually means the file is truncated — for example the function "
+            "stops after computing split fractions and never reaches its "
+            "`return`. Complete the function and make sure every path "
+            "returns the dataset mapping."
+        )
     elif (
         result.failed_step == "train"
         and result.error.startswith(MISSING_TRAIN_ENTRY)
