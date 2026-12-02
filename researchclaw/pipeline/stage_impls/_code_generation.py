@@ -3261,6 +3261,18 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         layers=_probe_layers,
                     )
                     write_probe_report(stage_dir, _probe)
+        elif llm is None:
+            # P-261: make a skipped repair round visible; otherwise a fast
+            # stage failure looks like the probe rejected without retrying.
+            logger.warning(
+                "Stage 10: probe repair skipped — no LLM client available"
+            )
+        else:
+            logger.warning(
+                "Stage 10: probe repair skipped — probe files %s not in "
+                "generated files %s",
+                _probe.files, sorted(files)[:8],
+            )
         if getattr(_probe, "layer", "hard_fail") == "hard_fail":
             _record_gate(
                 stage_dir, "probe", "fail",
