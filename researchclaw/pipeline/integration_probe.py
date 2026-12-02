@@ -519,18 +519,18 @@ class _ConstructorMismatch(Exception):
 
 
 def _construct_monitor(cls, config, ds, model):
-    """P-264: instantiate a monitor with the documented constructor shapes.
+    """P-264/P-265: instantiate a monitor with the documented values.
 
-    Generated monitors inherit ``DriftMonitor(config, model, dataset)``, while
-    older modules only take ``(config)``.  Binding the candidates against the
-    real signature picks a working shape without probing with try/except; a
-    shape that binds but raises inside the constructor keeps its own error
-    text (P-244 H-8).
+    Generated monitors inherit either ``DriftMonitor(config, model, dataset)``
+    or ``BaseDriftMonitor(model, config)``, while older modules only take
+    ``(config)``.  P-265 maps values by *parameter name* first, so a
+    model-first constructor such as ``(model, config)`` receives the model
+    instead of the config.  Positional candidates remain as a fallback.
     """
     try:
         sig = inspect.signature(cls)
     except (TypeError, ValueError):
-        for args in ((config, model, ds), (config,)):
+        for args in ((config, model, ds), (model, config), (config,)):
             try:
                 return cls(*args)
             except TypeError:
@@ -539,11 +539,33 @@ def _construct_monitor(cls, config, ds, model):
             f"{cls.__name__} constructor must accept "
             "(config, model, dataset) or a compatible subset"
         )
+
+    kwargs = {}
+    for name, param in sig.parameters.items():
+        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            continue
+        low = name.lower()
+        if "config" in low or low == "cfg":
+            kwargs[name] = config
+        elif "model" in low or low in ("net", "network", "lnn"):
+            kwargs[name] = model
+        elif "data" in low or low in ("dataset", "ds"):
+            kwargs[name] = ds
+    if kwargs:
+        try:
+            sig.bind(**kwargs)
+        except TypeError:
+            pass
+        else:
+            return cls(**kwargs)
+
     candidates = (
         (config, model, ds),
         (config, ds, model),
-        (config, ds),
+        (model, config, ds),
+        (model, config),
         (config, model),
+        (config, ds),
         (config,),
     )
     for args in candidates:
