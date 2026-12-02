@@ -514,26 +514,48 @@ def _is_stub_body(body):
     return True
 
 
-def _constructor_accepts_config(cls):
-    """P-244 (H-8): can ``cls(config)`` satisfy the constructor signature?
+class _ConstructorMismatch(Exception):
+    """No documented monitor-constructor shape binds to the class signature."""
 
-    A constructor that needs a keyword-only or second required positional
-    parameter (e.g. ``(window)``) is reported as a contract mismatch.  A plain
-    ``(config)`` constructor that raises internally keeps its own error text so
-    the repair prompt is not pointed at the wrong problem.
+
+def _construct_monitor(cls, config, ds, model):
+    """P-264: instantiate a monitor with the documented constructor shapes.
+
+    Generated monitors inherit ``DriftMonitor(config, model, dataset)``, while
+    older modules only take ``(config)``.  Binding the candidates against the
+    real signature picks a working shape without probing with try/except; a
+    shape that binds but raises inside the constructor keeps its own error
+    text (P-244 H-8).
     """
     try:
         sig = inspect.signature(cls)
     except (TypeError, ValueError):
-        return True
-    required_positional = 0
-    for param in sig.parameters.values():
-        if param.kind is param.KEYWORD_ONLY and param.default is param.empty:
-            return False
-        if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
-            if param.default is param.empty:
-                required_positional += 1
-    return required_positional <= 1
+        for args in ((config, model, ds), (config,)):
+            try:
+                return cls(*args)
+            except TypeError:
+                continue
+        raise _ConstructorMismatch(
+            f"{cls.__name__} constructor must accept "
+            "(config, model, dataset) or a compatible subset"
+        )
+    candidates = (
+        (config, model, ds),
+        (config, ds, model),
+        (config, ds),
+        (config, model),
+        (config,),
+    )
+    for args in candidates:
+        try:
+            sig.bind(*args)
+        except TypeError:
+            continue
+        return cls(*args)
+    raise _ConstructorMismatch(
+        f"{cls.__name__} constructor must accept (config, model, dataset) "
+        f"or a compatible subset; signature is {sig}"
+    )
 
 
 def _monitor_classes(project, modules):
@@ -879,23 +901,17 @@ def run(project, min_samples, layers="v1"):
     for cls_name, cls in monitors.items():
         started = time.time()
         try:
-            monitor = cls(config)
-        except (TypeError, AttributeError) as exc:
-            if _constructor_accepts_config(cls):
-                _fail(steps, "monitor:" + cls_name, started, exc)
-                message = f"{type(exc).__name__}: {exc}"
-            else:
-                message = (
-                    f"{cls_name} must accept (config), not (window): {exc}"
-                )
-                _fail(steps, "monitor:" + cls_name, started,
-                      AssertionError(message))
+            monitor = _construct_monitor(cls, config, ds, model)
+        except _ConstructorMismatch as exc:
+            _fail(steps, "monitor:" + cls_name, started, exc)
             files = [f for f in (_module_file(cls),) if f]
             return _result(
-                False, "monitor:" + cls_name, steps, message,
+                False, "monitor:" + cls_name, steps, str(exc),
                 files, started_all,
             )
         except Exception as exc:
+            # The documented shape bound but the constructor raised: keep its
+            # own error text (P-244 H-8).
             _fail(steps, "monitor:" + cls_name, started, exc)
             files = [f for f in (_module_file(cls),) if f]
             return _result(

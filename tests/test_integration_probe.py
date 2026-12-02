@@ -166,7 +166,60 @@ class WindowMonitor:
 
     assert result.ok is False
     assert result.failed_step == "monitor:WindowMonitor"
-    assert "must accept (config)" in result.error
+    assert "must accept (config, model, dataset)" in result.error
+
+
+def test_monitor_constructor_with_model_and_dataset(tmp_path: Path) -> None:
+    monitors = '''
+import numpy as np
+
+
+def build_monitor_inputs(dataset, config=None):
+    return {"X": dataset["X"], "y_next": dataset["y_next"]}
+
+
+class FullMonitor:
+    def __init__(self, config, model, dataset):
+        self.config = config
+        self.model = model
+        self.dataset = dataset
+
+    def fit_calibration(self):
+        self.cal = float(np.mean(self.dataset["X"]))
+
+    def score(self):
+        return self.dataset["X"][:, 0]
+'''
+    root = _write_project(tmp_path / "exp", monitors=monitors)
+
+    result = run_probe(root)
+
+    assert result.ok, result.error
+    assert result.failed_step is None
+
+
+def test_monitor_constructor_internal_error_keeps_own_text(
+    tmp_path: Path,
+) -> None:
+    monitors = '''
+class ExplodingMonitor:
+    def __init__(self, config, model, dataset):
+        raise ValueError("boom")
+
+    def fit_calibration(self, model, dataset):
+        self.cal = dataset["X"]
+
+    def score(self, model, dataset):
+        return dataset["X"][:, 0]
+'''
+    root = _write_project(tmp_path / "exp", monitors=monitors)
+
+    result = run_probe(root)
+
+    assert result.ok is False
+    assert result.failed_step == "monitor:ExplodingMonitor"
+    assert "boom" in result.error
+    assert "must accept" not in result.error
 
 
 def test_abstract_base_and_leaf_runs_only_leaf(tmp_path: Path) -> None:
