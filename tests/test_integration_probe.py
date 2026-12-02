@@ -198,6 +198,28 @@ class FullMonitor:
     assert result.failed_step is None
 
 
+def test_monitor_constructor_model_before_config(tmp_path: Path) -> None:
+    monitors = '''
+class ModelFirstMonitor:
+    def __init__(self, model, config):
+        self.model = model
+        self.config = config
+
+    def fit_calibration(self, dataset):
+        assert hasattr(self.model, "forward"), type(self.model).__name__
+        assert not isinstance(self.config, dict)
+        self.cal = dataset["X"]
+
+    def score(self, dataset):
+        return dataset["X"][:, 0]
+'''
+    root = _write_project(tmp_path / "exp", monitors=monitors)
+
+    result = run_probe(root)
+
+    assert result.ok, result.error
+
+
 def test_monitor_constructor_internal_error_keeps_own_text(
     tmp_path: Path,
 ) -> None:
