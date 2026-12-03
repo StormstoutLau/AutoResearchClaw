@@ -653,6 +653,16 @@ subprocess_calls:
     owner: P-106
     expires: null
 
+  - id: S-065
+    relpath: researchclaw/pipeline/step_journal.py
+    qualname: _git_output
+    ordinal: 1
+    category: A
+    env: inherit
+    reason: "P-285 deploy identity: read-only git rev-parse HEAD / tree hash for deploy_manifest and code_version; falls back to empty outside a checkout"
+    owner: P-106
+    expires: null
+
 write_sites:
   - id: W-001
     relpath: researchclaw/experiment/code_agent.py
