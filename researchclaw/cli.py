@@ -1425,16 +1425,51 @@ def cmd_replay(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"replay: cannot write report: {exc}", file=sys.stderr)
             return 2
+    if args.precision_output and report.get("precision"):
+        try:
+            Path(cast(str, args.precision_output)).write_text(
+                json.dumps(report["precision"], ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"replay: cannot write precision report: {exc}", file=sys.stderr)
+            return 2
+    if args.shadow_output and report.get("shadow"):
+        try:
+            lines = "".join(
+                json.dumps(row, ensure_ascii=False) + "\n"
+                for row in report["shadow"]
+            )
+            Path(cast(str, args.shadow_output)).write_text(
+                lines, encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"replay: cannot write shadow report: {exc}", file=sys.stderr)
+            return 2
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        for name, gate in report["gates"].items():
+        if report.get("corpus"):
+            print(f"replay: {len(report['cases'])} case(s)")
+            for case in report["cases"]:
+                verdict = "MATCH" if case["matched"] else "MISMATCH"
+                print(f"  {case['case']}: {verdict} policy_ok={case['policy_ok']}")
+        for name, gate in report.get("gates", {}).items():
             print(
                 f"  {name}: {'PASS' if gate['ok'] else 'FAIL'} "
                 f"({len(gate['findings'])} finding(s))"
             )
             for finding in gate["findings"][:5]:
                 print(f"    - {finding}")
+        precision = report.get("precision") or {}
+        for name, metrics in precision.items():
+            if metrics.get("precision") is None:
+                continue
+            print(
+                f"  precision[{name}]: {metrics['precision']:.3f} "
+                f"mode={metrics['mode']} (tp={metrics['tp']}, fp={metrics['fp']}, "
+                f"fn={metrics['fn']}, unknown={metrics['unknown']})"
+            )
         if "matched" in report:
             print(f"replay: {'MATCH' if report['matched'] else 'MISMATCH'}")
         else:
@@ -2004,6 +2039,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _ = replay_p.add_argument("--json", action="store_true", help="Print JSON report")
     _ = replay_p.add_argument("--output", "-o", help="Write JSON report to this path")
+    _ = replay_p.add_argument(
+        "--precision-output",
+        help="Write per-gate precision metrics to this JSON path",
+    )
+    _ = replay_p.add_argument(
+        "--shadow-output",
+        help="Write shadow-mode observations as JSONL to this path",
+    )
 
     # P-147: ledger query + pipeline-skill reproducibility verification
     act_p = sub.add_parser(
