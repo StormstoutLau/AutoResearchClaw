@@ -1,0 +1,11 @@
+{
+  "gates": {
+    "syntax": true,
+    "entrypoint": true,
+    "contract": false,
+    "scoping": true
+  },
+  "contains": {
+    "contract": ["train_model", "does not match blueprint"]
+  }
+}

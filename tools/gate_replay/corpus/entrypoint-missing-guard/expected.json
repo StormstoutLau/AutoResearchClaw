@@ -1,0 +1,9 @@
+{
+  "gates": {
+    "syntax": true,
+    "entrypoint": false
+  },
+  "contains": {
+    "entrypoint": ["METRIC_DEF"]
+  }
+}

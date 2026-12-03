@@ -1,0 +1,14 @@
+{
+  "files": [
+    {
+      "name": "models.py",
+      "generation_order": 1,
+      "functions": [
+        {
+          "name": "train_model",
+          "signature": "(config, dataset) -> tuple"
+        }
+      ]
+    }
+  ]
+}

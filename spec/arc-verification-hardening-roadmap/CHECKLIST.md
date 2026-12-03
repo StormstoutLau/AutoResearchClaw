@@ -2,7 +2,7 @@
 id: arc-verification-hardening-roadmap-CHECKLIST
 type: design
 version: 1.0
-status: pending
+status: accepting
 date: 2026-12-04
 depends: [arc-verification-hardening-roadmap-IMPLEMENTATION]
 upstream: arc-verification-hardening-roadmap-IMPLEMENTATION
@@ -20,14 +20,14 @@ upstream: arc-verification-hardening-roadmap-IMPLEMENTATION
 | C-4 | P-284 登记 | 同上 | ✅ |
 | C-5 | P-285 登记 | 同上 | ✅ |
 | C-6 | P-286 登记 | 同上 | ✅ |
-| C-7 | 未实施 | 无代码改动；四份文档均写明未实施 | ✅ |
+| C-7 | 实施状态 | P-281 已实施；P-282..P-286 未实施 | ✅ |
 | C-8 | session | 每批 5/5，digest 绑定 | ✅ |
 
 ## 2. 实施后验收（各自批次另填）
 
-| 批次 | 验收要点 |
-|---|---|
-| P-281 | 语料可回放、<30s、CI 门禁；新增门禁必须带 case |
+| 批次 | 验收要点 | 结果 |
+|---|---|---|
+| P-281 | 语料可回放、<30s、CI 门禁；新增门禁必须带 case | ✅ 已实施（4 用例，5 tests passed） |
 | P-282 | 影子不阻断；precision 报告；FP<5% 才转 critical |
 | P-283 | 预算硬上限；无进展停止；函数级切片上下文 |
 | P-284 | 单一契约注册表；门禁顺序断言；迁移零行为变化 |
@@ -38,6 +38,7 @@ upstream: arc-verification-hardening-roadmap-IMPLEMENTATION
 
 | 门禁 | 结果 |
 |---|---|
+| P-281 定向测试 | 5 passed；CLI `replay signature-drift` matched |
 | dc_validator | 通过（5 文件，0 违规） |
 | step-gate | 6 个 session 各 5/5 |
 | verify-anchor | 每个 session 6 真实 / 0 硬性 / 0 软性 |
