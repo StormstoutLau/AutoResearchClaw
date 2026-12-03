@@ -18,6 +18,9 @@ from typing import Any, Iterable
 
 DEFAULT_NO_PROGRESS_ROUNDS = 2
 _IDENT_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+# ``[data.py:3] ...`` — line numbers shift as repairs insert or delete lines,
+# so they are stripped before comparing critical signatures.
+_LINE_REF_RE = re.compile(r":\d+(?=[\]\s])")
 
 
 @dataclass
@@ -26,6 +29,7 @@ class RepairBudget:
     max_seconds: float = 0.0
     started_at: float = field(default_factory=time.monotonic)
     last_count: int | None = None
+    last_key: tuple[str, ...] | None = None
     stalled: int = 0
     rounds: list[dict[str, Any]] = field(default_factory=list)
 
@@ -33,16 +37,32 @@ class RepairBudget:
         self,
         critical_count: int,
         *,
+        signatures: Iterable[str] | None = None,
         attempt: int = 0,
         prompt_chars: int = 0,
         response_chars: int = 0,
     ) -> str | None:
-        """Record one round; return a stop reason or ``None``."""
-        if self.last_count is not None and critical_count >= self.last_count:
-            self.stalled += 1
-        else:
-            self.stalled = 0
+        """Record one round; return a stop reason or ``None``.
+
+        Progress is "fewer critical issues" or "a different set of critical
+        issues".  P-236 (D-8) already treats alternating reasons as movement,
+        so an unchanged count alone must not stop the loop.  When
+        ``signatures`` is omitted the count is the only signal, which keeps
+        the original count-based behaviour for callers without issue text.
+        """
+        key: tuple[str, ...] | None = None
+        if signatures is not None:
+            key = tuple(sorted({
+                _LINE_REF_RE.sub("", str(sig)).strip() for sig in signatures
+            }))
+        progressed = (
+            self.last_count is None
+            or critical_count < self.last_count
+            or (key is not None and self.last_key is not None and key != self.last_key)
+        )
+        self.stalled = 0 if progressed else self.stalled + 1
         self.last_count = critical_count
+        self.last_key = key
         self.rounds.append({
             "attempt": int(attempt),
             "critical": int(critical_count),
@@ -51,7 +71,7 @@ class RepairBudget:
             "response_chars": int(response_chars),
             "elapsed_sec": round(time.monotonic() - self.started_at, 3),
         })
-        if self.stalled >= self.no_progress_rounds:
+        if self.no_progress_rounds > 0 and self.stalled >= self.no_progress_rounds:
             return "no_progress"
         if self.max_seconds > 0 and (
             time.monotonic() - self.started_at > self.max_seconds

@@ -43,6 +43,30 @@ def test_progress_resets_stall() -> None:
     assert budget.observe(1) is None
 
 
+def test_alternating_signatures_are_progress() -> None:
+    """P-236 (D-8): a different critical issue is movement, not a stall."""
+    budget = RepairBudget(no_progress_rounds=2)
+
+    assert budget.observe(1, signatures=["[data.py:3] value"]) is None
+    assert budget.observe(1, signatures=["[data.py:3] other"]) is None
+    assert budget.observe(1, signatures=["[data.py:3] value"]) is None
+
+
+def test_line_shift_of_same_issue_is_not_progress() -> None:
+    budget = RepairBudget(no_progress_rounds=2)
+
+    assert budget.observe(1, signatures=["[data.py:3] value"]) is None
+    assert budget.observe(1, signatures=["[data.py:9] value"]) is None
+    assert budget.observe(1, signatures=["[data.py:4] value"]) == "no_progress"
+
+
+def test_zero_no_progress_rounds_disables_the_check() -> None:
+    """The no-progress budget follows the repeat-rejection stop-loss flag."""
+    budget = RepairBudget(no_progress_rounds=0)
+
+    assert [budget.observe(3) for _ in range(5)] == [None] * 5
+
+
 def test_time_budget_stops() -> None:
     budget = RepairBudget(no_progress_rounds=99, max_seconds=0.001)
     budget.started_at -= 1.0

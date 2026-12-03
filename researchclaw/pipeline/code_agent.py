@@ -59,6 +59,7 @@ from researchclaw.pipeline.codegen_evidence import (
 )
 from researchclaw.pipeline.repair_trace import record as _record_repair_trace
 from researchclaw.pipeline.repair_budget import (
+    DEFAULT_NO_PROGRESS_ROUNDS,
     RepairBudget,
     extract_function_names,
     function_slice,
@@ -2012,7 +2013,14 @@ class CodeAgent:
         """
         self._log_event("Phase 2.5: Hard validation gates")
         self._reject_streak: dict[tuple[str, str], int] = {}
-        budget = RepairBudget()
+        # P-226 (D-1) lets operators disable the repeat-rejection stop-loss;
+        # the no-progress budget is the same family, so it follows the flag.
+        _stop_limit = int(self._cfg.repair_stop_after_rejections or 0)
+        budget = RepairBudget(
+            no_progress_rounds=(
+                DEFAULT_NO_PROGRESS_ROUNDS if _stop_limit > 0 else 0
+            )
+        )
 
         for attempt in range(self._cfg.hard_validation_max_repairs + 1):
             round_t0 = time.time()
@@ -2072,7 +2080,9 @@ class CodeAgent:
             for c in critical:
                 self._log_event(f"  CRITICAL: {c}")
 
-            _budget_reason = budget.observe(len(critical), attempt=attempt)
+            _budget_reason = budget.observe(
+                len(critical), signatures=critical, attempt=attempt,
+            )
             if _budget_reason:
                 self._log_event(
                     f"  Repair budget stop ({_budget_reason}) — "
