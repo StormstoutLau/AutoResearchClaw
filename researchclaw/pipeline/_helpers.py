@@ -650,6 +650,40 @@ def _extract_named_block(content: str, name: str) -> str | None:
     return blocks["main.py"]
 
 
+def _strip_leading_filename_line(code: str, file_name: str) -> str:
+    """Drop a model-echoed filename from the first line (P-268).
+
+    Replies sometimes start a fenced block with the bare filename::
+
+        adjoint_monitors.py
+        (module docstring)
+        from __future__ import annotations
+
+    ``ast.parse`` accepts that (it is a valid attribute expression) but
+    ``compile`` rejects ``from __future__`` at line 18, and Stage 10 only
+    discovered it at the exit smoke gate 2.5 hours later.  Only one leading
+    line is removed, and only when it names *file_name* — real code is never
+    touched.
+    """
+    text = str(code or "")
+    lines = text.splitlines()
+    if not lines:
+        return text
+    base = str(file_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if not base:
+        return text
+    stem = base[:-3] if base.endswith(".py") else base
+    names = {base.lower(), stem.lower()}
+    first = lines[0].strip().lower()
+    if first in names:
+        return "\n".join(lines[1:]).lstrip("\n")
+    for prefix in ("# filename:", "# file:", "filename:", "file:"):
+        if first.startswith(prefix):
+            if first[len(prefix):].strip() in names:
+                return "\n".join(lines[1:]).lstrip("\n")
+    return text
+
+
 def _extract_multi_file_blocks(
     content: str, *, promote_main: bool = True,
 ) -> dict[str, str]:
@@ -726,7 +760,7 @@ def _extract_multi_file_blocks(
             # Normalise to flat filenames (strip leading ./ or subdirs for safety)
             fname = fname.replace("\\", "/").split("/")[-1]
             if fname and fname.endswith(".py"):
-                files[fname] = code.strip()
+                files[fname] = _strip_leading_filename_line(code.strip(), fname)
         if files:
             # Ensure there is a main.py entry point
             if promote_main and "main.py" not in files:

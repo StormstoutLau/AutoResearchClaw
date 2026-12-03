@@ -5,10 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from researchclaw.config import CodeAgentConfig
+from researchclaw.experiment.validator import validate_syntax
 from researchclaw.pipeline._helpers import (
     _close_unterminated_fence,
     _extract_code_block,
     _extract_multi_file_blocks,
+    _strip_leading_filename_line,
 )
 from researchclaw.pipeline.code_agent import CodeAgent
 from researchclaw.pipeline.stage_impls import _code_generation
@@ -16,8 +18,10 @@ from researchclaw.pipeline.stage_impls._code_generation import (
     _accept_ablation_repair,
     _entrypoint_issues,
     _extract_valid_repair_files,
+    _is_parseable,
     _merge_repair_files,
     _request_repair_response,
+    _valid_single_file,
 )
 
 CONFIG_ONLY_MAIN = '''"""Configuration for the experiment."""
@@ -370,3 +374,73 @@ class TestAblationRepairGuard:
             content, files=self._files(), blueprint=self._blueprint(),
             truncated=False,
         ) == {}
+
+
+class TestFilenameEcho:
+    """P-268: a model-echoed filename must not reach the compiler."""
+
+    def test_bare_filename_line_is_stripped(self) -> None:
+        code = "data.py\ndef get_dataset():\n    return 1\n"
+        assert _strip_leading_filename_line(code, "data.py").startswith(
+            "def get_dataset"
+        )
+
+    def test_comment_marker_is_stripped(self) -> None:
+        for first in ("# filename: data.py", "# file: data.py", "filename:data.py"):
+            code = f"{first}\nX = 1\n"
+            assert _strip_leading_filename_line(code, "data.py").strip() == "X = 1"
+
+    def test_real_code_is_untouched(self) -> None:
+        code = "from __future__ import annotations\n\nX = 1\n"
+        assert _strip_leading_filename_line(code, "data.py") == code
+
+    def test_multi_file_blocks_strip_echo(self) -> None:
+        content = (
+            "```filename:main.py\n"
+            "def run():\n"
+            "    return 1\n"
+            "```\n"
+            "```filename:data.py\n"
+            "data.py\n"
+            "from __future__ import annotations\n"
+            "def get_dataset():\n"
+            "    return 1\n"
+            "```\n"
+        )
+        blocks = _extract_multi_file_blocks(content)
+        assert blocks["data.py"].startswith("from __future__")
+        assert "data.py\n" not in blocks["data.py"]
+
+    def test_single_file_extraction_strips_echo(self) -> None:
+        content = (
+            "```python\n"
+            "adjoint_monitors.py\n"
+            "from __future__ import annotations\n"
+            "def score():\n"
+            "    return 1\n"
+            "```\n"
+        )
+        code = CodeAgent._extract_single_file_code(content, "adjoint_monitors.py")
+        assert code.startswith("from __future__")
+
+
+class TestCompileGate:
+    """P-268: compile() catches what ast.parse accepts."""
+
+    MISPLACED_FUTURE = "x.py\nfrom __future__ import annotations\nX = 1\n"
+
+    def test_ast_accepts_but_compile_rejects(self) -> None:
+        import ast
+
+        ast.parse(self.MISPLACED_FUTURE)  # must not raise
+        assert not _is_parseable(self.MISPLACED_FUTURE, "x.py")
+        assert not _valid_single_file("x.py", self.MISPLACED_FUTURE)
+
+    def test_validate_syntax_reports_it(self) -> None:
+        result = validate_syntax(self.MISPLACED_FUTURE)
+        assert not result.ok
+        assert any(issue.category == "syntax" for issue in result.issues)
+
+    def test_valid_code_still_passes(self) -> None:
+        assert _is_parseable("from __future__ import annotations\nX = 1\n", "x.py")
+        assert validate_syntax("X = 1\n").ok
