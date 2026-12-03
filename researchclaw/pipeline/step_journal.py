@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import subprocess
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -50,6 +51,41 @@ def hash_text(text: str) -> str:
 _VERSION_FILES = ("code_agent.py", "stage_impls/_code_generation.py")
 
 
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _git_output(args: list[str]) -> str:
+    """Best-effort git lookup; ``""`` outside a checkout (P-285)."""
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(_repo_root()),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def git_commit() -> str:
+    """Deployed commit; ``ARC_DEPLOY_COMMIT`` wins inside a git-archive tgz."""
+    return (
+        os.environ.get("ARC_DEPLOY_COMMIT", "").strip()
+        or _git_output(["rev-parse", "HEAD"])
+    )
+
+
+def git_tree_hash() -> str:
+    """Git tree hash for the deployed source tree (P-285 D-285-1)."""
+    return (
+        os.environ.get("ARC_DEPLOY_TREE", "").strip()
+        or _git_output(["rev-parse", "HEAD^{tree}"])
+    )
+
+
 def _read_package_bytes(rel: str) -> bytes | None:
     """Read a generator file from the installed package (zip-safe).
 
@@ -78,6 +114,11 @@ def code_version() -> str:
     Design decision D-8 (B-33): one algorithm only — package version plus the
     first 8 hex chars of the two generator files, so a change to either file
     invalidates journalled steps without any manual bump.
+
+    P-285 (D-285-2): the deployed commit is folded into the same digest, so a
+    new deployment invalidates cached steps even when the two generator files
+    are byte-identical (for example when a dependency changed).  The public
+    shape stays ``<version>+<8 hex>`` for journal compatibility.
     """
     try:
         from researchclaw import __version__
@@ -90,6 +131,7 @@ def code_version() -> str:
         )
         __version__ = "0"
     digest = hashlib.sha256()
+    digest.update(git_commit().encode("utf-8"))
     for rel in _VERSION_FILES:
         data = _read_package_bytes(rel)
         if data is not None:

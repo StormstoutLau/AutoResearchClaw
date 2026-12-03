@@ -53,10 +53,12 @@ upstream: arc-verification-hardening-roadmap-DESIGN
 
 | 文件 | 计划内容 |
 |---|---|
-| `researchclaw/pipeline/runner.py` | 写 `deploy_manifest.json` 与 `stage_verdict.json` |
-| `researchclaw/pipeline/step_journal.py` | `code_version` 改为 commit + tree hash |
-| `researchclaw/cli.py` | `explain` 只读命令 |
-| `tests/test_stage_verdict.py` | manifest、resume 拒绝、explain 输出 |
+| `researchclaw/pipeline/repro_manifest.py`（新） | `deploy_manifest.json`：commit/tree hash/archive/config hash/模型 id；resume 版本拒绝 |
+| `researchclaw/pipeline/stage_verdict.py`（新） | `stage_verdict.json` 聚合门禁、尝试、修复、根因、耗时/成本；`explain` 数据源 |
+| `researchclaw/pipeline/runner.py` | 启动时写 manifest，每阶段结束写 verdict |
+| `researchclaw/pipeline/step_journal.py` | `code_version` 折入 commit，保持 `<version>+<8 hex>` 形状 |
+| `researchclaw/cli.py` | `explain` 只读命令；resume 版本冲突返回 1 |
+| `tests/test_stage_verdict.py` | manifest、resume 拒绝、verdict 聚合、历史 run 不判红 |
 
 ## 6. P-286 隔离与协议画像
 
@@ -69,5 +71,6 @@ upstream: arc-verification-hardening-roadmap-DESIGN
 
 ## 7. 边界
 
-- P-281..P-284 已实施；P-285/P-286 状态为 `planned`。
+- P-281..P-285 已实施；P-286 状态为 `planned`。
 - P-284 迁移期只登记现有门禁，不改变执行顺序与判定结果。
+- P-285 历史 run 只在 `explain` 中生成最小 verdict（`legacy: true`），不回写、不判红。

@@ -809,6 +809,24 @@ def execute_pipeline(
     except Exception:  # noqa: BLE001 - governance writes must not break the run
         logger.warning("run mandate initialisation failed", exc_info=True)
 
+    # P-285 (D-285-1/2): record the deployed code identity once per run and
+    # refuse to resume a run produced by a different generator.
+    try:
+        from researchclaw.pipeline.repro_manifest import ensure_manifest
+
+        ensure_manifest(
+            run_dir,
+            config,
+            resume=from_stage != Stage.TOPIC_INIT,
+            from_stage=int(from_stage),
+        )
+    except Exception as exc:  # noqa: BLE001 - identity must never be implicit
+        from researchclaw.pipeline.repro_manifest import CodeVersionMismatch
+
+        if isinstance(exc, CodeVersionMismatch):
+            raise
+        logger.warning("deploy manifest initialisation failed", exc_info=True)
+
     # Force the domain detector to honor a deployed profile (if any) so
     # every stage picks the same adapter.  Safe no-op when empty.
     try:
@@ -1082,6 +1100,16 @@ def execute_pipeline(
                    "error": (result.error or "")[:500]},
                   stage=stage_num)
         _record_attempt(run_dir, stage, result, _stage_started_at)
+        # P-285 (D-285-3): one verdict per finished stage, aggregating gates,
+        # attempts, accepted/rejected files, root cause and cost.
+        try:
+            from researchclaw.pipeline.stage_verdict import write_stage_verdict
+
+            write_stage_verdict(
+                run_dir, stage, result, elapsed_sec=elapsed,
+            )
+        except Exception:  # noqa: BLE001 - diagnosis must not break a run
+            logger.warning("stage verdict write failed for %s", stage.name)
 
         # ── Stop after to_stage if specified ──
         if to_stage is not None and stage == to_stage:
