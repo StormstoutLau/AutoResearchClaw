@@ -58,6 +58,13 @@ from researchclaw.pipeline.codegen_evidence import (
     symbol_contract_block,
 )
 from researchclaw.pipeline.repair_trace import record as _record_repair_trace
+from researchclaw.pipeline.repair_budget import (
+    DEFAULT_NO_PROGRESS_ROUNDS,
+    RepairBudget,
+    extract_function_names,
+    function_slice,
+    write_report as _write_repair_budget,
+)
 from researchclaw.pipeline import patch_edit
 from researchclaw.pipeline.entrypoint_contract import (
     ENTRYPOINT_MAX_TOKENS,
@@ -2006,6 +2013,14 @@ class CodeAgent:
         """
         self._log_event("Phase 2.5: Hard validation gates")
         self._reject_streak: dict[tuple[str, str], int] = {}
+        # P-226 (D-1) lets operators disable the repeat-rejection stop-loss;
+        # the no-progress budget is the same family, so it follows the flag.
+        _stop_limit = int(self._cfg.repair_stop_after_rejections or 0)
+        budget = RepairBudget(
+            no_progress_rounds=(
+                DEFAULT_NO_PROGRESS_ROUNDS if _stop_limit > 0 else 0
+            )
+        )
 
         for attempt in range(self._cfg.hard_validation_max_repairs + 1):
             round_t0 = time.time()
@@ -2038,6 +2053,14 @@ class CodeAgent:
                     issues=(),
                     outcome="passed",
                 )
+                _write_repair_budget(
+                    self._stage_dir,
+                    budget.report(
+                        "passed",
+                        attempts=attempt,
+                        max_attempts=self._cfg.hard_validation_max_repairs,
+                    ),
+                )
                 return files
 
             self._log_event(
@@ -2057,9 +2080,43 @@ class CodeAgent:
             for c in critical:
                 self._log_event(f"  CRITICAL: {c}")
 
+            _budget_reason = budget.observe(
+                len(critical), signatures=critical, attempt=attempt,
+            )
+            if _budget_reason:
+                self._log_event(
+                    f"  Repair budget stop ({_budget_reason}) — "
+                    "proceeding with warnings"
+                )
+                _write_repair_budget(
+                    self._stage_dir,
+                    budget.report(
+                        _budget_reason,
+                        attempts=attempt,
+                        max_attempts=self._cfg.hard_validation_max_repairs,
+                    ),
+                )
+                attempt_ledger.record(
+                    self._stage_dir,
+                    round_no=attempt,
+                    phase="stop_loss",
+                    files=self._critical_files(critical),
+                    issues=(_budget_reason,),
+                    outcome="stopped",
+                )
+                return files
+
             if attempt >= self._cfg.hard_validation_max_repairs:
                 self._log_event(
                     "  Max repair attempts reached — proceeding with warnings"
+                )
+                _write_repair_budget(
+                    self._stage_dir,
+                    budget.report(
+                        "max_attempts",
+                        attempts=attempt,
+                        max_attempts=self._cfg.hard_validation_max_repairs,
+                    ),
                 )
                 attempt_ledger.record(
                     self._stage_dir,
@@ -2337,9 +2394,20 @@ class CodeAgent:
         # P-228 (G-1): touched files stay complete; the rest become CodeMem
         # summaries once the raw context exceeds the budget.  P-240 (W-3):
         # the budget is derived from the model's context length, not a constant.
-        files_ctx = self._format_files(
-            files, keep_full=affected_files, budget=self._files_budget_chars(),
-        )
+        function_names = extract_function_names(critical_issues)
+        if function_names:
+            slices = "\n\n".join(
+                f"```filename:{name}\n{function_slice(files[name], function_names)}\n```"
+                for name in sorted(affected_files)
+                if name in files
+            )
+            files_ctx = slices + "\n\n" + self._format_files(
+                files, keep_full=set(), budget=self._files_budget_chars(),
+            )
+        else:
+            files_ctx = self._format_files(
+                files, keep_full=affected_files, budget=self._files_budget_chars(),
+            )
         issues_text = "\n".join(f"- {issue}" for issue in critical_issues)
         # P-231 (D-2): the previous prompt cut the blueprint to 4 000 chars,
         # which only covered the first module — the model was told to preserve

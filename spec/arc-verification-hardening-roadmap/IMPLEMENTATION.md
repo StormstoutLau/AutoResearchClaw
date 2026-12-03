@@ -34,7 +34,7 @@ upstream: arc-verification-hardening-roadmap-DESIGN
 
 | 文件 | 计划内容 |
 |---|---|
-| `researchclaw/pipeline/code_agent.py` | 阶段预算、critical 数进展判据、函数级修复切片 |
+| `researchclaw/pipeline/code_agent.py` | 阶段预算、critical 签名进展判据、函数级修复切片 |
 | `researchclaw/pipeline/stage_impls/_code_generation.py` | 同步修复协议与预算 |
 | `researchclaw/config.py` | 阶段 token/时间/成本上限配置 |
 | `tests/test_repair_budget.py` | 无进展停止、未知成本 abort、切片上下文 |

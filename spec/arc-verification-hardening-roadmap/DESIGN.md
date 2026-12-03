@@ -42,7 +42,7 @@ upstream: arc-verification-hardening-roadmap-RESEARCH
 | ID | 决策 |
 |---|---|
 | D-283-1 | 阶段级 token/时间/成本上限；成本未知按保守上界并强制 abort |
-| D-283-2 | 进展判据：两轮内 critical 数不下降 → `stop_reason=no_progress` |
+| D-283-2 | 进展判据：critical 数下降或 critical 签名集合变化才算进展；连续两轮无进展 → `stop_reason=no_progress`。签名先抹掉行号；`repair_stop_after_rejections=0` 时同族预算一并禁用 |
 | D-283-3 | 修复请求改为函数级切片（违规函数 + 契约 + 依赖签名），仅语法/截断才整文件 |
 | D-283-4 | attempt ledger 记录 token、成本、时长、接受/拒绝；supervisor 消费 |
 | D-283-5 | 停止/超预算写 `repair_budget.json` 与阶段 verdict |
