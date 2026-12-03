@@ -141,6 +141,64 @@ class TestStage12HardGuards:
         sr = self._call_experiment_run(stage_dir, run_dir, cfg, result)
         assert sr.status == StageStatus.DONE
 
+    def test_identical_conditions_are_rejected(
+        self, stage_dir: Path, run_dir: Path,
+    ) -> None:
+        """P-270: every condition reporting the same value is degenerate."""
+        cfg = _make_config()
+        result = MagicMock()
+        result.returncode = 0
+        result.timed_out = False
+        result.metrics = {"accuracy": 0.5}
+        result.stdout = (
+            'METRICS_JSON: {"metric":"accuracy","value":0.5,"n_eval":3,'
+            '"per_condition":{"a":0.5,"b":0.5,"c":0.5}}'
+        )
+        result.stderr = ""
+        result.elapsed_sec = 120.0
+
+        sr = self._call_experiment_run(stage_dir, run_dir, cfg, result)
+        assert sr.status == StageStatus.FAILED
+        assert "metric_degenerate" in (sr.error or "")
+
+    def test_distinct_conditions_pass(self, stage_dir: Path, run_dir: Path) -> None:
+        """P-270: conditions with different values remain valid."""
+        cfg = _make_config()
+        result = MagicMock()
+        result.returncode = 0
+        result.timed_out = False
+        result.metrics = {"accuracy": 0.7}
+        result.stdout = (
+            'METRICS_JSON: {"metric":"accuracy","value":0.7,"n_eval":3,'
+            '"per_condition":{"a":0.3,"b":0.7,"c":0.6}}'
+        )
+        result.stderr = ""
+        result.elapsed_sec = 120.0
+
+        sr = self._call_experiment_run(stage_dir, run_dir, cfg, result)
+        assert sr.status == StageStatus.DONE
+
+    def test_chance_metric_with_fallback_warnings_is_rejected(
+        self, stage_dir: Path, run_dir: Path,
+    ) -> None:
+        """P-270: 0.5 plus train/score warnings means the harness fell back."""
+        cfg = _make_config()
+        result = MagicMock()
+        result.returncode = 0
+        result.timed_out = False
+        result.metrics = {"accuracy": 0.5}
+        result.stdout = "Training complete"
+        result.stderr = (
+            "WARN: train_model: takes 2 positional arguments but 3 were given\n"
+            "WARN: fit_calibration: invalid index\n"
+            "WARN: score: invalid index"
+        )
+        result.elapsed_sec = 120.0
+
+        sr = self._call_experiment_run(stage_dir, run_dir, cfg, result)
+        assert sr.status == StageStatus.FAILED
+        assert "metric_fallback" in (sr.error or "")
+
     def test_stdout_failure_no_metrics_returns_failed(self, stage_dir: Path, run_dir: Path) -> None:
         """Experiment with failure signals in stdout and no metrics returns FAILED."""
         cfg = _make_config()
