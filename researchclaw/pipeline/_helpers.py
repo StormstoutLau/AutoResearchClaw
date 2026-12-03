@@ -407,6 +407,25 @@ def _read_best_analysis(run_dir: Path) -> str:
     return _read_prior_artifact(run_dir, "analysis.md") or ""
 
 
+_STAGE_DIR_RE = re.compile(r"^stage-\d+(?:_v\d+)?$")
+
+
+def _canonical_stage_dirs(run_dir: Path) -> list[Path]:
+    """Live stage directories only (P-269).
+
+    ``run_dir.glob("stage-*")`` also matches archives such as
+    ``stage-10.bak-p242`` or ``stage-10.p242-data-entry-fail``.  Reverse
+    lexicographic order then ranks those *above* the live ``stage-10``, so
+    ``_read_prior_artifact("experiment/")`` returned a month-old project and
+    Stage 12 ran the wrong code.  Versioned ``stage-13_v1`` snapshots stay
+    supported.
+    """
+    return [
+        path for path in run_dir.glob("stage-*")
+        if path.is_dir() and _STAGE_DIR_RE.match(path.name)
+    ]
+
+
 def _read_prior_artifact(run_dir: Path, filename: str) -> str | None:
     # R14-2: Sort so non-versioned dirs (stage-13) come before versioned (stage-13_v1).
     # Within the same stage number, prefer the latest (non-versioned) copy.
@@ -421,7 +440,9 @@ def _read_prior_artifact(run_dir: Path, filename: str) -> str | None:
                 return (name, -999)
         return (name, 0)  # Non-versioned: highest priority
 
-    for stage_subdir in sorted(run_dir.glob("stage-*"), key=_stage_sort_key, reverse=True):
+    for stage_subdir in sorted(
+        _canonical_stage_dirs(run_dir), key=_stage_sort_key, reverse=True,
+    ):
         candidate = stage_subdir / filename
         if candidate.is_file():
             try:
@@ -446,7 +467,9 @@ def _find_prior_file(run_dir: Path, filename: str) -> Path | None:
                 return (name, -999)
         return (name, 0)
 
-    for stage_subdir in sorted(run_dir.glob("stage-*"), key=_stage_sort_key, reverse=True):
+    for stage_subdir in sorted(
+        _canonical_stage_dirs(run_dir), key=_stage_sort_key, reverse=True,
+    ):
         candidate = stage_subdir / filename
         if candidate.is_file():
             return candidate
