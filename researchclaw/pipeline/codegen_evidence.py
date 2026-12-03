@@ -273,6 +273,291 @@ def _declared_symbols(
     return out
 
 
+# P-279: blueprint signatures are contracts.  Only functions that explicitly
+# declare a signature participate; entries without one keep the legacy
+# name-only behaviour.
+_CONFIG_PARAM_NAMES = frozenset({
+    "config", "cfg", "settings", "conf", "configuration",
+})
+_DATASET_PARAM_NAMES = frozenset({
+    "dataset", "data", "ds", "datasets", "data_bundle",
+})
+
+
+def _split_signature_params(text: str) -> list[str]:
+    """Split a parameter list on top-level commas (respect brackets/quotes)."""
+    parts: list[str] = []
+    depth = 0
+    quote = ""
+    start = 0
+    for index, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if char in ("'", '"'):
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _signature_spec(signature: str) -> tuple[list[str], int, bool] | None:
+    """Parse ``(config, dataset=..., *args) -> T`` into a small contract.
+
+    Returns ``(positional_names, required_count, wildcard)`` or ``None`` when
+    no parenthesised parameter list can be parsed.  ``wildcard`` is true when
+    the declaration contains ``*args`` / ``**kwargs``: such a function accepts
+    any call shape, so arity checks are skipped.
+    """
+    text = str(signature or "")
+    start = text.find("(")
+    if start < 0:
+        return None
+    depth = 0
+    end = -1
+    for index in range(start, len(text)):
+        char = text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                end = index
+                break
+    if end < 0:
+        return None
+    body = text[start + 1:end].strip()
+    if not body:
+        return [], 0, False
+    names: list[str] = []
+    required = 0
+    wildcard = False
+    for raw in _split_signature_params(body):
+        token = raw.strip()
+        if not token or token in ("/", "*"):
+            continue
+        if token.startswith("**") or token.startswith("*"):
+            wildcard = True
+            continue
+        name = token.split("=", 1)[0].split(":", 1)[0].strip()
+        if not name.isidentifier():
+            return None
+        names.append(name)
+        if "=" not in token:
+            required += 1
+    return names, required, wildcard
+
+
+def _param_role(name: str) -> str:
+    lowered = str(name or "").strip().lower()
+    if lowered in _CONFIG_PARAM_NAMES:
+        return "config"
+    if lowered in _DATASET_PARAM_NAMES:
+        return "dataset"
+    return ""
+
+
+def _declared_signatures(
+    blueprint: Mapping[str, Any],
+) -> list[tuple[str, str, str]]:
+    """Blueprint-declared ``(file, function, signature)`` triples."""
+    out: list[tuple[str, str, str]] = []
+    for entry in _blueprint_file_entries(blueprint):
+        file_name = _basename(str(entry.get("name") or ""))
+        if not file_name:
+            continue
+        for key in ("functions", "symbols", "required_symbols"):
+            value = entry.get(key)
+            items = value if isinstance(value, (list, tuple)) else [value]
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                name = _as_text(item.get("name"))
+                signature = _as_text(item.get("signature"))
+                if name.isidentifier() and signature:
+                    out.append((file_name, name, signature))
+    return out
+
+
+def _actual_signature(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[list[str], int, bool, bool]:
+    args = node.args
+    positional = [arg.arg for arg in list(args.posonlyargs) + list(args.args)]
+    required = max(0, len(positional) - len(args.defaults))
+    return positional, required, args.vararg is not None, args.kwarg is not None
+
+
+def _format_signature(names: list[str], varargs: bool, kwarg: bool) -> str:
+    parts = list(names)
+    if varargs:
+        parts.append("*args")
+    if kwarg:
+        parts.append("**kwargs")
+    return "(" + ", ".join(parts) + ")"
+
+
+def signature_mismatches(
+    blueprint: Mapping[str, Any], file_name: str, code: str,
+) -> list[str]:
+    """Declared signatures that the delivered module does not satisfy.
+
+    Arity is always checked.  For training/data entries the first two
+    parameters additionally have to look like ``config`` and ``dataset``;
+    aliases such as ``cfg``/``ds`` are accepted.  Returns human-readable
+    issues (without the file prefix).
+    """
+    wanted = [
+        (name, signature)
+        for declared_file, name, signature in _declared_signatures(blueprint)
+        if declared_file == _basename(file_name)
+    ]
+    if not wanted or not str(code or "").strip():
+        return []
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    defined = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    issues: list[str] = []
+    for func_name, signature in wanted:
+        node = defined.get(func_name)
+        if node is None:
+            continue
+        spec = _signature_spec(signature)
+        if spec is None or spec[2]:
+            continue
+        expected_names, expected_required, _ = spec
+        actual_names, actual_required, varargs, kwarg = _actual_signature(node)
+        problem = ""
+        if actual_required > len(expected_names):
+            problem = (
+                f"requires {actual_required} parameter(s), blueprint "
+                f"declares {len(expected_names)}"
+            )
+        elif not varargs and not kwarg and len(actual_names) < expected_required:
+            problem = (
+                f"accepts {len(actual_names)} positional parameter(s), "
+                f"blueprint declares {expected_required}"
+            )
+        elif func_name in _TRAIN_ENTRY_NAMES or _is_data_entry_name(func_name):
+            if expected_names and _param_role(expected_names[0]) == "config":
+                if actual_names:
+                    if actual_names[0].lower() not in _CONFIG_PARAM_NAMES:
+                        problem = (
+                            f"first parameter is {actual_names[0]!r}, expected "
+                            "a config parameter"
+                        )
+                elif not (kwarg or varargs):
+                    problem = "no config parameter"
+            if not problem and len(expected_names) > 1:
+                if _param_role(expected_names[1]) == "dataset":
+                    if len(actual_names) >= 2:
+                        if actual_names[1].lower() not in _DATASET_PARAM_NAMES:
+                            problem = (
+                                f"second parameter is {actual_names[1]!r}, "
+                                "expected a dataset parameter"
+                            )
+                    elif not (kwarg or varargs):
+                        problem = "no dataset parameter"
+        if problem:
+            actual = _format_signature(actual_names, varargs, kwarg)
+            issues.append(
+                f"{func_name} signature {actual} does not match blueprint "
+                f"{signature}: {problem}"
+            )
+    return issues
+
+
+def check_entrypoint_calls(
+    blueprint: Mapping[str, Any], files: Mapping[str, str],
+) -> list[EvidenceFailure]:
+    """Validate ``main.py`` call arity for declared train/data entries."""
+    main_code = files.get("main.py")
+    if not main_code:
+        return []
+    targets: dict[str, tuple[list[str], int, bool]] = {}
+    for _file_name, name, signature in _declared_signatures(blueprint):
+        if name not in _TRAIN_ENTRY_NAMES and not _is_data_entry_name(name):
+            continue
+        spec = _signature_spec(signature)
+        if spec is not None:
+            targets[name] = spec
+    if not targets:
+        return []
+    try:
+        tree = ast.parse(str(main_code))
+    except SyntaxError:
+        return []
+    failures: list[EvidenceFailure] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        spec = targets.get(node.func.id)
+        if spec is None:
+            continue
+        names, required, wildcard = spec
+        if wildcard:
+            continue
+        if any(isinstance(arg, ast.Starred) for arg in node.args):
+            continue
+        if any(keyword.arg is None for keyword in node.keywords):
+            continue
+        positional = len(node.args)
+        if positional > len(names):
+            failures.append(EvidenceFailure(
+                code="entrypoint_call_mismatch",
+                detail=(
+                    f"main.py:{node.func.id} call passes {positional} "
+                    f"positional argument(s); blueprint declares {names}"
+                ),
+            ))
+            continue
+        covered = set(names[:positional]) | {
+            str(keyword.arg) for keyword in node.keywords if keyword.arg
+        }
+        missing = [name for name in names[:required] if name not in covered]
+        if missing:
+            failures.append(EvidenceFailure(
+                code="entrypoint_call_mismatch",
+                detail=(
+                    f"main.py:{node.func.id} call misses {missing}; "
+                    f"blueprint declares {names}"
+                ),
+            ))
+    return failures
+
+
+def file_contract_violations(
+    blueprint: Mapping[str, Any], file_name: str, code: str,
+) -> list[str]:
+    """Missing symbols + signature issues for one delivered file."""
+    issues = [
+        f"missing symbol {symbol}"
+        for symbol in missing_symbols(blueprint, file_name, code)
+    ]
+    issues.extend(signature_mismatches(blueprint, file_name, code))
+    if _basename(file_name) == "main.py":
+        issues.extend(
+            failure.detail
+            for failure in check_entrypoint_calls(
+                blueprint, {_basename(file_name): code},
+            )
+        )
+    return issues
+
+
 _DATA_ENTRY_PREFIXES = ("get_", "load_", "make_", "build_")
 _DATA_ENTRY_SUFFIX = "dataset"
 _DATA_FILE_STEMS = frozenset({
@@ -390,6 +675,51 @@ def _blueprint_file_entries(blueprint: Mapping[str, Any]) -> list[dict[str, Any]
     ]
 
 
+def _normalize_train_entry_signatures(files: list[dict[str, Any]]) -> bool:
+    """Rewrite an already-declared train entry with a wrong signature.
+
+    P-279: a blueprint can declare ``train_model(model, dataset, config)`` and
+    the generator will faithfully implement it, while the probe/entrypoint use
+    ``train_model(config, dataset)``.  The declaration, not the generated code,
+    is the single contract, so normalize it here before generation.  Entries
+    without a signature keep the legacy behaviour (name-only contract).
+    """
+    changed = False
+    for entry in files:
+        functions = entry.get("functions")
+        items = list(functions) if isinstance(functions, (list, tuple)) else []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if _as_text(item.get("name")) not in _TRAIN_ENTRY_NAMES:
+                continue
+            signature = _as_text(item.get("signature"))
+            if not signature:
+                continue
+            spec = _signature_spec(signature)
+            valid = bool(
+                spec is not None
+                and not spec[2]
+                and len(spec[0]) >= 2
+                and _param_role(spec[0][0]) == "config"
+                and _param_role(spec[0][1]) == "dataset"
+            )
+            if valid:
+                continue
+            item["signature"] = "(config, dataset) -> tuple"
+            pseudocode = str(item.get("pseudocode") or "")
+            note = (
+                "Signature contract: train_model(config, dataset) -> "
+                "(model, history); do not add required parameters."
+            )
+            if note not in pseudocode:
+                item["pseudocode"] = (
+                    pseudocode + ("\n" if pseudocode else "") + note
+                )
+            changed = True
+    return changed
+
+
 def ensure_train_entry_contract(blueprint: dict[str, Any]) -> bool:
     """Inject ``train_model(config, dataset)`` when the blueprint omits one.
 
@@ -402,6 +732,8 @@ def ensure_train_entry_contract(blueprint: dict[str, Any]) -> bool:
     files = _blueprint_file_entries(blueprint)
     if not files:
         return False
+    if _normalize_train_entry_signatures(files):
+        return True
     if any(
         symbol in _TRAIN_ENTRY_NAMES
         for _, symbol in _declared_symbols(blueprint)
@@ -550,9 +882,8 @@ def check_symbol_contract(
     is not reported twice.
     """
     declared = _declared_symbols(blueprint)
-    if not declared:
-        return []
     delivered = {_basename(name): code for name, code in files.items()}
+    failures: list[EvidenceFailure] = []
     missing: list[str] = []
     for file_name, symbol in declared:
         code = delivered.get(file_name)
@@ -560,13 +891,20 @@ def check_symbol_contract(
             continue
         if symbol not in _defined_names(code):
             missing.append(f"{file_name}:{symbol}")
-    if not missing:
-        return []
-    return [EvidenceFailure(
-        code="blueprint_symbols_missing",
-        detail="declared symbols not found in the delivered code: "
-        + ", ".join(sorted(set(missing))),
-    )]
+    if missing:
+        failures.append(EvidenceFailure(
+            code="blueprint_symbols_missing",
+            detail="declared symbols not found in the delivered code: "
+            + ", ".join(sorted(set(missing))),
+        ))
+    for file_name, code in delivered.items():
+        for issue in signature_mismatches(blueprint, file_name, code):
+            failures.append(EvidenceFailure(
+                code="blueprint_signature_mismatch",
+                detail=f"{file_name}:{issue}",
+            ))
+    failures.extend(check_entrypoint_calls(blueprint, files))
+    return failures
 
 
 # ---------------------------------------------------------------------------

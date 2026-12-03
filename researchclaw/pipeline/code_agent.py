@@ -53,6 +53,7 @@ from researchclaw.pipeline.codegen_evidence import (
     declared_symbols,
     ensure_data_entry_contract,
     ensure_train_entry_contract,
+    file_contract_violations,
     missing_symbols,
     symbol_contract_block,
 )
@@ -1682,24 +1683,28 @@ class CodeAgent:
                 logger.error("Stage 10 module generation failed: %s", message)
                 raise ModuleExtractionError(file_name=file_name, reason=reason)
 
-            # B-34 M5: check the symbols the blueprint declares for THIS file
-            # right after it is generated.  The stage-exit gate caught them
-            # only after all modules, hard validation, the entrypoint and the
-            # alignment pass — 61 minutes in run J — and then failed the stage.
+            # B-34 M5 + P-279: check the symbols AND signatures the blueprint
+            # declares for THIS file right after it is generated.  Name-only
+            # checks let `train_model(model, X_train, y_train, config)` through
+            # while the probe calls `train_model(config, dataset)`.
             declared = declared_symbols(blueprint, file_name)
-            missing = missing_symbols(blueprint, file_name, code)
-            if missing:
+            violations = file_contract_violations(blueprint, file_name, code)
+            if violations:
+                missing = missing_symbols(blueprint, file_name, code)
                 self._log_event(
-                    f"  {file_name}: {len(missing)} declared symbol(s) missing "
-                    f"({', '.join(missing[:6])}) — targeted repair"
+                    f"  {file_name}: {len(violations)} declared contract "
+                    f"violation(s) ({'; '.join(violations[:3])}) — targeted repair"
                 )
                 repair_user = sp.user + (
                     "\n\nSYMBOL CONTRACT: the blueprint declares these names "
                     f"for this file: {', '.join(declared)}.\n"
-                    "Your previous answer did not define: "
-                    f"{', '.join(missing)}.\n"
-                    "Re-emit the COMPLETE file and define EVERY declared name "
-                    "at the top level (no placeholders)."
+                    "Your previous answer violates the declared contract:\n"
+                    + "\n".join(f"- {item}" for item in violations)
+                    + "\nRe-emit the COMPLETE file and define EVERY declared "
+                    "name at the top level (no placeholders). For every "
+                    "declared function, make the parameter list match the "
+                    "blueprint signature exactly; do not add required "
+                    "parameters."
                 )
                 resp2 = self._chat(
                     sp.system, repair_user, max_tokens=budget, **_extra_kwargs,
@@ -1710,23 +1715,28 @@ class CodeAgent:
                     )
                 code2 = self._extract_single_file_code(resp2.content, file_name)
                 if code2:
+                    violations = file_contract_violations(
+                        blueprint, file_name, code2,
+                    )
                     missing = missing_symbols(blueprint, file_name, code2)
-                if code2 and not missing:
+                if code2 and not violations:
                     code = code2
                     resp = resp2
                     self._log_event(
-                        f"  {file_name}: symbol contract satisfied after repair"
+                        f"  {file_name}: contract satisfied after repair"
                     )
                 else:
+                    reason = "symbols_missing" if missing else "signature_mismatch"
                     self._codegen_diag.setdefault("module_failures", []).append({
                         "file": file_name,
-                        "reason": "symbols_missing",
+                        "reason": reason,
                         "budget_tokens": budget,
                         "missing_symbols": missing[:20],
+                        "contract_violations": violations[:20],
                     })
                     self._record_module_failure(
                         file_name=file_name,
-                        reason="symbols_missing",
+                        reason=reason,
                         truncated=False,
                         file_spec_str=file_spec_str,
                         dep_code=dep_code,
@@ -1734,13 +1744,13 @@ class CodeAgent:
                         model=str(getattr(resp2, "model", "") or ""),
                     )
                     message = (
-                        f"{file_name}: declared symbols still missing after "
-                        f"repair ({', '.join(missing[:6])})"
+                        f"{file_name}: declared contract still violated after "
+                        f"repair ({'; '.join(violations[:3])})"
                     )
                     self._log_event(f"  ERROR: {message}")
                     logger.error("Stage 10 module generation failed: %s", message)
                     raise ModuleExtractionError(
-                        file_name=file_name, reason="symbols_missing",
+                        file_name=file_name, reason=reason,
                     )
 
             # P-268: ast.parse accepts a misplaced ``from __future__``; only
