@@ -456,18 +456,26 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     print()
 
-    results = execute_pipeline(
-        run_dir=run_dir,
-        run_id=run_id,
-        config=config,
-        adapters=adapters,
-        from_stage=from_stage,
-        to_stage=to_stage,
-        auto_approve_gates=auto_approve,
-        stop_on_gate=stop_on_gate,
-        skip_noncritical=skip_noncritical,
-        kb_root=kb_root_path,
-    )
+    try:
+        results = execute_pipeline(
+            run_dir=run_dir,
+            run_id=run_id,
+            config=config,
+            adapters=adapters,
+            from_stage=from_stage,
+            to_stage=to_stage,
+            auto_approve_gates=auto_approve,
+            stop_on_gate=stop_on_gate,
+            skip_noncritical=skip_noncritical,
+            kb_root=kb_root_path,
+        )
+    except Exception as exc:  # noqa: BLE001
+        from researchclaw.pipeline.repro_manifest import CodeVersionMismatch
+
+        if isinstance(exc, CodeVersionMismatch):
+            print(f"[{run_id}] resume refused: {exc}", file=sys.stderr)
+            return 1
+        raise
 
     done = sum(1 for r in results if r.status.value == "done")
     paused = sum(1 for r in results if r.status.value == "paused")
@@ -1405,6 +1413,57 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0 if report["consistent"] else 1
 
 
+def cmd_explain(args: argparse.Namespace) -> int:
+    """Read-only run explanation: manifest + per-stage verdicts (P-285)."""
+    import json
+
+    from researchclaw.pipeline.stage_verdict import explain_run
+
+    try:
+        report = explain_run(Path(cast(str, args.run_dir)))
+    except FileNotFoundError as exc:
+        print(f"explain: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+    manifest = report.get("manifest") or {}
+    code = manifest.get("code") or {}
+    print(f"run: {report['run_dir']}")
+    print(
+        "code: {version}+{commit}{legacy}".format(
+            version=code.get("version") or "?",
+            commit=(code.get("commit") or "nogit")[:12],
+            legacy=" (legacy: no manifest)" if not manifest else "",
+        )
+    )
+    for stage in report["stages"]:
+        gates = len(stage.get("gates") or ())
+        cost = stage.get("cost_usd")
+        elapsed = stage.get("elapsed_sec")
+        print(
+            "  {stage:>2} {name:<22} {verdict:<7} gates={gates}"
+            " attempts={attempts} {elapsed} {cost}".format(
+                stage=int(stage.get("stage") or 0),
+                name=str(stage.get("stage_name") or ""),
+                verdict=str(stage.get("verdict") or "unknown"),
+                gates=gates,
+                attempts=int(stage.get("attempts") or 0),
+                elapsed=("-" if elapsed is None else f"{float(elapsed):.1f}s"),
+                cost=("" if cost is None else f"${float(cost):.4f}"),
+            )
+        )
+    summary = report["summary"]
+    print(
+        "summary: {pass_} pass, {fail} fail, {unknown} unknown "
+        "({stages} stage dirs)".format(
+            pass_=summary["pass"], fail=summary["fail"],
+            unknown=summary["unknown"], stages=summary["stages"],
+        )
+    )
+    return 0
+
+
 def cmd_replay(args: argparse.Namespace) -> int:
     """Replay deterministic Stage 10 gates without LLM/sandbox (P-281)."""
     import json
@@ -2048,6 +2107,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write shadow-mode observations as JSONL to this path",
     )
 
+    # P-285: read-only run explanation
+    explain_p = sub.add_parser(
+        "explain", help="Explain a finished run from its verdicts (read-only)"
+    )
+    _ = explain_p.add_argument("run_dir", help="Run artifacts directory")
+    _ = explain_p.add_argument("--json", action="store_true", help="Print JSON")
+
     # P-147: ledger query + pipeline-skill reproducibility verification
     act_p = sub.add_parser(
         "actions", help="Query the action ledger of a finished run (read-only)"
@@ -2389,6 +2455,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_audit(args)
     elif command == "replay":
         return cmd_replay(args)
+    elif command == "explain":
+        return cmd_explain(args)
     elif command == "actions":
         return cmd_actions(args)
     elif command == "pipeline-skill":
