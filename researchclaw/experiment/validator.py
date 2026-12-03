@@ -312,10 +312,17 @@ def extract_imports(code: str) -> set[str]:
 
 
 def validate_syntax(code: str) -> CodeValidation:
-    """Check *code* parses as valid Python."""
+    """Check *code* parses and compiles as valid Python (P-268).
+
+    ``ast.parse`` alone accepts constructs the compiler rejects — notably a
+    ``from __future__`` import that is not at the beginning of the file
+    (a model-echoed filename line pushes it down).  ``compile`` is still a
+    pure syntax check: the code is not executed.
+    """
     result = CodeValidation()
     try:
         ast.parse(code)
+        compile(str(code), "<generated>", "exec")
     except SyntaxError as exc:
         result.issues.append(
             ValidationIssue(

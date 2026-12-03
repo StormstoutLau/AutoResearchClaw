@@ -156,10 +156,16 @@ def _blueprint_file_names(blueprint: Any) -> set[str]:
     return names
 
 
-def _is_parseable(code: str) -> bool:
-    """B-29: reject syntax-broken repair output before it overwrites a file."""
+def _is_parseable(code: str, name: str = "<generated>") -> bool:
+    """B-29/P-268: reject code the compiler cannot accept.
+
+    ``ast.parse`` accepts a misplaced ``from __future__`` import; ``compile``
+    does not.  Both are pure syntax checks — nothing is executed.
+    """
+    text = str(code or "")
     try:
-        ast.parse(str(code or ""))
+        ast.parse(text)
+        compile(text, str(name or "<generated>"), "exec")
     except SyntaxError:
         return False
     return True
@@ -237,11 +243,9 @@ def _extract_valid_repair_files(
             continue
         if not isinstance(code, str) or not code.strip():
             continue
-        try:
-            ast.parse(code)
-        except SyntaxError as exc:
+        if not _is_parseable(code, name):
             logger.warning(
-                "Stage 10 repair: ignoring syntax-invalid %s (%s)", name, exc,
+                "Stage 10 repair: ignoring syntax-invalid %s", name,
             )
             continue
         if name == "main.py":
@@ -700,11 +704,9 @@ def _valid_single_file(name: str, code: str) -> bool:
     """Syntax + entrypoint validation for a single per-file repair reply."""
     if not str(code or "").strip():
         return False
-    try:
-        ast.parse(code)
-    except SyntaxError as exc:
+    if not _is_parseable(code, name):
         logger.warning(
-            "Stage 10 repair: ignoring syntax-invalid %s (%s)", name, exc,
+            "Stage 10 repair: ignoring syntax-invalid %s", name,
         )
         return False
     if name == "main.py":

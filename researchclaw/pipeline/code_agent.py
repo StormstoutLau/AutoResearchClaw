@@ -38,6 +38,7 @@ from researchclaw.config import CodeAgentConfig
 from researchclaw.pipeline._helpers import (
     _close_unterminated_fence,
     _extract_named_block,
+    _strip_leading_filename_line,
 )
 from researchclaw.llm.limits import (
     DEFAULT_OUTPUT_TOKENS,
@@ -79,7 +80,7 @@ class ModuleExtractionError(RuntimeError):
 
     def __init__(self, *, file_name: str, reason: str) -> None:
         self.file_name = file_name
-        self.reason = reason  # "truncated" | "empty" | "symbols_missing"
+        self.reason = reason  # "truncated" | "empty" | "symbols_missing" | "syntax_error"
         super().__init__(
             f"{file_name}: module extraction failed ({reason}) — refusing to "
             "continue with a missing or partial module"
@@ -1742,6 +1743,36 @@ class CodeAgent:
                         file_name=file_name, reason="symbols_missing",
                     )
 
+            # P-268: ast.parse accepts a misplaced ``from __future__``; only
+            # compile() rejects it.  Check at the module boundary so the stage
+            # fails here instead of at the exit smoke gate hours later.
+            try:
+                compile(code, file_name, "exec")
+            except SyntaxError as exc:
+                message = (
+                    f"{file_name}: generated module does not compile "
+                    f"(line {exc.lineno}): {exc.msg}"
+                )
+                self._codegen_diag.setdefault("module_failures", []).append({
+                    "file": file_name,
+                    "reason": "syntax_error",
+                    "line": exc.lineno,
+                })
+                self._record_module_failure(
+                    file_name=file_name,
+                    reason="syntax_error",
+                    truncated=False,
+                    file_spec_str=file_spec_str,
+                    dep_code=dep_code,
+                    prompt_version=getattr(sp, "version", ""),
+                    model=str(getattr(resp, "model", "") or ""),
+                )
+                self._log_event(f"  ERROR: {message}")
+                logger.error("Stage 10 module generation failed: %s", message)
+                raise ModuleExtractionError(
+                    file_name=file_name, reason="syntax_error",
+                ) from exc
+
             generated_files[file_name] = code
             self._record_actual_module_size(file_name, code)
 
@@ -1863,10 +1894,14 @@ class CodeAgent:
         # silently dropped.
         content = _close_unterminated_fence(content)
 
+        def _clean(text: str) -> str:
+            # P-268: drop a model-echoed filename line before validation.
+            return _strip_leading_filename_line(text.strip(), expected_name)
+
         # Try to extract from ```python``` block
         m = re.search(r"```python\s*\n(.*?)```", content, re.DOTALL)
         if m and m.group(1).strip():
-            return m.group(1).strip()
+            return _clean(m.group(1))
 
         # Try ```filename:xxx.py block
         m = re.search(
@@ -1874,19 +1909,19 @@ class CodeAgent:
             content, re.DOTALL,
         )
         if m and m.group(1).strip():
-            return m.group(1).strip()
+            return _clean(m.group(1))
 
         # Any other fenced block — e.g. a plain ``` with no language tag,
         # which models commonly emit even when told to skip fences entirely.
         m = re.search(r"```[^\n`]*\n(.*?)```", content, re.DOTALL)
         if m and m.group(1).strip():
-            return m.group(1).strip()
+            return _clean(m.group(1))
 
         # No fence found — only trust the raw response as code if it
         # actually parses as valid Python. Without this check, a
         # conversational reply (e.g. "Same, no change.") gets accepted
         # verbatim and silently corrupts the file.
-        stripped = content.strip()
+        stripped = _clean(content)
         if stripped:
             try:
                 ast.parse(stripped)
