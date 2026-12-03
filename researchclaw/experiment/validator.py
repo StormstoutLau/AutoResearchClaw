@@ -733,6 +733,138 @@ def check_class_quality(all_files: dict[str, str]) -> list[str]:
     return warnings
 
 
+def _stmt_range(stmts: list[ast.stmt], fallback: int) -> tuple[int, int]:
+    """Source range of a statement list (empty bodies collapse to *fallback*)."""
+    if not stmts:
+        return fallback, fallback
+    start = min(getattr(stmt, "lineno", fallback) for stmt in stmts)
+    end = max(
+        getattr(stmt, "end_lineno", None) or getattr(stmt, "lineno", fallback)
+        for stmt in stmts
+    )
+    return start, end
+
+
+def _collect_branch_bindings(
+    stmts: list[ast.stmt],
+    if_line: int,
+    branch_range: tuple[int, int],
+    result: dict[str, list[tuple[int, int, int]]],
+) -> None:
+    """Record assignments made directly in one if/else branch.
+
+    Nested ifs are collected with their own branch range so an outer ``if``
+    does not make a nested assignment look unconditional.
+    """
+    for stmt in stmts:
+        if isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            for target in _extract_assign_targets(stmt):
+                result.setdefault(target, []).append(
+                    (branch_range[0], branch_range[1], if_line)
+                )
+        elif isinstance(stmt, ast.If):
+            _collect_branch_bindings(
+                stmt.body,
+                stmt.lineno,
+                _stmt_range(stmt.body, stmt.lineno),
+                result,
+            )
+            _collect_branch_bindings(
+                stmt.orelse,
+                stmt.lineno,
+                _stmt_range(stmt.orelse, stmt.lineno),
+                result,
+            )
+
+
+def _branch_assigns_all(stmts: list[ast.stmt], var: str) -> bool:
+    """True when every path through *stmts* assigns *var*."""
+    for stmt in stmts:
+        if isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            if var in _extract_assign_targets(stmt):
+                return True
+        elif isinstance(stmt, ast.If):
+            if (
+                stmt.orelse
+                and _branch_assigns_all(stmt.body, var)
+                and _branch_assigns_all(stmt.orelse, var)
+            ):
+                return True
+    return False
+
+
+def _all_store_names(node: ast.AST) -> set[str]:
+    return {
+        sub.id
+        for sub in ast.walk(node)
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store)
+    }
+
+
+def _conditional_scoping_risks(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[tuple[str, int, int, int]]:
+    """Return ``(var, first_assign_line, use_line, if_line)`` risks.
+
+    A use is risky only when it is outside every branch that assigns the
+    variable and no complete if/else guarantees the binding.  This is the
+    shared detector for warnings and ``auto_fix_unbound_locals``.
+    """
+    outer_bound: set[str] = set()
+    conditional: dict[str, list[tuple[int, int, int]]] = {}
+    safe_after: dict[str, int] = {}
+    for child in fn_node.body:
+        if isinstance(child, ast.If):
+            _collect_branch_bindings(
+                child.body,
+                child.lineno,
+                _stmt_range(child.body, child.lineno),
+                conditional,
+            )
+            _collect_branch_bindings(
+                child.orelse,
+                child.lineno,
+                _stmt_range(child.orelse, child.lineno),
+                conditional,
+            )
+            for var in _all_store_names(child):
+                if _branch_assigns_all([child], var):
+                    end = getattr(child, "end_lineno", None) or child.lineno
+                    safe_after[var] = max(safe_after.get(var, 0), end)
+        else:
+            for var in _all_store_names(child):
+                outer_bound.add(var)
+            for var in _extract_assign_targets(child):
+                end = getattr(child, "end_lineno", None) or child.lineno
+                safe_after[var] = max(safe_after.get(var, 0), end)
+
+    risks: list[tuple[str, int, int, int]] = []
+    for var, bindings in conditional.items():
+        if var in outer_bound:
+            continue
+        first_line = min(item[0] for item in bindings)
+        guaranteed = safe_after.get(var, 0)
+        for later in ast.walk(fn_node):
+            if not (
+                isinstance(later, ast.Name)
+                and later.id == var
+                and isinstance(later.ctx, ast.Load)
+            ):
+                continue
+            line = later.lineno
+            if line <= first_line:
+                continue
+            if guaranteed and line > guaranteed:
+                continue
+            if any(start <= line <= end for start, end, _ in bindings):
+                continue
+            risks.append(
+                (var, first_line, line, min(item[2] for item in bindings))
+            )
+            break
+    return risks
+
+
 def check_variable_scoping(code: str, fname: str = "main.py") -> list[str]:
     """Detect common variable scoping bugs in experiment code.
 
@@ -749,50 +881,15 @@ def check_variable_scoping(code: str, fname: str = "main.py") -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-
-        # Collect variables assigned only inside if/elif/else branches
-        if_only_vars: dict[str, int] = {}
-        top_level_vars: set[str] = set()
-
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.If):
-                _collect_if_only_assignments(child, if_only_vars)
-            elif isinstance(child, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-                for target in _extract_assign_targets(child):
-                    top_level_vars.add(target)
-
-        # Check for variables used after the if block but only defined inside it
-        for var_name, var_line in if_only_vars.items():
-            if var_name not in top_level_vars:
-                # Check if this variable is used later in the function
-                for later_node in ast.walk(node):
-                    if (
-                        isinstance(later_node, ast.Name)
-                        and later_node.id == var_name
-                        and isinstance(later_node.ctx, ast.Load)
-                        and later_node.lineno > var_line
-                    ):
-                        warnings.append(
-                            f"[{fname}:{var_line}] Variable '{var_name}' is assigned "
-                            f"only inside an if-branch but used at line "
-                            f"{later_node.lineno} — will cause UnboundLocalError "
-                            f"if the branch is not taken"
-                        )
-                        break
+        for var, assign_line, use_line, _ in _conditional_scoping_risks(node):
+            warnings.append(
+                f"[{fname}:{assign_line}] Variable '{var}' is assigned "
+                f"only inside an if-branch but used at line "
+                f"{use_line} — will cause UnboundLocalError "
+                "if the branch is not taken"
+            )
 
     return warnings
-
-
-def _collect_if_only_assignments(
-    if_node: ast.If, result: dict[str, int]
-) -> None:
-    """Collect variables assigned only inside if/elif branches."""
-    for child in ast.iter_child_nodes(if_node):
-        if isinstance(child, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-            for target in _extract_assign_targets(child):
-                result[target] = child.lineno
-        elif isinstance(child, ast.If):
-            _collect_if_only_assignments(child, result)
 
 
 def _extract_assign_targets(node: ast.AST) -> list[str]:
@@ -830,63 +927,17 @@ def auto_fix_unbound_locals(code: str) -> tuple[str, int]:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-
-        if_only_vars: dict[str, int] = {}
-        top_level_vars: set[str] = set()
-        if_line_map: dict[str, int] = {}  # var -> if-statement lineno
-
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.If):
-                before: dict[str, int] = {}
-                _collect_if_only_assignments(child, before)
-                for var_name, var_line in before.items():
-                    if_only_vars[var_name] = var_line
-                    if_line_map[var_name] = child.lineno
-            else:
-                # Any binding that is NOT exclusively inside a top-level
-                # if-statement means the variable is not "if-only" and must
-                # not be pre-seeded with ``= None`` (doing so would clobber a
-                # value assigned in a for/while/with/try body). Collect every
-                # Store-context name and except-handler binding from these
-                # non-if children so such variables are excluded below.
-                for sub in ast.walk(child):
-                    if isinstance(sub, ast.Name) and isinstance(
-                        sub.ctx, ast.Store
-                    ):
-                        top_level_vars.add(sub.id)
-                    elif isinstance(sub, ast.ExceptHandler) and sub.name:
-                        top_level_vars.add(sub.name)
-
-        for var_name, var_line in if_only_vars.items():
-            if var_name in top_level_vars:
-                continue
-            # Confirm it's actually used later
-            used_later = False
-            for later_node in ast.walk(node):
-                if (
-                    isinstance(later_node, ast.Name)
-                    and later_node.id == var_name
-                    and isinstance(later_node.ctx, ast.Load)
-                    and later_node.lineno > var_line
-                ):
-                    used_later = True
-                    break
-            if not used_later:
-                continue
-
-            if_lineno = if_line_map.get(var_name)
-            if if_lineno is None:
-                continue
-            # Determine indentation of the if-statement
-            if if_lineno <= len(lines):
-                if_line = lines[if_lineno - 1]
-                indent = if_line[: len(if_line) - len(if_line.lstrip())]
+        for var, _assign_line, _use_line, if_line in _conditional_scoping_risks(node):
+            # Determine indentation of the controlling if-statement
+            if if_line <= len(lines):
+                if_text = lines[if_line - 1]
+                indent = if_text[: len(if_text) - len(if_text.lstrip())]
             else:
                 indent = "    "
-            insertions.setdefault(if_lineno, [])
-            fix_line = f"{indent}{var_name} = None\n"
-            if fix_line not in insertions[if_lineno]:
-                insertions[if_lineno].append(fix_line)
+            insertions.setdefault(if_line, [])
+            fix_line = f"{indent}{var} = None\n"
+            if fix_line not in insertions[if_line]:
+                insertions[if_line].append(fix_line)
 
     if not insertions:
         return code, 0
