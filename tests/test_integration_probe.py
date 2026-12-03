@@ -133,6 +133,27 @@ def train_model(config, dataset):
     assert "models.py" in result.files
 
 
+def test_train_wrong_signature_reports_contract(tmp_path: Path) -> None:
+    models = '''
+class Model:
+    def forward(self, x):
+        return x
+
+
+def train_model(model, X_train, y_train, config):
+    return Model(), {}
+'''
+    root = _write_project(tmp_path / "exp", models=models)
+
+    result = run_probe(root)
+
+    assert result.ok is False
+    assert result.failed_step == "train"
+    assert "signature" in result.error
+    assert "model, X_train, y_train, config" in result.error
+    assert "contract requires (config, dataset)" in result.error
+
+
 def test_missing_train_entry_reports_train_with_candidates(tmp_path: Path) -> None:
     models = '''
 class Model:

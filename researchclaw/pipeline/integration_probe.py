@@ -384,6 +384,50 @@ def _positional_count(fn):
     return count, varargs
 
 
+def _signature_text(fn):
+    """Best-effort signature for contract violation messages (P-279)."""
+    try:
+        return str(inspect.signature(fn))
+    except (TypeError, ValueError):
+        return "unknown"
+
+
+def _call_train(fn, config, ds):
+    """Call the training entry by parameter names, then by position.
+
+    The blueprint contract is ``train_model(config, dataset)``.  Generated
+    code sometimes uses aliases (``cfg``/``ds``) or names the parameters in a
+    different order; binding by name handles those without guessing.  When the
+    real signature cannot accept that shape, fall back to the historical
+    positional calls so legacy one-argument entries keep working.
+    """
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(config, ds)
+    kwargs = {}
+    for name, param in sig.parameters.items():
+        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            continue
+        lowered = name.lower()
+        if lowered in ("config", "cfg", "settings", "conf", "configuration"):
+            kwargs[name] = config
+        elif lowered in ("dataset", "data", "ds", "datasets", "data_bundle"):
+            kwargs[name] = ds
+    try:
+        sig.bind(**kwargs)
+    except TypeError:
+        pass
+    else:
+        return fn(**kwargs)
+    count, varargs = _positional_count(fn)
+    if count >= 2 or varargs:
+        return fn(config, ds)
+    if count == 1:
+        return fn(ds)
+    return fn()
+
+
 def _load_modules(project):
     sys.path.insert(0, str(project))
     modules = {}
@@ -949,13 +993,7 @@ def run(project, min_samples, layers="v1"):
             _train_candidates(project, modules), started_all,
         )
     try:
-        count, varargs = _positional_count(train_fn)
-        if count >= 2 or varargs:
-            trained = train_fn(config, ds)
-        elif count == 1:
-            trained = train_fn(ds)
-        else:
-            trained = train_fn()
+        trained = _call_train(train_fn, config, ds)
         if isinstance(trained, (tuple, list)) and len(trained) >= 2:
             model, history = trained[0], trained[1]
         elif isinstance(trained, (tuple, list)):
@@ -965,14 +1003,23 @@ def run(project, min_samples, layers="v1"):
         if not callable(getattr(model, "forward", None)):
             raise AssertionError("trained model has no forward()")
     except Exception as exc:
-        _fail(steps, "train", started, exc)
+        message = (
+            f"{type(exc).__name__}: {exc} (train entry signature "
+            f"{_signature_text(train_fn)}; contract requires (config, dataset))"
+        )
+        steps.append({
+            "step": "train",
+            "ok": False,
+            "error": message,
+            "traceback": "".join(
+                traceback.format_exception(type(exc), exc, exc.__traceback__)
+            ),
+            "elapsed_sec": _elapsed(started),
+        })
         files = [f for f in (_module_file(train_fn),) if f]
         if not files and (project / "models.py").is_file():
             files = ["models.py"]
-        return _result(
-            False, "train", steps,
-            f"{type(exc).__name__}: {exc}", files, started_all,
-        )
+        return _result(False, "train", steps, message, files, started_all)
     _step(steps, "train:" + train_name, started)
 
     monitors = _monitor_classes(project, modules)

@@ -22,6 +22,7 @@ from researchclaw.pipeline.codegen_evidence import (
     check_symbol_contract,
     declared_symbols,
     evaluate_stage10_evidence,
+    file_contract_violations,
     load_blueprint,
     missing_symbols,
     resolve_metric,
@@ -637,18 +638,24 @@ def _ensure_entrypoint(
     return files
 
 
-def _missing_symbols_by_file(
+def _contract_violations_by_file(
     failures: list[Any],
 ) -> dict[str, list[str]]:
-    """Turn symbol-contract failures into ``{file: [symbol, ...]}``."""
-    missing: dict[str, list[str]] = {}
+    """Turn symbol/signature/call failures into ``{file: [issue, ...]}``."""
+    violations: dict[str, list[str]] = {}
     for failure in failures:
+        code = str(getattr(failure, "code", "") or "")
         detail = str(getattr(failure, "detail", "") or "")
+        if code in ("blueprint_signature_mismatch", "entrypoint_call_mismatch"):
+            name, _, issue = detail.partition(":")
+            if name.strip() and issue.strip():
+                violations.setdefault(name.strip(), []).append(issue.strip())
+            continue
         for item in detail.split(":", 1)[-1].split(","):
             name, _, symbol = item.strip().partition(":")
             if name.strip() and symbol.strip():
-                missing.setdefault(name.strip(), []).append(symbol.strip())
-    return missing
+                violations.setdefault(name.strip(), []).append(symbol.strip())
+    return violations
 
 
 def _is_large_file(code: str, symbols: list[str] | None = None) -> bool:
@@ -850,32 +857,46 @@ def _repair_one_file_for_symbols(
     stage_dir: Path,
     llm: LLMClient,
     pm: PromptManager,
+    force_rewrite: bool = False,
 ) -> str | None:
-    """Ask for one complete file that defines ``symbols`` (P-231 D-3/D-6).
+    """Ask for one complete file that satisfies the declared contract.
 
     One file per request keeps the reply inside the output budget: the five
     files of run O needed ~60 KB of code, which truncated at 32 768 twice per
     attempt.  A second truncation ends the attempt for this file instead of
     resending the same prompt — the same reply is the expected outcome.
+    ``force_rewrite`` disables the large-file ``@@INSERT`` path because a
+    signature change has to edit an existing definition, not add a new one.
     """
+    violations = "\n".join(f"- {item}" for item in symbols)
+    heading = (
+        "Violations"
+        if any(
+            "signature" in item or "call passes" in item or "call misses" in item
+            for item in symbols
+        )
+        else "Missing"
+    )
     prompt = (
-        "The delivered code is missing symbols declared in the architecture "
-        "blueprint.\n\n"
+        "The delivered code violates the architecture blueprint contract.\n\n"
         "## Symbol contract\n"
         f"{contract_block}\n\n"
-        f"## Missing in `{name}`\n"
-        f"- {name}: {', '.join(symbols)}\n\n"
+        f"## {heading} in `{name}`\n"
+        f"{violations}\n\n"
         f"## Current `{name}`\n"
         f"```filename:{name}\n{files[name]}\n```\n\n"
         "## Rules\n"
-        "1. Add every missing symbol with a real implementation\n"
-        "2. Change nothing else — same imports, same existing classes and "
+        "1. Define every missing symbol with a real implementation\n"
+        "2. If a symbol exists with the wrong signature, or a call passes the "
+        "wrong number of arguments, change only the signature/call to match "
+        "the blueprint; do not add required parameters\n"
+        "3. Change nothing else — same imports, same existing classes and "
         "functions, same public names\n"
-        "3. Keep the file complete and runnable\n"
-        f"4. Output ONLY `{name}` as one ```filename:{name}``` block\n"
+        "4. Keep the file complete and runnable\n"
+        f"5. Output ONLY `{name}` as one ```filename:{name}``` block\n"
     )
     system = pm.system("code_generation")
-    _large = _is_large_file(files[name], symbols)
+    _large = _is_large_file(files[name], symbols) and not force_rewrite
     if _large:
         # P-236 (D-5): a large file gets @@INSERT definitions, not a rewrite.
         return _repair_large_file_for_symbols(
@@ -965,15 +986,15 @@ def _ensure_symbol_contract(
     if not failures:
         return files
 
-    missing = _missing_symbols_by_file(failures)
-    affected = {name for name in missing if name in files}
+    violations = _contract_violations_by_file(failures)
+    affected = {name for name in violations if name in files}
     if not affected:
         return files
     logger.warning(
-        "Stage 10: symbol contract broken after late rewrite: %s",
+        "Stage 10: contract broken after late rewrite: %s",
         "; ".join(
-            f"{name}: {', '.join(symbols)}"
-            for name, symbols in sorted(missing.items())
+            f"{name}: {', '.join(items)}"
+            for name, items in sorted(violations.items())
         ),
     )
 
@@ -983,8 +1004,12 @@ def _ensure_symbol_contract(
     repaired: dict[str, str] = {}
     for name in sorted(affected):
         code = _repair_one_file_for_symbols(
-            name, files, missing[name], contract_block,
+            name, files, violations[name], contract_block,
             stage_dir=stage_dir, llm=llm, pm=pm,
+            force_rewrite=any(
+                "signature" in item or "call " in item
+                for item in violations[name]
+            ),
         )
         if code is not None:
             repaired[name] = code
@@ -994,7 +1019,7 @@ def _ensure_symbol_contract(
     # missed nine symbols, so no fix could ever land.
     accepted: dict[str, str] = {}
     for name, code in repaired.items():
-        if missing_symbols(blueprint, name, code):
+        if file_contract_violations(blueprint, name, code):
             continue
         if name == "main.py" and _entrypoint_issues(code):
             continue
