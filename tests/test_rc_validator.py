@@ -11,6 +11,7 @@ from researchclaw.experiment.validator import (
     ValidationIssue,
     auto_fix_unbound_locals,
     check_filename_collisions,
+    check_variable_scoping,
     extract_imports,
     format_issues_for_llm,
     validate_code,
@@ -438,3 +439,105 @@ def test_auto_fix_still_seeds_genuine_if_only_var():
     fixed, n = auto_fix_unbound_locals(code)
     assert n >= 1
     assert "result = None" in fixed
+
+
+def test_scoping_ignores_use_inside_same_if_branch():
+    """b20: alpha/mix are used inside the same branch that assigns them."""
+    code = (
+        "def f(post, latent):\n"
+        "    out = post.copy()\n"
+        "    if post.size:\n"
+        "        alpha = 1.0\n"
+        "        mix = latent\n"
+        "        out = (1.0 - alpha) * post + alpha * mix\n"
+        "    return out\n"
+    )
+
+    assert check_variable_scoping(code, "data.py") == []
+
+
+def test_scoping_ignores_complete_if_else_assignment():
+    """b20: transition_window is assigned in both branches, then used."""
+    code = (
+        "def f(abrupt, test_len):\n"
+        "    if abrupt:\n"
+        "        transition_window = 1\n"
+        "    else:\n"
+        "        transition_window = max(3, int(0.15 * test_len))\n"
+        "    if transition_window <= 1:\n"
+        "        return 1.0\n"
+        "    return 0.0\n"
+    )
+
+    assert check_variable_scoping(code, "data.py") == []
+
+
+def test_scoping_ignores_else_branch_use():
+    """b20: end is assigned and used inside the else branch."""
+    code = (
+        "def f(flag):\n"
+        "    if flag:\n"
+        "        return 0\n"
+        "    else:\n"
+        "        end = 10\n"
+        "        return end\n"
+    )
+
+    assert check_variable_scoping(code, "data.py") == []
+
+
+def test_scoping_flags_genuine_if_only_use():
+    code = (
+        "def f(flag):\n"
+        "    if flag:\n"
+        "        x = 1\n"
+        "    return x\n"
+    )
+
+    warnings = check_variable_scoping(code, "data.py")
+    assert len(warnings) == 1
+    assert "UnboundLocalError" in warnings[0]
+
+
+def test_scoping_flags_nested_if_assignment():
+    code = (
+        "def f(a, b):\n"
+        "    if a:\n"
+        "        if b:\n"
+        "            x = 1\n"
+        "        return x\n"
+        "    return 0\n"
+    )
+
+    warnings = check_variable_scoping(code, "data.py")
+    assert len(warnings) == 1
+    assert "x" in warnings[0]
+
+
+def test_auto_fix_does_not_seed_same_branch_use():
+    code = (
+        "def f(flag):\n"
+        "    if flag:\n"
+        "        x = 1\n"
+        "        return x\n"
+        "    return 0\n"
+    )
+    fixed, n = auto_fix_unbound_locals(code)
+
+    assert n == 0
+    assert "x = None" not in fixed
+
+
+def test_auto_fix_does_not_seed_complete_if_else():
+    code = (
+        "def f(flag):\n"
+        "    if flag:\n"
+        "        x = 1\n"
+        "    else:\n"
+        "        x = 2\n"
+        "    return x\n"
+    )
+    fixed, n = auto_fix_unbound_locals(code)
+
+    assert n == 0
+    assert "x = None" not in fixed
