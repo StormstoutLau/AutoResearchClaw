@@ -20,7 +20,7 @@ upstream: arc-verification-hardening-roadmap-IMPLEMENTATION
 | C-4 | P-284 登记 | 同上 | ✅ |
 | C-5 | P-285 登记 | 同上 | ✅ |
 | C-6 | P-286 登记 | 同上 | ✅ |
-| C-7 | 实施状态 | P-281 已实施；P-282..P-286 未实施 | ✅ |
+| C-7 | 实施状态 | P-281..P-284 已实施；P-285/P-286 未实施 | ✅ |
 | C-8 | session | 每批 5/5，digest 绑定 | ✅ |
 
 ## 2. 实施后验收（各自批次另填）
@@ -30,7 +30,7 @@ upstream: arc-verification-hardening-roadmap-IMPLEMENTATION
 | P-281 | 语料可回放、<30s、CI 门禁；新增门禁必须带 case | ✅ 已实施（5 用例，5 tests passed） |
 | P-282 | 影子不阻断；precision 报告；FP<5% 才转 critical | ✅ 已实施（precision 1.000，10 tests passed） |
 | P-283 | 预算硬上限；无进展停止；函数级切片上下文 | ✅ 已实施（11 tests + 19 guardrail passed） |
-| P-284 | 单一契约注册表；门禁顺序断言；迁移零行为变化 | 待实施 |
+| P-284 | 单一契约注册表；门禁顺序断言；迁移零行为变化 | ✅ 已实施（11 tests + 68 regression passed） |
 | P-285 | deploy_manifest、code_version、stage_verdict、explain | 待实施 |
 | P-286 | 默认无网络/只读数据/快照；协议画像与切换 | 待实施 |
 
@@ -41,6 +41,7 @@ upstream: arc-verification-hardening-roadmap-IMPLEMENTATION
 | P-281 定向测试 | 5 passed；CLI `replay signature-drift` matched |
 | P-282 定向测试 | 10 passed；corpus precision=1.000；shadow 不阻断 |
 | P-283 定向测试 | 11 passed；guardrail 19 passed；无进展/时间预算停止；签名变化不误停 |
+| P-284 定向测试 | 11 passed；契约/门禁注册表；未注册门禁拒绝；166 stage10 regression passed |
 | dc_validator | 通过（5 文件，0 违规） |
 | step-gate | 6 个 session 各 5/5 |
 | verify-anchor | 每个 session 6 真实 / 0 硬性 / 0 软性 |

@@ -24,6 +24,15 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from researchclaw.pipeline.metric_contract import validate_metrics
+from researchclaw.pipeline.contract_registry import (
+    CONFIG_PARAM_NAMES as _CONFIG_PARAM_NAMES,
+    DATASET_PARAM_NAMES as _DATASET_PARAM_NAMES,
+    TRAIN_ENTRY_NAMES as _TRAIN_ENTRY_NAMES,
+    build_contract_registry,
+    is_data_entry_name as _is_data_entry_name,
+    param_role as _param_role,
+    parse_signature,
+)
 from researchclaw.utils.paths import safe_join
 
 EVIDENCE_NAME = "codegen_evidence.json"
@@ -218,172 +227,40 @@ def _basename(name: str) -> str:
     return name.replace("\\", "/").rsplit("/", 1)[-1].strip()
 
 
-_SYMBOL_KEYS = ("symbols", "required_symbols", "classes", "functions")
-
-
 def _declared_symbols(
     blueprint: Mapping[str, Any],
 ) -> list[tuple[str, str]]:
     """Blueprint-declared ``(file, symbol)`` pairs (B-34 M4).
 
-    Only entries that also carry ``generation_order`` participate, matching
-    ``_declared_files``.  ``symbols``/``required_symbols`` accept plain
-    strings or ``{name: ...}`` mappings; ``classes``/``functions`` accept
-    strings or ``{name: ...}`` too, so all four spellings work.
+    P-284: derived from :mod:`contract_registry`; only ordered files
+    participate, matching ``_declared_files``.  ``symbols``/``required_symbols``
+    accept plain strings or ``{name: ...}`` mappings; ``classes``/``functions``
+    accept strings or ``{name: ...}`` too, so all four spellings work.
     """
-    entries = blueprint.get("files")
-    if isinstance(entries, dict):
-        entries = [
-            {**_entry, "name": _entry.get("name") or str(key)}
-            if isinstance(_entry, dict) else {"name": str(key)}
-            for key, _entry in entries.items()
-        ]
-    if not isinstance(entries, list):
-        return []
-    out: list[tuple[str, str]] = []
-    for entry in entries:
-        if not isinstance(entry, dict) or "generation_order" not in entry:
-            continue
-        file_name = _basename(next(
-            (_as_text(entry.get(key)) for key in _FILE_NAME_KEYS
-             if _as_text(entry.get(key))),
-            "",
-        ))
-        if not file_name:
-            continue
-        for key in _SYMBOL_KEYS:
-            value = entry.get(key)
-            items = value if isinstance(value, (list, tuple)) else [value]
-            for item in items:
-                if isinstance(item, str):
-                    symbol = item.strip()
-                elif isinstance(item, Mapping):
-                    symbol = _as_text(item.get("name"))
-                else:
-                    symbol = ""
-                # P-232: only real identifiers can be definitions.  Run P's
-                # blueprint listed the guard block as a "function" named
-                # ``if __name__ == "__main__"``; requiring that as a symbol
-                # made module generation fail on a file that was correct.
-                # P-240: a blueprint may also list the guard as a function
-                # named ``__main__`` — an identifier, but never a definition,
-                # so it must not gate the module.
-                if symbol and symbol.isidentifier() and symbol != "__main__":
-                    out.append((file_name, symbol))
-    return out
+    return [
+        (file_name, symbol)
+        for file_name, symbol in build_contract_registry(
+            blueprint,
+        ).declared_symbol_pairs(ordered_only=True)
+    ]
 
 
-# P-279: blueprint signatures are contracts.  Only functions that explicitly
-# declare a signature participate; entries without one keep the legacy
-# name-only behaviour.
-_CONFIG_PARAM_NAMES = frozenset({
-    "config", "cfg", "settings", "conf", "configuration",
-})
-_DATASET_PARAM_NAMES = frozenset({
-    "dataset", "data", "ds", "datasets", "data_bundle",
-})
-
-
-def _split_signature_params(text: str) -> list[str]:
-    """Split a parameter list on top-level commas (respect brackets/quotes)."""
-    parts: list[str] = []
-    depth = 0
-    quote = ""
-    start = 0
-    for index, char in enumerate(text):
-        if quote:
-            if char == quote:
-                quote = ""
-            continue
-        if char in ("'", '"'):
-            quote = char
-        elif char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth = max(0, depth - 1)
-        elif char == "," and depth == 0:
-            parts.append(text[start:index])
-            start = index + 1
-    parts.append(text[start:])
-    return parts
-
-
+# P-284: the symbol/signature contract now comes from the single registry in
+# ``contract_registry``; the helpers below are thin adapters kept for the
+# existing call sites and tests.
 def _signature_spec(signature: str) -> tuple[list[str], int, bool] | None:
-    """Parse ``(config, dataset=..., *args) -> T`` into a small contract.
-
-    Returns ``(positional_names, required_count, wildcard)`` or ``None`` when
-    no parenthesised parameter list can be parsed.  ``wildcard`` is true when
-    the declaration contains ``*args`` / ``**kwargs``: such a function accepts
-    any call shape, so arity checks are skipped.
-    """
-    text = str(signature or "")
-    start = text.find("(")
-    if start < 0:
+    """Parse ``(config, dataset=..., *args) -> T`` into a small contract."""
+    contract = parse_signature(signature)
+    if contract is None:
         return None
-    depth = 0
-    end = -1
-    for index in range(start, len(text)):
-        char = text[index]
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                end = index
-                break
-    if end < 0:
-        return None
-    body = text[start + 1:end].strip()
-    if not body:
-        return [], 0, False
-    names: list[str] = []
-    required = 0
-    wildcard = False
-    for raw in _split_signature_params(body):
-        token = raw.strip()
-        if not token or token in ("/", "*"):
-            continue
-        if token.startswith("**") or token.startswith("*"):
-            wildcard = True
-            continue
-        name = token.split("=", 1)[0].split(":", 1)[0].strip()
-        if not name.isidentifier():
-            return None
-        names.append(name)
-        if "=" not in token:
-            required += 1
-    return names, required, wildcard
-
-
-def _param_role(name: str) -> str:
-    lowered = str(name or "").strip().lower()
-    if lowered in _CONFIG_PARAM_NAMES:
-        return "config"
-    if lowered in _DATASET_PARAM_NAMES:
-        return "dataset"
-    return ""
+    return list(contract.positional), contract.required, contract.wildcard
 
 
 def _declared_signatures(
     blueprint: Mapping[str, Any],
 ) -> list[tuple[str, str, str]]:
     """Blueprint-declared ``(file, function, signature)`` triples."""
-    out: list[tuple[str, str, str]] = []
-    for entry in _blueprint_file_entries(blueprint):
-        file_name = _basename(str(entry.get("name") or ""))
-        if not file_name:
-            continue
-        for key in ("functions", "symbols", "required_symbols"):
-            value = entry.get(key)
-            items = value if isinstance(value, (list, tuple)) else [value]
-            for item in items:
-                if not isinstance(item, Mapping):
-                    continue
-                name = _as_text(item.get("name"))
-                signature = _as_text(item.get("signature"))
-                if name.isidentifier() and signature:
-                    out.append((file_name, name, signature))
-    return out
+    return list(build_contract_registry(blueprint).declared_signature_triples())
 
 
 def _actual_signature(
@@ -558,20 +435,11 @@ def file_contract_violations(
     return issues
 
 
-_DATA_ENTRY_PREFIXES = ("get_", "load_", "make_", "build_")
-_DATA_ENTRY_SUFFIX = "dataset"
 _DATA_FILE_STEMS = frozenset({
     "data", "dataset", "datasets", "feature", "features",
     "pipeline", "data_pipeline",
 })
 _DATA_PURPOSE_HINTS = ("data", "dataset", "preprocess", "feature")
-
-
-def _is_data_entry_name(name: str) -> bool:
-    """Same whitelist the integration probe applies at runtime."""
-    return name.startswith(_DATA_ENTRY_PREFIXES) and name.endswith(
-        _DATA_ENTRY_SUFFIX
-    )
 
 
 def ensure_data_entry_contract(blueprint: dict[str, Any]) -> bool:
@@ -652,7 +520,6 @@ def ensure_data_entry_contract(blueprint: dict[str, Any]) -> bool:
     return True
 
 
-_TRAIN_ENTRY_NAMES = ("train_model", "fit_model", "train")
 _TRAIN_FILE_STEMS = frozenset({
     "train", "training", "trainer", "models", "model", "fit",
 })

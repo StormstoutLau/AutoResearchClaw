@@ -22,6 +22,12 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from researchclaw.pipeline.contract_registry import (
+    DATA_ENTRY_PREFIXES,
+    DATA_ENTRY_SUFFIX,
+    TRAIN_ENTRY_NAMES,
+)
+
 
 @dataclass
 class ProbeResult:
@@ -119,9 +125,10 @@ def _config_field_hint(attr: str) -> str:
     )
 
 
-# P-262: keep aligned with DATA_PREFIXES / DATA_SUFFIX inside PROBE_SCRIPT.
-_ENTRY_DATA_PREFIXES = ("get_", "load_", "make_", "build_")
-_ENTRY_DATA_SUFFIX = "dataset"
+# P-284: the probe whitelists come from the single contract registry, not a
+# separate copy inside the embedded script.
+_ENTRY_DATA_PREFIXES = DATA_ENTRY_PREFIXES
+_ENTRY_DATA_SUFFIX = DATA_ENTRY_SUFFIX
 
 
 def _function_has_return(node: ast.AST) -> bool:
@@ -294,7 +301,14 @@ def repair_issues(result: ProbeResult, target: str) -> str:
 
 
 
-PROBE_SCRIPT = r'''import argparse
+_PROBE_CONTRACT_HEADER = (
+    "# P-284: generated from researchclaw.pipeline.contract_registry\n"
+    f"DATA_PREFIXES = {tuple(DATA_ENTRY_PREFIXES)!r}\n"
+    f"DATA_SUFFIX = {DATA_ENTRY_SUFFIX!r}\n"
+    f"TRAIN_NAMES = {tuple(TRAIN_ENTRY_NAMES)!r}\n"
+)
+
+PROBE_SCRIPT = _PROBE_CONTRACT_HEADER + r'''import argparse
 import ast
 import importlib
 import inspect
@@ -307,9 +321,6 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-DATA_PREFIXES = ("get_", "load_", "make_", "build_")
-DATA_SUFFIX = "dataset"
-TRAIN_NAMES = ("train_model", "fit_model", "train")
 # P-271: markers emitted by the generated harness when a call fell back.
 ENTRYPOINT_FALLBACK_MARKERS = (
     "WARN: train_model:",
