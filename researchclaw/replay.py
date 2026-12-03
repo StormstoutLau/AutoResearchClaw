@@ -14,6 +14,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from researchclaw.experiment.validator import check_variable_scoping
+from researchclaw.gates import (
+    GateRule,
+    effective_mode,
+    precision_report,
+    shadow_record,
+)
 from researchclaw.pipeline.codegen_evidence import check_symbol_contract, load_blueprint
 from researchclaw.pipeline.entrypoint_contract import entrypoint_issues
 from researchclaw.pipeline.metric_scan import scan_source
@@ -110,11 +116,90 @@ def _metric_gate(files: Mapping[str, str]) -> GateResult:
     return GateResult(ok=not findings, findings=findings)
 
 
-def replay_path(path: str | Path) -> dict[str, Any]:
-    """Replay one case or run directory. Raises ``ReplayError`` on bad input."""
+def _is_corpus(root: Path) -> bool:
+    if (root / EXPECTED_NAME).is_file():
+        return False
+    return any(
+        (child / EXPECTED_NAME).is_file()
+        for child in root.iterdir()
+        if child.is_dir()
+    )
+
+
+def _apply_policy(
+    report: dict[str, Any],
+    *,
+    registry: Mapping[str, GateRule] | None,
+    precision: Mapping[str, Any] | None = None,
+) -> None:
+    for name, gate in report["gates"].items():
+        p = None
+        if precision and isinstance(precision.get(name), Mapping):
+            p = precision[name].get("precision")
+        gate["mode"] = effective_mode(name, precision=p, registry=registry)
+    report["policy_ok"] = all(
+        gate["ok"] or gate["mode"] in ("warn", "shadow")
+        for gate in report["gates"].values()
+    )
+    report["shadow"] = [
+        shadow_record(name, gate["findings"])
+        for name, gate in report["gates"].items()
+        if gate["mode"] == "shadow" and gate["findings"]
+    ]
+
+
+def replay_corpus(
+    path: str | Path,
+    *,
+    registry: Mapping[str, GateRule] | None = None,
+) -> dict[str, Any]:
+    """Replay every case under a corpus root and compute gate precision."""
+    root = Path(path)
+    cases = sorted(
+        child for child in root.iterdir()
+        if child.is_dir() and (child / EXPECTED_NAME).is_file()
+    )
+    if not cases:
+        raise ReplayError(f"no replay cases under: {root}")
+    reports = [replay_path(case, registry=registry) for case in cases]
+    precision = precision_report(reports, registry=registry)
+    for report in reports:
+        _apply_policy(report, registry=registry, precision=precision)
+    matched = all(report.get("matched", report["ok"]) for report in reports)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "path": str(root),
+        "corpus": True,
+        "ok": matched,
+        "matched": matched,
+        "cases": [
+            {
+                "case": report["path"],
+                "matched": report.get("matched"),
+                "ok": report["ok"],
+                "policy_ok": report["policy_ok"],
+            }
+            for report in reports
+        ],
+        "precision": precision,
+        "shadow": [row for report in reports for row in report.get("shadow", [])],
+    }
+
+
+def replay_path(
+    path: str | Path,
+    *,
+    registry: Mapping[str, GateRule] | None = None,
+) -> dict[str, Any]:
+    """Replay one case, corpus, or run directory.
+
+    Raises ``ReplayError`` on bad input.
+    """
     root = Path(path)
     if not root.is_dir():
         raise ReplayError(f"replay path does not exist: {root}")
+    if _is_corpus(root):
+        return replay_corpus(root, registry=registry)
     project = _project_dir(root)
     if project is None:
         raise ReplayError(f"no Python files found under: {root}")
@@ -141,6 +226,7 @@ def replay_path(path: str | Path) -> dict[str, Any]:
         report["expected"] = expected
         report["matched"] = not diffs
         report["diffs"] = diffs
+    _apply_policy(report, registry=registry)
     return report
 
 

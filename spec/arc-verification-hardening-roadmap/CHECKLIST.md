@@ -27,7 +27,8 @@ upstream: arc-verification-hardening-roadmap-IMPLEMENTATION
 
 | 批次 | 验收要点 | 结果 |
 |---|---|---|
-| P-281 | 语料可回放、<30s、CI 门禁；新增门禁必须带 case | ✅ 已实施（4 用例，5 tests passed） |
+| P-281 | 语料可回放、<30s、CI 门禁；新增门禁必须带 case | ✅ 已实施（5 用例，5 tests passed） |
+| P-282 | 影子不阻断；precision 报告；FP<5% 才转 critical | ✅ 已实施（precision 1.000，10 tests passed） |
 | P-282 | 影子不阻断；precision 报告；FP<5% 才转 critical |
 | P-283 | 预算硬上限；无进展停止；函数级切片上下文 |
 | P-284 | 单一契约注册表；门禁顺序断言；迁移零行为变化 |
@@ -39,6 +40,7 @@ upstream: arc-verification-hardening-roadmap-IMPLEMENTATION
 | 门禁 | 结果 |
 |---|---|
 | P-281 定向测试 | 5 passed；CLI `replay signature-drift` matched |
+| P-282 定向测试 | 10 passed；corpus precision=1.000；shadow 不阻断 |
 | dc_validator | 通过（5 文件，0 违规） |
 | step-gate | 6 个 session 各 5/5 |
 | verify-anchor | 每个 session 6 真实 / 0 硬性 / 0 软性 |
