@@ -6,10 +6,10 @@
 ## 当前状态（compact）
 | 项 | 值 |
 |---|---|
-| 在册批次 | 281（done 267 · pending 0 · in-progress 0 · blocked 0 · 其他 14） |
+| 在册批次 | 281（done 268 · pending 0 · in-progress 0 · blocked 0 · 其他 13） |
 | 最近批次 | P-286 planned（2026-12-04） |
 | session 覆盖 | 282 个 P（最近 specwf-p286-isolation-profile · 2026-12-04T14:04:00+08:00） |
-| 行动队列 | Needs Attention 0 · Ready to Verify 14 · Recommended 0 |
+| 行动队列 | Needs Attention 0 · Ready to Verify 13 · Recommended 0 |
 | feature 阶段 | 176（调研 16 · 设计 7 · 实施 2 · 验收 150 · 未启动 1） |
 
 ## ⚑ 需要你 / NEXT
@@ -17,7 +17,7 @@
 > DoR：`blocked`；或执行态但无 session（决策链缺失） · DoD：阻塞解除（状态列改判）或决策链补齐（首个决策事件落盘）
 （无）
 
-**Ready to Verify**（14 项）
+**Ready to Verify**（13 项）
 > DoR：最新轮含 gate exit 2（软性存疑）；或五步完整待收（最远 step = `finalize`） · DoD：新轮消解存疑（重跑 gate exit 0 或用户裁决）或收束（进已完成段）
 - **P-106** G4-M5 调研+设计交付：宿主边界（A4-7 env allowlist / A4-8 safe_join / A4-9 HostProfile / M4-D6 AST 守卫）——RESEARCH v1.0：AST 全量盘点 subprocess 调用 **朴素命中 60 / 23 文件（58 真实，剔 2 同名 `call` 误报：`mcp/registry_adapter.py:85`、`pipeline/executor.py:618`），shell=True 为 0（限 researchclaw/**；tools 域 spec_runner.py:171 有 1 处，v1.2 复审限定口径）**；`build_subprocess_env`（H-6）消费点仅 2 处（`sandbox.py:329/430`、`mcp/client.py:71`），**env 全量透传 6 处**（stat:381 / biology:457 / collider:682 / hitl:211 / opencode_bridge:462 / code_agent:462，**中期盘点记 5 处 → 订正补 hitl/hooks.py:211**），48 处默认继承按宿主工具（A）/工作负载执行（B，含 `renderer.py:264` 本地执行生成脚本——密钥暴露面最大）/生命周期（C）三分类；写点 **319 处 / 87 文件**（write_text/write_bytes/写模式 open/shutil/os.replace），`safe_join`（H-7）消费点仅 1 处（`_execution.py:1258`），变量名驱动写点 37 处（**A4-8 验收口径收敛为「动态名 × 外部可控」子集，非全量改写**）；`runtime/` 无 `host_profile.py`、`hardware.py` 已有 `HardwareProfile`/`detect_hardware` 探测能力（**HostProfile 定型 = 只读快照 + 委托探测，不承载 env/network 策略字段，防第三真值源**，P-105 D-Q1=C 延续）；`tests/test_boundary_coverage.py` 不存在，守卫定型 = 注册制白名单 + 兜底扫描（P-102 X-6 实证成立：纯 AST 判 env 来源误报 2/60，中间变量不可静态追踪）；未决项 U-1..U-4（HostProfile 与 hardware 关系 / 守卫注册表形态 / 「沙箱后端」判定边界 6 处 vs 8 处 / safe_join 验收子集） —— 决策链五步完整（最远 finalize）
 - **P-272** 学术推理规范补齐（登记批）：模拟评审 v2（T1，P1）：三角色独立评审调用（方法/领域/统计）、结构化 rubric（soundness/novelty/reproducibility/statistics/clarity）、逐条 issue（id/severity/section/problem/action）、聚合裁决；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
@@ -27,7 +27,6 @@
 - **P-276** 论文版本控制与回滚（登记批，T1，P1）：`paper_versions/vNNNN` + manifest + parent；Stage 17/19/20/22 自动登记；`paper versions/diff/rollback`；P-273 消费；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
 - **P-277** 血缘与审计接线（登记批，T1，P2）：每阶段 checksum manifest、普通 LLM Stage 的 action ledger、ArtifactNode 逐文件 inputs/outputs 边、`audit lineage` 只读命令；v1.1 升级：目录递归登记、登记失败 `E_ARTIFACT_REGISTER` 可见、真实 attempt、manifest 写入时序；不接硬门禁；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
 - **P-278** 门禁 fail-closed 加固（登记批，T1，P1）：缺失/空 claim stream 阻断、Stage 23 幻觉引用默认阻断、Stage 22 反造假 REJECT 默认阻断、Stage 14 统计有效性 degraded 信号；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
-- **P-281** 验证体系加固（登记批）：门禁离线回放与失败语料库（T1，P0）：`tools/gate_replay/` 语料、`replay --gates-only`、新增门禁必须带 case；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
 - **P-282** 验证体系加固（登记批）：门禁精度度量与影子模式（T1，P0）：规则注册表、`gate_precision.json`、FP<5% 才转 critical；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
 - **P-283** 验证体系加固（登记批）：阶段预算、进展判据与函数级修复（T1，P0）：token/时间/成本上限、两轮无进展停止、函数级切片；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
 - **P-284** 验证体系加固（登记批）：契约注册表与门禁注册表（T1，P1）：blueprint 单一契约源、门禁顺序/severity/exit_class；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
@@ -228,7 +227,7 @@
 | P-275 | 学术推理规范补齐（登记批）：推理约束落地（T1，P2）：claim-evidence 表、exploratory/confirmatory 标签、反例义务、统计口径块；v1.1 升级：正文断言 `paper_claims.jsonl`、`[c-xxxx]` 语义映射、AR-01..08 复用于正文、确证性统计块引用；仍只报警告；本批只登记，不实施。 | `planned` | 决策链五步完整（最远 finalize） | Ready to Verify |
 | P-276 | 论文版本控制与回滚（登记批，T1，P1）：`paper_versions/vNNNN` + manifest + parent；Stage 17/19/20/22 自动登记；`paper versions/diff/rollback`；P-273 消费；本批只登记，不实施。 | `planned` | 决策链五步完整（最远 finalize） | Ready to Verify |
 | P-277 | 血缘与审计接线（登记批，T1，P2）：每阶段 checksum manifest、普通 LLM Stage 的 action ledger、ArtifactNode 逐文件 inputs/outputs 边、`audit lineage` 只读命令；v1.1 升级：目录递归登记、登记失败 `E_ARTIFACT_REGISTER` 可见、真实 attempt、manifest 写入时序；不接硬门禁；本批只登记，不实施。 | `planned` | 决策链五步完整（最远 finalize） | Ready to Verify |
-| … | **另有 7 项活动事项已折叠**（活动区上限 7） | — | — | — |
+| … | **另有 6 项活动事项已折叠**（活动区上限 7） | — | — | — |
 
 ## 决策链状态机
 ```mermaid
@@ -4682,7 +4681,7 @@ flowchart LR
 
 
 ## 追溯覆盖
-- 活动事项 14 / 有 session 14 / 五步完整 14
+- 活动事项 13 / 有 session 13 / 五步完整 13
 - 决策链缺失：无
 - 未开工（立项已登记，无决策流）：无
 - **缺映射（I-8 显式缺口）**：`arc-ci-heavy-exit`、`arc-p253-leftover-registry`
@@ -4691,7 +4690,6 @@ flowchart LR
 ## ✅ 已完成（最近 8 条）
 | P | 事项 | 最远 step | 上次事件 | 优先级 |
 |---|------|----------|---------|--------|
-| P-266 | B-12 机制改进：Stage 10 上下文压缩与结构化续跑（T1，P1）：① **触发**——用户核查「Claude Code 是压缩而非硬截断」，要求评估 ARC 上下文机制并参考开源/学术方案。现状：逐文件 prompt 由 blueprint + 依赖代码重建（无长会话膨胀），输出侧已有预算阶梯；但输入侧只有静态预算、`steps.jsonl` 只写不读，阶段失败重跑会重做全部模块。② **实现**——新增 `pipeline/handoff.py` 从 `steps.jsonl` + `attempt_summary.json` + blueprint 派生 `handoff.json`（仅事实字段，不含 issue 原文）；executor 仅对 Stage 10 落盘；CodeAgent 续跑用 `should_skip` 复用 done 模块，单模块 prompt 超 `0.7×prompt_budget_chars` 时依赖代码降级为签名摘要、必要时裁剪 blueprint，仍超则显式 `context_overflow`；压缩决策写 `context_budget.json`。③ **依据**——Claude Code compact、OpenHands Condenser、arXiv 2605.18854（LLM 摘要增 token 24–94%，ObservationMasking 净省 8.6%），故采用确定性压缩而非 LLM 摘要。④ **边界**——不引入 LLM 摘要/跨阶段记忆；不改输出阶梯、构造契约与门禁顺序；未重跑完整 Stage 10-12。 | finalize | 2026-12-03 | P1 |
 | P-267 | B-12 现场收口：Stage 10 ablation 修复整包覆盖（T1，P1）：① **触发**——P-265 复跑（b16，attempt 20）Stage 10 失败 8,390.2s，`smoke: data.py: invalid syntax (line 11)`；磁盘 `data.py` 仅 160 B，末尾停在 `pd =`；04:32:10 `Ablation repair applied` 与文件 mtime 完全一致，04:43 符号契约报 data.py 丢失 4 个声明符号，04:45 大文件符号修复 `truncated_after_escalation` 后失败，P-265 的 monitor 修复未被验证。② **根因**——ablation 修复用 `_extract_multi_file_blocks` 的结果整体替换 `files` 并直接落盘，无截断/AST/符号校验；该函数在缺少 main.py 时还会把首个文件改名为 main.py，放大误判。③ **修法**——回复截断整体拒收；新增 `_accept_ablation_repair`，以 `promote_main=False` 逐文件 AST/入口契约/blueprint 符号校验；通过 `_merge_repair_files` 合并后落盘；写 `repair_trace(phase=ablation_repair)`。④ **边界**——不改 ablation 判定/提示词、普通 repair、entrypoint 与 symbol contract；未部署 B 站、未重跑 Stage 10-12。 | finalize | 2026-12-03 | P1 |
 | P-268 | B-12 现场收口：Stage 10 文件名回显与 compile 校验缺口（T1，P1）：① **触发**——P-267 复跑（b17，attempt 21）Stage 10 失败 9,441s，`smoke: adjoint_monitors.py: from __future__ imports must occur at the beginning of the file (line 18)`；文件首行是裸的 `adjoint_monitors.py`，docstring 后 `from __future__` 落到第 18 行；15:06 定向修复曾命中该错误，但后续 16:00/16:28 修复被拒、16:45 重写又写回；P-267 防护本身已生效（truncated 拒收）。② **根因**——`ast.parse` 接受错位 `__future__`，只有 `compile` 拒绝；单/多文件提取都保留模型回显的文件名首行；硬校验只用 `ast.parse`，模块生成后无 compile 边界检查。③ **修法**——新增 `_strip_leading_filename_line` 并在两个提取入口应用；`validate_syntax`、`_is_parseable`、`_valid_single_file` 改为 `ast.parse + compile`；顺序生成写入前 compile，失败抛 `ModuleExtractionError(syntax_error)`。④ **边界**——不改提示词/预算/入口契约/符号契约；未部署 B 站、未重跑 Stage 10-12。 | finalize | 2026-12-03 | P1 |
 | P-269 | B-12 现场收口：Stage 12 读取归档实验目录（T1，P1）：① **触发**——b18 中 Stage 10 首次全绿（7 门全 pass，3,834.5s，probe 的 4 个 monitor 全部 ok），Stage 11 通过，但 Stage 12 7.5s 失败 `Experiment failed with zero real metrics`；`run-1.json` 报 `module 'data' has no attribute 'get_data_bundle'`。② **根因**——Stage 12 sandbox 项目与当前 `stage-10/experiment` 不同（data.py 3,936 B vs 12,472 B，多出 adjoint_monitors.py），逐文件大小与 `stage-10.p242-data-entry-fail/experiment` 完全一致；`_read_prior_artifact` 用 `glob("stage-*")` 收集候选并倒序，归档目录排在 `stage-10` 之前。③ **修法**——新增 `_STAGE_DIR_RE=^stage-\d+(?:_v\d+)?$` 与 `_canonical_stage_dirs`；`_read_prior_artifact` / `_find_prior_file` 只从规范目录选择，归档不参与；保留 `stage-NN_vM` 快照。④ **边界**——不改版本优先级与其他 `glob("stage-*")` 调用点；未部署、未重跑完整 Stage 10-12。 | finalize | 2026-12-03 | P1 |
@@ -4699,7 +4697,8 @@ flowchart LR
 | P-271 | B-12 现场收口：Stage 10 probe 未覆盖入口组合调用（T1，P1）：① **触发**——P-270 部署后 Stage 12 按预期报 `metric_degenerate: all 3 conditions produced 0.5`；根因是 main.py 调用与模块签名不一致（monitors 定义 `fit_calibration(model, dataset)`/`score(model, dataset)`，harness 传入错误个数/顺序，stderr 报 `train_model() takes 2 positional arguments but 3 were given`、fit/score 索引错误），全部回退 0.5。② **根因**——Stage 10 probe 只逐项调用模块（import/data/shape/train/monitor 单独签名协商），从不运行 main.py；“单函数都过、组合调用全错”只能到 Stage 12 才暴露。③ **修法**——probe 在逐项检查后以 `cwd=exp_dir` 运行 `main.py -B` 一次：非零退出或出现 `WARN: train_model:` / `WARN: fit_calibration:` / `WARN: score:` → `failed_step=entrypoint` 硬失败；超时只记 note；main.py 缺失 skip。④ **边界**——不改生成侧 try_call 回退与提示词、不改 P-270 指标门；未部署、未重跑完整 Stage 10-12。 | finalize | 2026-12-03 | P1 |
 | P-279 | Stage 10 入口签名契约（T1，P1）：蓝图签名解析、模块边界签名校验、`main.py` 调用点 arity 校验、train 声明归一化、probe 按参数名绑定并报告实际签名；修复 b19 `train_model` 四参/三参漂移。 | finalize | 2026-12-04 | P1 |
 | P-280 | Stage 10 变量作用域误报修复（T1，P1）：分支范围感知、if/else 全路径赋值、嵌套 if 独立范围；`check_variable_scoping` 与 `auto_fix_unbound_locals` 共用风险检测，修复 b20 的 UnboundLocalError 假阳性修复循环。 | finalize | 2026-12-04 | P1 |
-| … | **另有 259 条已完成折叠** | — | — | — |
+| P-281 | 验证体系加固：门禁离线回放与失败语料库（T1，P0）：`tools/gate_replay/` 4 个语料、`researchclaw replay --gates-only`、CLI 与测试接线。 | finalize | 2026-12-04 | P0 |
+| … | **另有 260 条已完成折叠** | — | — | — |
 
 ## ⑂ fork / 支线
 - 本地分支属**环境态**，不纳入派生视图（保证跨环境可复现；P-070 追加轮方案 A）

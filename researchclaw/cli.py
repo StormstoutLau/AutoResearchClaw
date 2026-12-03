@@ -1405,6 +1405,45 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0 if report["consistent"] else 1
 
 
+def cmd_replay(args: argparse.Namespace) -> int:
+    """Replay deterministic Stage 10 gates without LLM/sandbox (P-281)."""
+    import json
+
+    from researchclaw.replay import ReplayError, replay_path
+
+    try:
+        report = replay_path(Path(cast(str, args.path)))
+    except ReplayError as exc:
+        print(f"replay: {exc}", file=sys.stderr)
+        return 2
+    if args.output:
+        try:
+            Path(cast(str, args.output)).write_text(
+                json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"replay: cannot write report: {exc}", file=sys.stderr)
+            return 2
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        for name, gate in report["gates"].items():
+            print(
+                f"  {name}: {'PASS' if gate['ok'] else 'FAIL'} "
+                f"({len(gate['findings'])} finding(s))"
+            )
+            for finding in gate["findings"][:5]:
+                print(f"    - {finding}")
+        if "matched" in report:
+            print(f"replay: {'MATCH' if report['matched'] else 'MISMATCH'}")
+        else:
+            print(f"replay: {'PASS' if report['ok'] else 'FAIL'}")
+    if "matched" in report:
+        return 0 if report["matched"] else 1
+    return 0 if report["ok"] else 1
+
+
 def cmd_actions(args: argparse.Namespace) -> int:
     """Query the run's action ledger (P-147). Exit 0 ok, 2 unusable input."""
     import json
@@ -1952,6 +1991,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--output", "-o", help="Write the audit report JSON to this path"
     )
 
+    # P-281: deterministic Stage 10 gate replay
+    replay_p = sub.add_parser(
+        "replay", help="Replay deterministic Stage 10 gates (case or run dir)"
+    )
+    _ = replay_p.add_argument(
+        "path", help="Case directory (with expected.json) or run directory"
+    )
+    _ = replay_p.add_argument(
+        "--gates-only", action="store_true",
+        help="Run deterministic gates only (currently always the case)",
+    )
+    _ = replay_p.add_argument("--json", action="store_true", help="Print JSON report")
+    _ = replay_p.add_argument("--output", "-o", help="Write JSON report to this path")
+
     # P-147: ledger query + pipeline-skill reproducibility verification
     act_p = sub.add_parser(
         "actions", help="Query the action ledger of a finished run (read-only)"
@@ -2291,6 +2344,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_approvals(args)
     elif command == "audit":
         return cmd_audit(args)
+    elif command == "replay":
+        return cmd_replay(args)
     elif command == "actions":
         return cmd_actions(args)
     elif command == "pipeline-skill":
