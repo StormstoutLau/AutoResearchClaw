@@ -512,6 +512,14 @@ class CodeAgentConfig:
     thinking_core_max_tokens: int = 0
     # B-34 M4: soft line budget advertised in each module prompt.
     file_max_lines: int = 300
+    # P-266: reuse modules recorded as done in steps.jsonl whose inputs and
+    # on-disk digest still match.  A changed blueprint/prompt/code version is
+    # always a cache miss, so this can only save work, never freeze stale code.
+    resume_from_journal: bool = True
+    # P-266: when one module prompt exceeds this share of the prompt budget,
+    # dependency code is downgraded to signatures; still over budget after
+    # that is an explicit failure rather than a silent provider truncation.
+    context_compress_ratio: float = 0.7
 
 
 @dataclass(frozen=True)
@@ -1676,6 +1684,10 @@ def _parse_code_agent_config(data: dict[str, Any]) -> CodeAgentConfig:
             data.get("thinking_core_max_tokens"), 0
         ),
         file_max_lines=_safe_int(data.get("file_max_lines"), 300),
+        resume_from_journal=bool(data.get("resume_from_journal", True)),
+        context_compress_ratio=_safe_float(
+            data.get("context_compress_ratio"), 0.7
+        ),
     )
 
 

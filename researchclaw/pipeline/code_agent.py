@@ -460,6 +460,11 @@ class CodeAgent:
         # P-230 (B-5): provenance of the persisted blueprint.
         self._blueprint_source = "model"
         self._last_blueprint_error = ""
+        # P-266: resume state, loaded once per sequential phase.
+        self._journal_steps: list[dict[str, Any]] = []
+        self._journal_version = ""
+        self._resume_brief = ""
+        self._context_budget_log: list[dict[str, Any]] = []
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -1318,6 +1323,186 @@ class CodeAgent:
         limit = int(getattr(self._cfg, "thinking_core_max_tokens", 0) or 0)
         return {"reasoning": {"max_tokens": limit}} if limit > 0 else {}
 
+    # ── P-266: resume + prompt compression ───────────────────────────────
+
+    def _load_resume_context(self) -> None:
+        """Load the handoff brief and journal cache once per phase.
+
+        Both are best-effort: a missing handoff or a corrupt journal must not
+        stop a first run, it only disables reuse.
+        """
+        from researchclaw.pipeline import handoff as _handoff
+        from researchclaw.pipeline import step_journal
+
+        doc = _handoff.load_handoff(self._stage_dir)
+        brief = _handoff.render_resume_brief(doc)
+        self._resume_brief = brief
+        if brief:
+            self._log_event("  Resume brief loaded from handoff.json")
+        if not getattr(self._cfg, "resume_from_journal", False):
+            return
+        try:
+            self._journal_steps = step_journal.load_steps(self._stage_dir)
+            self._journal_version = step_journal.code_version()
+        except Exception as exc:  # noqa: BLE001 - reuse is optional
+            self._log_event(f"  WARNING: could not load step journal: {exc}")
+            self._journal_steps = []
+            self._journal_version = ""
+
+    def _try_resume_module(
+        self,
+        file_name: str,
+        *,
+        inputs_digest: str,
+        prompt_version: str,
+    ) -> str | None:
+        """Return the on-disk module when the journal proves it is reusable.
+
+        ``should_skip`` requires a ``status=done`` non-truncated row, matching
+        inputs/code version/prompt version, and an identical on-disk digest —
+        so a changed blueprint, prompt or generator is always a cache miss.
+        """
+        if not getattr(self._cfg, "resume_from_journal", False):
+            return None
+        from researchclaw.pipeline import step_journal
+
+        last = step_journal.last_done(
+            self._journal_steps, "generate_file", file_name,
+        )
+        if last is None:
+            return None
+        path = self._stage_dir / "experiment" / file_name
+        try:
+            code = path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        ok = step_journal.should_skip(
+            last,
+            inputs_digest=inputs_digest,
+            files_on_disk={file_name: step_journal.hash_text(code)},
+            code_version_value=self._journal_version,
+            prompt_version=prompt_version,
+        )
+        return code if ok else None
+
+    @staticmethod
+    def _compress_dependencies(
+        deps: Any, code_memory: dict[str, dict[str, Any]],
+    ) -> str:
+        """Downgrade full dependency code to deterministic signature summaries."""
+        parts: list[str] = []
+        for dep in deps or []:
+            if not isinstance(dep, str) or dep not in code_memory:
+                continue
+            parts.append(
+                f"\n### {dep} (signatures only — body omitted to fit the "
+                "prompt budget)\n"
+                + json.dumps(
+                    code_memory[dep], indent=2, ensure_ascii=False, default=str,
+                )
+                + "\n"
+            )
+        return "".join(parts) or "(no dependencies yet)"
+
+    def _append_resume_brief(self, sp: Any) -> Any:
+        """Append the fact-only resume brief once per prompt."""
+        brief = self._resume_brief
+        if not brief or "RESUME BRIEF" in str(getattr(sp, "user", "")):
+            return sp
+        return type(sp)(
+            system=sp.system,
+            user=sp.user + "\n\n" + brief,
+            version=getattr(sp, "version", ""),
+        )
+
+    def _record_context_budget(self, entry: dict[str, Any]) -> None:
+        """Persist the compression decision so a run can be audited later."""
+        self._context_budget_log.append(entry)
+        try:
+            path = self._stage_dir / "context_budget.json"
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "events": self._context_budget_log[-50:],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            tmp.replace(path)
+        except OSError:
+            pass
+
+    def _fit_module_prompt(
+        self,
+        sp: Any,
+        *,
+        file_name: str,
+        deps: Any,
+        code_memory: dict[str, dict[str, Any]],
+        build: Any,
+        arch_spec: str,
+    ) -> Any:
+        """Keep one module prompt inside the budget (P-266 D-5).
+
+        Order: signatures for dependencies, then a middle-truncated blueprint.
+        Still over budget afterwards is an explicit failure — never a silent
+        provider-side truncation.
+        """
+        ratio = float(
+            getattr(self._cfg, "context_compress_ratio", 0.0) or 0.0
+        )
+        sp = self._append_resume_brief(sp)
+        if ratio <= 0:
+            return sp
+        budget = self._prompt_budget_chars()
+        threshold = int(budget * ratio)
+        before = len(sp.system) + len(sp.user)
+        if before <= threshold:
+            return sp
+
+        compressed = self._compress_dependencies(deps, code_memory)
+        sp = self._append_resume_brief(
+            build(dep_block=compressed, blueprint_text=arch_spec)
+        )
+        action = "signatures"
+        after = len(sp.system) + len(sp.user)
+        if after > budget and arch_spec:
+            overhead = max(0, after - len(arch_spec))
+            allowed = max(4_000, budget - overhead)
+            sp = self._append_resume_brief(
+                build(
+                    dep_block=compressed,
+                    blueprint_text=self._middle_truncate(arch_spec, allowed),
+                )
+            )
+            action = "signatures+blueprint_trim"
+            after = len(sp.system) + len(sp.user)
+
+        entry = {
+            "file": file_name,
+            "before_chars": before,
+            "after_chars": after,
+            "action": action,
+            "budget_chars": budget,
+            "threshold_chars": threshold,
+        }
+        self._record_context_budget(entry)
+        self._log_event(
+            f"  {file_name}: prompt {before}→{after} chars "
+            f"({action}; budget {budget})"
+        )
+        if after > budget:
+            raise RuntimeError(
+                f"context_overflow: {file_name} prompt is {after} chars after "
+                f"compression (budget {budget}) — refusing to send a truncated "
+                "request"
+            )
+        return sp
+
     def _phase2_sequential_generate(
         self,
         topic: str,
@@ -1329,6 +1514,7 @@ class CodeAgent:
     ) -> dict[str, str]:
         """Generate files one-by-one following blueprint dependency order."""
         self._log_event("Phase 2: Sequential generation (blueprint-guided)")
+        self._load_resume_context()
 
         generated_files: dict[str, str] = {}
         code_memory: dict[str, dict[str, Any]] = {}  # CodeMem summaries
@@ -1384,16 +1570,50 @@ class CodeAgent:
 
             # Generate this file via LLM
             file_spec_str = json.dumps(file_spec, indent=2, default=str)
-            sp = self._pm.sub_prompt(
-                "generate_single_file",
+
+            def _build_single_file_prompt(
+                *, dep_block: str, blueprint_text: str,
+            ) -> Any:
+                return self._pm.sub_prompt(
+                    "generate_single_file",
+                    file_name=file_name,
+                    file_spec=file_spec_str,
+                    blueprint=blueprint_text,
+                    dependency_summaries=dep_summaries,
+                    dependency_code=dep_block,
+                    topic=topic,
+                    exp_plan=exp_plan[:4000],  # Truncate to avoid token overflow
+                    pkg_hint=pkg_hint,
+                )
+
+            sp = _build_single_file_prompt(
+                dep_block=dep_code, blueprint_text=arch_spec,
+            )
+            # P-266 D-4: reuse a module the journal already records as done when
+            # its inputs and the on-disk file still match.
+            _resume_code = self._try_resume_module(
+                file_name,
+                inputs_digest=hash_text(file_spec_str + "\n---\n" + dep_code),
+                prompt_version=str(getattr(sp, "version", "") or ""),
+            )
+            if _resume_code is not None:
+                generated_files[file_name] = _resume_code
+                code_memory[file_name] = self._build_code_summary(
+                    file_name, _resume_code,
+                )
+                self._log_event(
+                    f"  {file_name}: resumed from steps.jsonl (digest match)"
+                )
+                continue
+            # P-266 D-5: deterministic compression before the provider sees an
+            # over-budget prompt (never a silent truncation).
+            sp = self._fit_module_prompt(
+                sp,
                 file_name=file_name,
-                file_spec=file_spec_str,
-                blueprint=arch_spec,
-                dependency_summaries=dep_summaries,
-                dependency_code=dep_code,
-                topic=topic,
-                exp_plan=exp_plan[:4000],  # Truncate to avoid token overflow
-                pkg_hint=pkg_hint,
+                deps=deps,
+                code_memory=code_memory,
+                build=_build_single_file_prompt,
+                arch_spec=arch_spec,
             )
             # B-34 M4: advertise a line budget and pick a thinking tier.
             _line_budget = self._module_line_budget(file_spec)

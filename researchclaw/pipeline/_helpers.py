@@ -650,7 +650,9 @@ def _extract_named_block(content: str, name: str) -> str | None:
     return blocks["main.py"]
 
 
-def _extract_multi_file_blocks(content: str) -> dict[str, str]:
+def _extract_multi_file_blocks(
+    content: str, *, promote_main: bool = True,
+) -> dict[str, str]:
     """Parse LLM response containing multiple files with filename markers.
 
     Expected format::
@@ -673,6 +675,11 @@ def _extract_multi_file_blocks(content: str) -> dict[str, str]:
 
     Falls back to treating the entire code block as ``main.py`` if no
     ``filename:`` markers are found.
+
+    ``promote_main=False`` (P-267): never rename another file to ``main.py``.
+    Repair callers that merge into the existing project must keep the model's
+    filenames; promoting ``data.py`` to ``main.py`` hides a missing entrypoint
+    and lets a partial reply overwrite the real file.
 
     Returns a dict mapping filename → code content.
     """
@@ -722,7 +729,7 @@ def _extract_multi_file_blocks(content: str) -> dict[str, str]:
                 files[fname] = code.strip()
         if files:
             # Ensure there is a main.py entry point
-            if "main.py" not in files:
+            if promote_main and "main.py" not in files:
                 # Pick the first file as main.py
                 first_key = next(iter(files))
                 files["main.py"] = files.pop(first_key)

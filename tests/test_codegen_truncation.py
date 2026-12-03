@@ -13,6 +13,7 @@ from researchclaw.pipeline._helpers import (
 from researchclaw.pipeline.code_agent import CodeAgent
 from researchclaw.pipeline.stage_impls import _code_generation
 from researchclaw.pipeline.stage_impls._code_generation import (
+    _accept_ablation_repair,
     _entrypoint_issues,
     _extract_valid_repair_files,
     _merge_repair_files,
@@ -306,3 +307,66 @@ class TestDeepRepairCounts:
         before = ["[a.py] very long function"]
         after = ["[a.py] very long function", "[b.py] deeply nested"]
         assert _code_generation._deep_repair_counts(before, after) == (0, 0)
+
+
+class TestAblationRepairGuard:
+    """P-267: a partial ablation reply must never overwrite complete files."""
+
+    def _files(self) -> dict[str, str]:
+        return {
+            "main.py": RUNNABLE_MAIN,
+            "data.py": "def get_dataset():\n    return [1, 2, 3]\n",
+            "methods.py": "def baseline():\n    return 0\n",
+        }
+
+    def _blueprint(self) -> dict:
+        return {
+            "files": [
+                {
+                    "name": "data.py",
+                    "generation_order": 1,
+                    "functions": ["get_dataset"],
+                },
+            ],
+        }
+
+    def test_truncated_reply_is_rejected_whole(self) -> None:
+        content = (
+            "```filename:main.py\n"
+            "import numpy as np\n"
+            "```\n"
+            "```filename:data.py\n"
+            "try:\n"
+            "    import pandas as pd\n"
+            "except Exception:\n"
+            "    pd ="
+        )
+        assert _accept_ablation_repair(
+            content, files=self._files(), blueprint=self._blueprint(),
+            truncated=True,
+        ) == {}
+
+    def test_partial_reply_merges_without_dropping_files(self) -> None:
+        content = "```filename:methods.py\ndef baseline():\n    return 1\n```\n"
+        accepted = _accept_ablation_repair(
+            content, files=self._files(), blueprint=self._blueprint(),
+            truncated=False,
+        )
+        merged = _merge_repair_files(self._files(), accepted)
+        assert set(accepted) == {"methods.py"}
+        assert set(merged) == {"main.py", "data.py", "methods.py"}
+        assert merged["data.py"].startswith("def get_dataset")
+
+    def test_syntax_invalid_reply_is_rejected(self) -> None:
+        content = "```filename:data.py\ndef broken(:\n```\n"
+        assert _accept_ablation_repair(
+            content, files=self._files(), blueprint=self._blueprint(),
+            truncated=False,
+        ) == {}
+
+    def test_symbol_loss_is_rejected(self) -> None:
+        content = "```filename:data.py\ndef other():\n    return 1\n```\n"
+        assert _accept_ablation_repair(
+            content, files=self._files(), blueprint=self._blueprint(),
+            truncated=False,
+        ) == {}

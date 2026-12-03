@@ -28,6 +28,7 @@ from researchclaw.pipeline.stages import (
     gate_required,
 )
 from researchclaw.pipeline.contracts import CONTRACTS, StageContract
+from researchclaw.pipeline.handoff import write_handoff
 from researchclaw.experiment.validator import (
     CodeValidation,
     format_issues_for_llm,
@@ -868,6 +869,17 @@ def execute_stage(
         )
     except OSError:
         pass
+
+    # P-266: Stage 10 derives a resume handoff so a retry can be briefed with
+    # facts (completed/pending modules, last round) instead of replaying the
+    # journal.  Other stages do not resume mid-flight, so skip them.
+    if stage == Stage.CODE_GENERATION:
+        write_handoff(
+            stage_dir,
+            stage_id=stage_health["stage_id"],
+            status=result.status.value,
+            artifacts=result.artifacts,
+        )
 
     # --- HITL post-stage hook ---
     result = _run_hitl_post_stage(stage, result, run_dir, adapters, config=config)
