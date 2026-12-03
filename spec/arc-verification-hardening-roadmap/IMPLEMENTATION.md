@@ -1,0 +1,72 @@
+---
+id: arc-verification-hardening-roadmap-IMPLEMENTATION
+type: design
+version: 1.0
+status: in-review
+date: 2026-12-04
+depends: [arc-verification-hardening-roadmap-DESIGN]
+upstream: arc-verification-hardening-roadmap-DESIGN
+---
+
+# 实施计划：验证体系与运行治理（登记批，未实施）
+
+> 本文件只登记计划，**没有代码改动、没有测试结果**。实施时各自另开批次。
+
+## 1. P-281 门禁离线回放
+
+| 文件 | 计划内容 |
+|---|---|
+| `tools/gate_replay/`（新） | 语料库、case schema、期望结果 |
+| `researchclaw/replay.py`（新） | `--gates-only` 执行器，复用现有 validator/probe 纯函数 |
+| `researchclaw/cli.py` | `replay` 子命令与 JSON 输出 |
+| `tests/test_gate_replay.py` | 语料加载、确定性、期望差异 |
+
+## 2. P-282 门禁精度与影子模式
+
+| 文件 | 计划内容 |
+|---|---|
+| `researchclaw/gates/registry.py`（新） | 规则元数据、severity、shadow、门槛 |
+| `researchclaw/gates/precision.py`（新） | TP/FP/FN 统计与 `gate_precision.json` |
+| `researchclaw/experiment/validator.py` | 接入影子记录，不改变默认 critical |
+| `tests/test_gate_precision.py` | 影子不阻断、门槛转正/降级 |
+
+## 3. P-283 预算、进展与函数级修复
+
+| 文件 | 计划内容 |
+|---|---|
+| `researchclaw/pipeline/code_agent.py` | 阶段预算、critical 数进展判据、函数级修复切片 |
+| `researchclaw/pipeline/stage_impls/_code_generation.py` | 同步修复协议与预算 |
+| `researchclaw/config.py` | 阶段 token/时间/成本上限配置 |
+| `tests/test_repair_budget.py` | 无进展停止、未知成本 abort、切片上下文 |
+
+## 4. P-284 契约与门禁注册表
+
+| 文件 | 计划内容 |
+|---|---|
+| `researchclaw/pipeline/codegen_evidence.py` | 从 blueprint 派生契约注册表 |
+| `researchclaw/pipeline/gate_registry.py`（新） | 门禁顺序、severity、exit_class |
+| `researchclaw/pipeline/integration_probe.py` | 消费契约注册表 |
+| `tests/test_gate_registry.py` | 顺序断言、单一真值源、迁移零行为变化 |
+
+## 5. P-285 可复现与阶段判定
+
+| 文件 | 计划内容 |
+|---|---|
+| `researchclaw/pipeline/runner.py` | 写 `deploy_manifest.json` 与 `stage_verdict.json` |
+| `researchclaw/pipeline/step_journal.py` | `code_version` 改为 commit + tree hash |
+| `researchclaw/cli.py` | `explain` 只读命令 |
+| `tests/test_stage_verdict.py` | manifest、resume 拒绝、explain 输出 |
+
+## 6. P-286 隔离与协议画像
+
+| 文件 | 计划内容 |
+|---|---|
+| `researchclaw/experiment/agentic_sandbox.py` | 默认无网络、只读数据、attempt 快照 |
+| `researchclaw/experiment/code_agent.py` | 协议成功率统计与选择 |
+| `researchclaw/config.py` | `network_policy` 默认收紧与显式 full |
+| `tests/test_sandbox_isolation.py` | 默认拒绝网络、只读挂载、快照回滚 |
+
+## 7. 边界
+
+- 六批均未开始，PROGRESS 状态为 `planned`。
+- 本批只保证登记文档与 session 通过门禁。
