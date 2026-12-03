@@ -216,15 +216,19 @@ def _journal_alignment(
 
 
 def _extract_valid_repair_files(
-    content: str, known_files: set[str],
+    content: str, known_files: set[str], *, promote_main: bool = True,
 ) -> dict[str, str]:
     """B-28: accept only complete, syntactically valid files from a repair reply.
 
     A truncated repair response often ends mid-string. ``ast.parse`` rejects
     that fragment, so the caller keeps the last known-good file instead of
     overwriting it. Unknown filenames are ignored to avoid surprise files.
+
+    ``promote_main=False`` keeps the model's filenames (P-267); repair callers
+    that merge into the existing project must not have ``data.py`` renamed to
+    ``main.py``.
     """
-    raw = _extract_multi_file_blocks(content)
+    raw = _extract_multi_file_blocks(content, promote_main=promote_main)
     allowed = set(known_files) | {"main.py"}
     accepted: dict[str, str] = {}
     for name, code in raw.items():
@@ -259,6 +263,36 @@ def _merge_repair_files(
     merged = dict(original)
     merged.update(repaired)
     return merged
+
+
+def _accept_ablation_repair(
+    content: str,
+    *,
+    files: dict[str, str],
+    blueprint: dict[str, Any] | None,
+    truncated: bool,
+) -> dict[str, str]:
+    """P-267: accept only complete, valid, symbol-preserving ablation files.
+
+    The ablation repair used to replace the whole project with whatever
+    ``_extract_multi_file_blocks`` returned, so one truncated reply overwrote a
+    complete ``data.py`` with a 160-byte fragment (run b16, 2026-12-03).  A
+    truncated reply is now rejected as a whole; complete files are filtered by
+    the same AST/entrypoint rules as every other repair and must keep the
+    symbols the blueprint declares for that file.
+    """
+    if truncated:
+        return {}
+    accepted = _extract_valid_repair_files(
+        content, set(files), promote_main=False,
+    )
+    if not accepted or not blueprint:
+        return accepted
+    for name in list(accepted):
+        if missing_symbols(blueprint, name, accepted[name]):
+            accepted.pop(name, None)
+    return accepted
+
 
 
 def _request_repair_response(
@@ -2948,18 +2982,61 @@ def _execute_code_generation(
                         abl_repair_prompt,
                         max_tokens=_code_max_tokens,
                     )
-                    repaired_files = _extract_multi_file_blocks(
-                        abl_repair_resp.content
+                    # P-267: a partial/truncated reply must never replace the
+                    # whole project (run b16 lost a complete data.py here).
+                    _abl_truncated = bool(
+                        getattr(abl_repair_resp, "truncated", False)
+                    ) or getattr(abl_repair_resp, "finish_reason", "") == "length"
+                    repaired_files = _accept_ablation_repair(
+                        abl_repair_resp.content,
+                        files=files,
+                        blueprint=load_blueprint(stage_dir) or {},
+                        truncated=_abl_truncated,
                     )
-                    if repaired_files and "main.py" in repaired_files:
-                        files = repaired_files
+                    if repaired_files:
+                        files = _merge_repair_files(files, repaired_files)
                         granted_write_files(
                             stage_dir, exp_dir, files, attempt=_grant_attempt,
                         )
                         logger.info(
-                            "Stage 10: Ablation repair applied — "
-                            "rewrote duplicate conditions"
+                            "Stage 10: Ablation repair applied — merged %d "
+                            "file(s): %s",
+                            len(repaired_files),
+                            ", ".join(sorted(repaired_files)),
                         )
+                    else:
+                        logger.warning(
+                            "Stage 10: Ablation repair produced no usable file "
+                            "(truncated=%s) — keeping the previous files",
+                            _abl_truncated,
+                        )
+                    try:
+                        _record_repair_trace(
+                            stage_dir,
+                            phase="ablation_repair",
+                            file="",
+                            prompt=abl_repair_prompt,
+                            response=abl_repair_resp.content,
+                            model=str(
+                                getattr(abl_repair_resp, "model", "") or ""
+                            ),
+                            truncated=_abl_truncated,
+                            accepted=sorted(repaired_files),
+                            rejected=[],
+                            reason=(
+                                "truncated" if _abl_truncated
+                                else "applied" if repaired_files
+                                else "no_valid_file"
+                            ),
+                            extra={
+                                "response_chars": len(
+                                    abl_repair_resp.content or ""
+                                ),
+                            },
+                        )
+                    except Exception:  # noqa: BLE001 - trace is best-effort
+                        logger.debug("could not record ablation repair trace",
+                                     exc_info=True)
                 except Exception as exc:
                     logger.debug("Ablation repair failed: %s", exc)
         except Exception as exc:
