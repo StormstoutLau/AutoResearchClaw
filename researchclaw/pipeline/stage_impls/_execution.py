@@ -374,6 +374,75 @@ def _execute_agent_experiment(
     )
 
 
+_CHANCE_METRIC = 0.5
+_FALLBACK_WARNING_MARKERS = (
+    "WARN: train_model:",
+    "WARN: fit_calibration:",
+    "WARN: score:",
+)
+
+
+def _metrics_json_payload(stdout: str) -> dict[str, Any] | None:
+    """Read the machine-readable ``METRICS_JSON:`` line from experiment stdout."""
+    for line in str(stdout or "").splitlines():
+        if not line.startswith("METRICS_JSON:"):
+            continue
+        try:
+            payload = json.loads(line.split(":", 1)[1].strip())
+        except (json.JSONDecodeError, IndexError):
+            return None
+        return payload if isinstance(payload, dict) else None
+    return None
+
+
+def degenerate_metric_reason(
+    *,
+    stdout: str,
+    metrics: dict[str, Any],
+    structured_results: dict[str, Any] | None,
+    stderr: str,
+) -> str | None:
+    """P-270: reject a run whose conditions are indistinguishable.
+
+    A harness that falls back after a signature/indexing failure reports the
+    same value for every condition (B-station b18: three monitors, all 0.5).
+    A finite metric alone is not evidence that the experiment actually ran.
+    """
+    payload = (
+        structured_results
+        if isinstance(structured_results, dict)
+        else _metrics_json_payload(stdout)
+    )
+    per_condition = payload.get("per_condition") if isinstance(payload, dict) else None
+    values: list[float] = []
+    if isinstance(per_condition, dict):
+        for value in per_condition.values():
+            if isinstance(value, (int, float)) and math.isfinite(float(value)):
+                values.append(float(value))
+    if len(values) >= 2 and max(values) - min(values) <= 1e-9:
+        return (
+            f"metric_degenerate: all {len(values)} conditions produced "
+            f"{values[0]:.6g}"
+        )
+
+    primary = None
+    for value in (metrics or {}).values():
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            primary = float(value)
+            break
+    if primary is not None and abs(primary - _CHANCE_METRIC) <= 1e-9:
+        hits = sum(
+            1 for marker in _FALLBACK_WARNING_MARKERS
+            if marker in str(stderr or "")
+        )
+        if hits >= 2:
+            return (
+                "metric_fallback: primary metric is exactly 0.5 while "
+                "training/scoring fallback warnings were emitted"
+            )
+    return None
+
+
 def _execute_experiment_run(
     stage_dir: Path,
     run_dir: Path,
@@ -842,6 +911,31 @@ def _execute_experiment_run(
         def _record_gate(*args, **kwargs):
             kwargs.setdefault("attempt", _gate_attempt)
             return _gate_record(*args, **kwargs)
+
+        # P-270: a finite metric is not enough — reject runs whose conditions
+        # are indistinguishable (fallback produced the same value everywhere).
+        _degenerate = degenerate_metric_reason(
+            stdout=result.stdout or "",
+            metrics=effective_metrics or {},
+            structured_results=structured_results,
+            stderr=result.stderr or "",
+        )
+        if _degenerate:
+            _record_gate(
+                stage_dir, "metric_quality", "fail",
+                exit_class="metric_invalid",
+                reason=_degenerate,
+                anchors=["stage-12/runs/run-1.json"],
+            )
+            logger.error("Stage 12: metric quality gate failed: %s", _degenerate)
+            return StageResult(
+                stage=Stage.EXPERIMENT_RUN,
+                status=StageStatus.FAILED,
+                artifacts=("runs/",),
+                evidence_refs=("stage-12/runs/",),
+                error=f"Metric quality gate failed: {_degenerate}",
+                exit_class="metric_invalid",
+            )
 
         _expectation = load_metric_expectation(run_dir)
         _contract_n_eval = _payload_number(structured_results, "n_eval", "n_seeds")
