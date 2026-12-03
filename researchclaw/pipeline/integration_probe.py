@@ -2,9 +2,11 @@
 
 Stage 10 used to accept a generated experiment that could not run as a whole
 (``data.get_dataset()`` returned ``None``, the model raised a matmul shape
-error, monitors were instantiated with the wrong argument).  The probe runs the
-generated modules *directly* — never ``main.py`` — and reports the first broken
-contract so the stage can fail before the evidence gate.
+error, monitors were instantiated with the wrong argument).  The probe first
+runs the generated modules *directly* and reports the first broken contract;
+P-271 then runs ``main.py`` once and rejects silent harness fallbacks
+(``WARN: train_model:`` / ``fit_calibration`` / ``score``) that per-step
+checks cannot see.
 """
 
 from __future__ import annotations
@@ -297,6 +299,7 @@ import ast
 import importlib
 import inspect
 import json
+import subprocess
 import sys
 import time
 import traceback
@@ -307,6 +310,13 @@ sys.dont_write_bytecode = True
 DATA_PREFIXES = ("get_", "load_", "make_", "build_")
 DATA_SUFFIX = "dataset"
 TRAIN_NAMES = ("train_model", "fit_model", "train")
+# P-271: markers emitted by the generated harness when a call fell back.
+ENTRYPOINT_FALLBACK_MARKERS = (
+    "WARN: train_model:",
+    "WARN: fit_calibration:",
+    "WARN: score:",
+)
+ENTRYPOINT_TIMEOUT_SEC = 120
 REDUCED = {
     "model_epochs": 2,
     "num_samples": 256,
@@ -807,6 +817,61 @@ def _train_candidates(project, modules):
     return preferred or others
 
 
+def _run_entrypoint(project, steps):
+    """P-271: run ``main.py`` once and reject silent harness fallbacks.
+
+    Per-step probe checks treat every contract in isolation; the real entry
+    can still call modules with the wrong arity and silently fall back (b18:
+    three monitors all scored 0.5).  A timeout is not judged — Stage 12 has a
+    larger budget — but a non-zero exit or a fallback warning is a hard fail.
+    """
+    main_py = Path(project) / "main.py"
+    if not main_py.is_file():
+        steps.append({
+            "step": "entrypoint", "ok": True, "note": "main.py missing",
+            "elapsed_sec": 0.0,
+        })
+        return True, ""
+    started = time.time()
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", "main.py"],
+            cwd=str(project),
+            capture_output=True,
+            text=True,
+            timeout=ENTRYPOINT_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        steps.append({
+            "step": "entrypoint", "ok": True,
+            "note": f"timed out after {ENTRYPOINT_TIMEOUT_SEC}s (not judged)",
+            "elapsed_sec": _elapsed(started),
+        })
+        return True, ""
+
+    stderr = proc.stderr or ""
+    hits = [marker for marker in ENTRYPOINT_FALLBACK_MARKERS if marker in stderr]
+    if proc.returncode != 0:
+        tail = (stderr + "\n" + (proc.stdout or "")).strip()[-400:]
+        steps.append({
+            "step": "entrypoint", "ok": False,
+            "error": f"exit {proc.returncode}: {tail}",
+            "elapsed_sec": _elapsed(started),
+        })
+        return False, f"main.py exited {proc.returncode}: {tail}"
+    if hits:
+        steps.append({
+            "step": "entrypoint", "ok": False,
+            "error": "fallback warnings: " + ", ".join(hits),
+            "elapsed_sec": _elapsed(started),
+        })
+        return False, "main.py emitted fallback warnings: " + ", ".join(hits)
+    steps.append({
+        "step": "entrypoint", "ok": True, "elapsed_sec": _elapsed(started),
+    })
+    return True, ""
+
+
 def run(project, min_samples, layers="v1"):
     started_all = time.time()
     steps = []
@@ -998,6 +1063,12 @@ def run(project, min_samples, layers="v1"):
             )
         _step(steps, "monitor:" + cls_name, started)
         steps[-1]["stats"] = stats
+
+    ok, entry_error = _run_entrypoint(project, steps)
+    if not ok:
+        return _result(
+            False, "entrypoint", steps, entry_error, ["main.py"], started_all,
+        )
 
     return _result(True, None, steps, "", [], started_all)
 

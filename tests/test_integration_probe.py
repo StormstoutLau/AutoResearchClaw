@@ -328,7 +328,10 @@ class ScoresMonitor:
     result = run_probe(root)
 
     assert result.ok, result.error
-    assert result.steps[-1]["step"] == "monitor:ScoresMonitor"
+    # P-271 appends an entrypoint step after the per-monitor steps.
+    assert any(
+        step["step"] == "monitor:ScoresMonitor" for step in result.steps
+    )
 
 
 CLASS_PIPELINE_DATA = '''
@@ -687,3 +690,46 @@ def test_timeout_is_reported(tmp_path: Path, monkeypatch) -> None:
     assert result.ok is False
     assert result.failed_step == "timeout"
     assert "timeout" in result.error.lower()
+
+
+class TestEntrypointProbe:
+    """P-271: run main.py once and reject silent harness fallbacks."""
+
+    def test_clean_entrypoint_passes(self, tmp_path: Path) -> None:
+        root = _write_project(tmp_path / "exp")
+        result = run_probe(root)
+        assert result.ok, result.error
+        assert result.steps[-1]["step"] == "entrypoint"
+        assert result.steps[-1]["ok"] is True
+
+    def test_fallback_warning_fails(self, tmp_path: Path) -> None:
+        root = _write_project(tmp_path / "exp")
+        (root / "main.py").write_text(
+            "import sys\n"
+            "print('WARN: train_model: takes 2 positional arguments but 3 "
+            "were given', file=sys.stderr)\n"
+            "print('WARN: score: invalid index', file=sys.stderr)\n",
+            encoding="utf-8",
+        )
+        result = run_probe(root)
+        assert result.ok is False
+        assert result.failed_step == "entrypoint"
+        assert "fallback warnings" in result.error
+
+    def test_nonzero_exit_fails(self, tmp_path: Path) -> None:
+        root = _write_project(tmp_path / "exp")
+        (root / "main.py").write_text(
+            "raise SystemExit(3)\n", encoding="utf-8",
+        )
+        result = run_probe(root)
+        assert result.ok is False
+        assert result.failed_step == "entrypoint"
+        assert "exited 3" in result.error
+
+    def test_missing_main_is_skipped(self, tmp_path: Path) -> None:
+        root = _write_project(tmp_path / "exp")
+        (root / "main.py").unlink()
+        result = run_probe(root)
+        assert result.ok, result.error
+        assert result.steps[-1]["step"] == "entrypoint"
+        assert result.steps[-1]["ok"] is True
