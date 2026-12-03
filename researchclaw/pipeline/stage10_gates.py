@@ -14,6 +14,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from researchclaw.pipeline import gate_registry
+
 GATE_REPORT = "gate_report.json"
 
 # Whole-stage retries only make sense for infrastructure-class failures.  Code
@@ -81,7 +83,11 @@ def record_gate(
     ``attempt`` (P-252 / W6) lets a frame attribute a gate to one stage
     attempt; legacy callers leave it unset and the frame assigns those records
     to the latest attempt.
+
+    P-284: the gate id must be registered in ``gate_registry``; an unknown id
+    fails loudly instead of silently writing an untracked gate.
     """
+    gate_registry.require(gate)
     payload = _read(stage_dir)
     record = {
         "gate": gate,

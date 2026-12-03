@@ -43,6 +43,7 @@ upstream: arc-verification-hardening-roadmap-DESIGN
 
 | 文件 | 计划内容 |
 |---|---|
+| `researchclaw/pipeline/contract_registry.py`（新） | blueprint 派生的单一契约注册表：文件、符号、签名/arity、角色、返回形态 |
 | `researchclaw/pipeline/codegen_evidence.py` | 从 blueprint 派生契约注册表 |
 | `researchclaw/pipeline/gate_registry.py`（新） | 门禁顺序、severity、exit_class |
 | `researchclaw/pipeline/integration_probe.py` | 消费契约注册表 |
@@ -68,5 +69,5 @@ upstream: arc-verification-hardening-roadmap-DESIGN
 
 ## 7. 边界
 
-- 六批均未开始，PROGRESS 状态为 `planned`。
-- 本批只保证登记文档与 session 通过门禁。
+- P-281..P-284 已实施；P-285/P-286 状态为 `planned`。
+- P-284 迁移期只登记现有门禁，不改变执行顺序与判定结果。
