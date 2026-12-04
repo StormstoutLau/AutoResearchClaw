@@ -828,7 +828,7 @@ write_sites:
 
   - id: W-019
     relpath: researchclaw/pipeline/stage_impls/_code_generation.py
-    qualname: _execute_code_generation
+    qualname: _execute_code_generation_impl
     ordinal: 1
     policy: safe_join
     reason: "auto-fixed UnboundLocalError source (P-256: delivery writes are grant-checked)"
@@ -837,7 +837,7 @@ write_sites:
 
   - id: W-020
     relpath: researchclaw/pipeline/stage_impls/_code_generation.py
-    qualname: _execute_code_generation
+    qualname: _execute_code_generation_impl
     ordinal: 2
     policy: safe_join
     reason: "regenerated experiment source restored after contract rejection"
