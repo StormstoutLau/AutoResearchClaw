@@ -1,7 +1,7 @@
 ---
 id: arc-verification-hardening-roadmap-DESIGN
 type: design
-version: 1.0
+version: 1.1
 status: in-review
 date: 2026-12-04
 depends: [arc-verification-hardening-roadmap-RESEARCH]
@@ -77,6 +77,10 @@ upstream: arc-verification-hardening-roadmap-RESEARCH
 | D-286-4 | 协议选择取近期成功率；同一协议连续失败一次即切换或中止 |
 | D-286-5 | 所有写入受 grant/audit 约束，禁止工作区外隐式写 |
 
+实施结果：新增 `researchclaw/experiment/isolation.py` 统一策略解析、快照/
+回滚、`isolation.json` 与 `protocol_profile.json`；Stage 10/12 接入；
+`network_policy=full` 需 `allow_network_full=true` 显式开启，否则降级并记录。
+
 ## 8. 流程约定（问题 10）
 
 - 现场止血通道：允许先合并最小修复，24h 内补齐 spec 与 digest；测试与 pre-commit 不降级。
@@ -92,5 +96,5 @@ upstream: arc-verification-hardening-roadmap-RESEARCH
 
 ## 10. 非目标
 
-- 本批不实施；不改变既有门禁成功/失败语义。
+- P-281..P-286 均已实施；不改变既有门禁成功/失败语义。
 - 不新增分支探索或评审面板实现（见 P-272/P-273/P-274）。

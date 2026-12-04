@@ -403,6 +403,11 @@ class DockerSandboxConfig:
     ttl_sec: int = 0          # 0 -> auto (timeout + grace); >0 -> explicit cap
     kill_grace_sec: int = 10  # TERM -> KILL grace window
     ttl_poll_sec: float = 30.0  # watcher poll granularity
+    # P-286: fail-closed isolation defaults. ``network_policy='full'`` is
+    # only honoured when ``allow_network_full`` is set explicitly.
+    allow_network_full: bool = False
+    data_read_only: bool = True
+    snapshot_per_attempt: bool = True
 
 
 @dataclass(frozen=True)
@@ -1705,6 +1710,11 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
             shm_size_mb=_safe_int(docker_data.get("shm_size_mb"), 2048),
             container_python=docker_data.get("container_python", "/usr/bin/python3"),
             keep_containers=bool(docker_data.get("keep_containers", False)),
+            allow_network_full=bool(docker_data.get("allow_network_full", False)),
+            data_read_only=bool(docker_data.get("data_read_only", True)),
+            snapshot_per_attempt=bool(
+                docker_data.get("snapshot_per_attempt", True)
+            ),
             cpu_limit=max(0.0, _safe_float(docker_data.get("cpu_limit"), 2.0)),
             pids_limit=max(0, _safe_int(docker_data.get("pids_limit"), 512)),
             ttl_sec=max(0, _safe_int(docker_data.get("ttl_sec"), 0)),
