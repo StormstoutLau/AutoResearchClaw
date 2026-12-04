@@ -288,3 +288,12 @@
 | P-284 | 验证体系加固：契约注册表与门禁注册表（T1，P1）：blueprint 单一契约源、门禁顺序/severity/exit_class、未注册门禁拒绝。 | T1：contract registry；[spec/arc-verification-hardening-roadmap/](../spec/arc-verification-hardening-roadmap/)（DESIGN §5） | done | P1 | 11 tests + 68/166 regression passed；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-285 | 验证体系加固：可复现锚点与阶段判定产物（T1，P1）：`deploy_manifest.json`、commit+tree hash `code_version`、`stage_verdict.json`、`explain` 只读汇总。 | T1：repro/verdict；[spec/arc-verification-hardening-roadmap/](../spec/arc-verification-hardening-roadmap/)（DESIGN §6） | done | P1 | 11 tests + 287 runner/CLI regression passed；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-286 | 验证体系加固（登记批）：生成代码隔离与修复协议画像（T1，P1）：默认无网络/只读数据/attempt 快照、按模型统计协议成功率；本批只登记，不实施。 | T1：isolation/profile；[spec/arc-verification-hardening-roadmap/](../spec/arc-verification-hardening-roadmap/)（DESIGN §7）；已登记 planned | planned | P1 | 登记完成；实施验收见 CHECKLIST §2 |
+| P-287 | Hook 总线接线（登记批，P0）：`HookContext`/`HookResult`、run/stage/error/gate 事件、`hooks.jsonl`；默认全关、零行为变化。 | T1：hook bus；[spec/arc-hook-bus/](../spec/arc-hook-bus/)（DESIGN §3）；已登记 planned | planned | P0 | 登记完成；实施验收见 CHECKLIST §2 |
+| P-288 | Hook 配置与插件注册（登记批，P1）：config `hooks`、entry_points/目录加载、顺序/超时/fail-open 策略、安全 allowlist、boundary registry。 | T1：hook plugins；[spec/arc-hook-bus/](../spec/arc-hook-bus/)（DESIGN §4）；已登记 planned | planned | P1 | 登记完成；实施验收见 CHECKLIST §2 |
+| P-289 | Hook 可观测整合（登记批，P1）：hook 结果并入 `stage_verdict` 与 `explain`，`EventLog` 只读增量订阅。 | T1：hook observe；[spec/arc-hook-bus/](../spec/arc-hook-bus/)（DESIGN §5）；已登记 planned | planned | P1 | 登记完成；实施验收见 CHECKLIST §2 |
+
+## 观察项
+
+| ID | 事项 | 触发条件 | 状态 |
+|---|---|---|---|
+| O-1 | LangGraph/LangChain 局部适配 PoC（不实施） | 阶段内 ≥3 类动态 Agent 节点、需跨进程节点级恢复、或需图 UI/时间旅行；PoC 需满足恢复一致性 100%、治理不回退、单阶段延迟 <5% | 观察中 |
