@@ -164,3 +164,30 @@ class TestStageVerdict:
             "stages": 2, "pass": 1, "fail": 0, "unknown": 1,
         }
         assert (tmp_path / "stage-10" / VERDICT_NAME).is_file()
+
+    def test_verdict_aggregates_hook_records(self, tmp_path: Path) -> None:
+        (tmp_path / "hooks.jsonl").write_text(
+            "\n".join([
+                json.dumps({"event": "run.start", "stage": None}),
+                json.dumps({
+                    "event": "stage.pre", "stage": 10, "error": "hook veto",
+                    "hooks": [{"hook_name": "demo", "success": False}],
+                }),
+                json.dumps({
+                    "event": "stage.post", "stage": 10,
+                    "hooks": [{"hook_name": "ok", "success": True}],
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        verdict = build_stage_verdict(tmp_path, 10, _result())
+
+        assert verdict["hooks"] == {
+            "events": 2,
+            "executions": 2,
+            "failures": 1,
+            "blocked": True,
+            "reason": "hook veto",
+        }
+        assert verdict["verdict"] == "pass"
