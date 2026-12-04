@@ -1,7 +1,7 @@
 ---
 id: arc-academic-reasoning-roadmap-DESIGN
 type: design
-version: 1.2
+version: 1.3
 status: in-review
 date: 2026-12-04
 depends: [arc-academic-reasoning-roadmap-RESEARCH]
@@ -62,5 +62,6 @@ upstream: arc-academic-reasoning-roadmap-RESEARCH
 
 ## 6. 非目标
 
-- P-272 已实施；P-273..P-275 本批不实施。
-- P-272 只改 Stage 18 评审路径，其余 Stage 1–23 实现不变。
+- P-272、P-273 已实施；P-274..P-275 未实施。
+- P-272 只改 Stage 18 评审路径；P-273 只加评审驱动的修订计划与受控回退，其余 Stage 1–23 实现不变。
+- P-273 默认关闭（`review_backflow.enabled=false`），关闭时只写计划、不改变流程。

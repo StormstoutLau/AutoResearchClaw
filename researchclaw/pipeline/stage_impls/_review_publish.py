@@ -36,6 +36,10 @@ from researchclaw.pipeline._helpers import (
     reconcile_figure_refs,
     simulated_paper_allowed,
 )
+from researchclaw.pipeline.review_backflow import (
+    read_revision_plan,
+    render_revision_plan,
+)
 from researchclaw.pipeline.review_service import (
     collect_experiment_evidence,
     render_panel_markdown,
@@ -290,6 +294,11 @@ def _execute_paper_revision(
 ) -> StageResult:
     draft = _read_prior_artifact(run_dir, "paper_draft.md") or ""
     reviews = _read_prior_artifact(run_dir, "reviews.md") or ""
+    # P-273: make the point-by-point revision plan explicit to the reviser.
+    _revision_plan = read_revision_plan(run_dir)
+    _plan_prefix = (
+        f"{render_revision_plan(_revision_plan)}\n\n" if _revision_plan else ""
+    )
     draft_word_count = len(draft.split())
 
     # R4-2: Collect real metrics for anti-fabrication guard in revision
@@ -343,7 +352,7 @@ def _execute_paper_revision(
             topic_constraint=_pm.block("topic_constraint", topic=config.research.topic),
             writing_structure=_ws_revision,
             draft=draft,
-            reviews=_quality_prefix + reviews + data_integrity_revision,
+            reviews=_plan_prefix + _quality_prefix + reviews + data_integrity_revision,
             **_rev_blocks,
         )
 
@@ -431,11 +440,20 @@ def _execute_paper_revision(
     else:
         revised = draft
     (stage_dir / "paper_revised.md").write_text(revised, encoding="utf-8")
+    _artifacts = ["paper_revised.md"]
+    _evidence_refs = ["stage-19/paper_revised.md"]
+    if _revision_plan:
+        (stage_dir / "revision_plan.json").write_text(
+            json.dumps(_revision_plan, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        _artifacts.append("revision_plan.json")
+        _evidence_refs.append("stage-19/revision_plan.json")
     return StageResult(
         stage=Stage.PAPER_REVISION,
         status=StageStatus.DONE,
-        artifacts=("paper_revised.md",),
-        evidence_refs=("stage-19/paper_revised.md",),
+        artifacts=tuple(_artifacts),
+        evidence_refs=tuple(_evidence_refs),
     )
 
 

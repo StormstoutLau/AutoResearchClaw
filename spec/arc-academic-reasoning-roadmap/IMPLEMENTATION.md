@@ -1,16 +1,16 @@
 ---
 id: arc-academic-reasoning-roadmap-IMPLEMENTATION
 type: design
-version: 1.2
+version: 1.3
 status: in-review
 date: 2026-12-04
 depends: [arc-academic-reasoning-roadmap-DESIGN]
 upstream: arc-academic-reasoning-roadmap-DESIGN
 ---
 
-# 实施计划：学术推理规范补齐路线（P-272 已实施）
+# 实施计划：学术推理规范补齐路线（P-272、P-273 已实施）
 
-> P-272 已实施并收口；P-273..P-275 仍只登记计划，实施时各自另开批次。
+> P-272、P-273 已实施并收口；P-274..P-275 仍只登记计划，实施时各自另开批次。
 
 ## 1. P-272 模拟评审 v2
 
@@ -35,6 +35,14 @@ Stage 18 优先使用 `build_panel_llms`，缺失时复用 reviewer/generator �
 | `researchclaw/pipeline/runner.py` | 受控回退到 PAPER_OUTLINE / RESULT_ANALYSIS / EXPERIMENT_RUN / HYPOTHESIS_GEN |
 | `tests/test_review_backflow.py` | 分类、回退上限、`vN` 目录、未收敛记录 |
 
+**实施（P-273）**：新增 `review_backflow.py`，把 issue 分类为 literature /
+hypothesis / experiment / analysis / paper，生成点对点 `revision_plan.json`；
+受控回退仅允许 hypothesis/experiment/analysis/paper 四类，目标为 8/12/14/16；
+`runner.py` 在 Stage 18 完成后计算计划，启用 `review_backflow.enabled` 时按
+`stage-18_vN` / `stage-19_vN` 快照并回退；收敛判据为“无新增 major 且 major
+数下降”，最多 2 轮，未收敛写 `non_converged` 并继续后续阶段；Stage 19 把
+计划注入修订提示词并落盘 `stage-19/revision_plan.json`。定向 18 tests passed。
+
 ## 3. P-274 分支探索
 
 | 文件 | 计划内容 |
@@ -57,7 +65,9 @@ Stage 18 优先使用 `build_panel_llms`，缺失时复用 reviewer/generator �
 
 ## 5. 边界
 
-- P-272 已实施并收口（PROGRESS `done`）；P-273..P-275 未开始，PROGRESS 状态为 `planned`。
-- P-272 仅改 Stage 18 评审路径；不改变 Stage 1–17 与 19–23 的行为。
+- P-272、P-273 已实施并收口（PROGRESS `done`）；P-274..P-275 未开始，PROGRESS 状态为 `planned`。
+- P-272 仅改 Stage 18 评审路径；P-273 仅在显式开启 `review_backflow.enabled` 时改变流程。
+- 关闭 P-273 时仍生成 `revision_plan.json` 供 Stage 19 使用，但不回退、不写 `revision_history.json`。
+- P-273 最多 2 轮；未收敛记录 `non_converged` 后继续 Stage 19，不无限循环。
 - 无 LLM 时仍产出三份 `parse_error` 报告与 `review_panel.json`，不把评审缺失升级为阶段失败。
 - 其余批次的边界见各批设计；本 spec 只保证登记文档与 session 通过门禁。
