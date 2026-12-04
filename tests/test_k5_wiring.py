@@ -9,22 +9,21 @@ from researchclaw.config import RCConfig
 from researchclaw.pipeline.stages import StageStatus
 
 
-def _config(kb_root: Path) -> RCConfig:
-    return RCConfig.from_dict(
-        {
-            "project": {"name": "k5-wiring"},
-            "research": {"topic": "K5 wiring"},
-            "runtime": {"timezone": "UTC"},
-            "notifications": {"channel": "console"},
-            "knowledge_base": {"root": str(kb_root)},
-            "llm": {
-                "provider": "openai-compatible",
-                "base_url": "https://example.invalid/v1",
-                "api_key_env": "OPENAI_API_KEY",
-            },
+def _config(kb_root: Path, **sections) -> RCConfig:
+    data = {
+        "project": {"name": "k5-wiring"},
+        "research": {"topic": "K5 wiring"},
+        "runtime": {"timezone": "UTC"},
+        "notifications": {"channel": "console"},
+        "knowledge_base": {"root": str(kb_root)},
+        "llm": {
+            "provider": "openai-compatible",
+            "base_url": "https://example.invalid/v1",
+            "api_key_env": "OPENAI_API_KEY",
         },
-        check_paths=False,
-    )
+    }
+    data.update(sections)
+    return RCConfig.from_dict(data, check_paths=False)
 
 
 def _write(path: Path, text: str) -> None:
@@ -81,8 +80,13 @@ def test_stage23_blocks_unresolved_k5_ref(tmp_path: Path) -> None:
     _write(run_dir / "stage-22" / "paper_final.md", "## Results\n\nSee paper:missing.\n")
     stage23 = run_dir / "stage-23"
     stage23.mkdir(parents=True)
+    # P-278: this case targets K5 refs, so opt out of the claim-stream gate.
     result = _execute_citation_verify(
-        stage23, run_dir, _config(tmp_path / "kb"), AdapterBundle(), llm=None
+        stage23,
+        run_dir,
+        _config(tmp_path / "kb", claims={"policy": "optional"}),
+        AdapterBundle(),
+        llm=None,
     )
     assert result.status == StageStatus.FAILED
     assert "E_K5_UNRESOLVED_REF" in (result.error or "")

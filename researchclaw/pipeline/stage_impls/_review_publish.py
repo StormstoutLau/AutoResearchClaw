@@ -487,10 +487,17 @@ def _execute_quality_gate(
     _write_claim_verification(stage_dir, run_dir, revised)
 
     # M4: ClaimRecord contract gate (A2-4..A2-6). Fail-closed on internal errors.
+    _claims_policy = str(
+        getattr(getattr(config, "claims", None), "policy", "required")
+        or "required"
+    ).strip().lower()
     try:
-        from researchclaw.evidence.stage_hooks import run_stage20_gate
+        from researchclaw.evidence.stage_hooks import (
+            run_stage20_gate,
+            write_gate_report,
+        )
 
-        _claim_gate = run_stage20_gate(stage_dir, run_dir)
+        _claim_gate = run_stage20_gate(stage_dir, run_dir, policy=_claims_policy)
     except Exception as exc:  # noqa: BLE001
         logger.error("Stage 20 claim gate failed internally: %s", exc)
         return StageResult(
@@ -499,6 +506,33 @@ def _execute_quality_gate(
             artifacts=("claim_verification.json",),
             evidence_refs=("stage-20/claim_verification.json",),
             error=f"E20_CLAIM_CONTRACT_INTERNAL: {exc}",
+        )
+    if _claim_gate.get("missing"):
+        if _claim_gate.get("blocked"):
+            # P-278 / D-278-1: no claim stream means the contract is unverifiable.
+            write_gate_report(
+                stage_dir,
+                gate="claims",
+                code="E20_CLAIM_STREAM_MISSING",
+                anchor="stage-20/claim_gate.json",
+                detail="claims.jsonl is missing or empty",
+            )
+            logger.error(
+                "Stage 20 BLOCKED: no claim stream (claims.policy=required)"
+            )
+            return StageResult(
+                stage=Stage.QUALITY_GATE,
+                status=StageStatus.FAILED,
+                artifacts=("claim_gate.json", "claim_verification.json"),
+                evidence_refs=("stage-20/claim_gate.json",),
+                error=(
+                    "E20_CLAIM_STREAM_MISSING: Stage 9 produced no claims; "
+                    "refusing to certify an unverifiable claim stream"
+                ),
+            )
+        logger.warning(
+            "Stage 20: claims.jsonl missing/empty; claims.policy=optional → "
+            "claim gate recorded as skipped"
         )
     if _claim_gate.get("blocked"):
         logger.error(
@@ -2404,6 +2438,43 @@ def _execute_export_publish(
 
         # BUG-23 P1: Enforce REJECT verdict — sanitize unverified numbers
         if _vresult is not None and getattr(_vresult, "severity", None) == "REJECT":
+            # P-278 / D-278-3: a REJECT is a failure by default; sanitising the
+            # numbers and exporting anyway is opt-in via ``sanitize``.
+            _pv_cfg = getattr(config, "paper_verification", None)
+            _pv_policy = str(
+                getattr(_pv_cfg, "policy", "block") or "block"
+            ).strip().lower()
+            if _pv_policy != "sanitize":
+                from researchclaw.evidence.stage_hooks import write_gate_report
+
+                write_gate_report(
+                    stage_dir,
+                    gate="fabrication",
+                    code="E22_FABRICATION_REJECT",
+                    anchor="stage-22/paper_verification.json",
+                    detail=(
+                        f"fabrication_rate={_vresult.fabrication_rate:.4f} "
+                        f"strict_violations={_vresult.strict_violations}"
+                    ),
+                )
+                logger.error(
+                    "Stage 22 BLOCKED: paper REJECTED by verifier "
+                    "(fabrication_rate=%.1f%%, %d strict violations; "
+                    "paper_verification.policy=block)",
+                    _vresult.fabrication_rate * 100,
+                    _vresult.strict_violations,
+                )
+                return StageResult(
+                    stage=Stage.EXPORT_PUBLISH,
+                    status=StageStatus.FAILED,
+                    artifacts=tuple(artifacts) + ("gate_report.json",),
+                    evidence_refs=("stage-22/paper_verification.json",),
+                    error=(
+                        "E22_FABRICATION_REJECT: paper failed fabrication "
+                        f"verification (fabrication_rate="
+                        f"{_vresult.fabrication_rate:.4f})"
+                    ),
+                )
             logger.warning(
                 "Stage 22: Paper REJECTED by verifier (fabrication_rate=%.1f%%, "
                 "%d strict violations). Sanitizing unverified numbers.",
@@ -2963,8 +3034,15 @@ def _execute_citation_verify(
     _write_claim_verification(stage_dir, run_dir, paper_text)
 
     # M4 dual-plane consistency: production gate decision vs pure audit entry.
+    _claims_policy = str(
+        getattr(getattr(config, "claims", None), "policy", "required")
+        or "required"
+    ).strip().lower()
     try:
-        from researchclaw.evidence.stage_hooks import run_stage23_consistency
+        from researchclaw.evidence.stage_hooks import (
+            run_stage23_consistency,
+            write_gate_report,
+        )
 
         _claim_consistency = run_stage23_consistency(
             stage_dir,
@@ -2972,6 +3050,7 @@ def _execute_citation_verify(
             # A resumed/partial run may reach Stage 23 without Stage 22; only
             # demand the export when the publish stage actually ran.
             require_export=(run_dir / "stage-22").is_dir(),
+            policy=_claims_policy,
         )
     except Exception as exc:  # noqa: BLE001
         logger.error("Stage 23 claim consistency failed internally: %s", exc)
@@ -2981,6 +3060,30 @@ def _execute_citation_verify(
             artifacts=("claim_verification.json",),
             evidence_refs=("stage-23/claim_verification.json",),
             error=f"E23_CLAIM_DRIFT_INTERNAL: {exc}",
+        )
+    _claim_payload_pre = _claim_consistency.get("payload", {})
+    if _claim_payload_pre.get("missing_claim_stream"):
+        # P-278 / D-278-1: no Stage 20 decision means the trace is unverifiable.
+        write_gate_report(
+            stage_dir,
+            gate="claims",
+            code="E23_CLAIM_STREAM_MISSING",
+            anchor="stage-23/claim_consistency.json",
+            detail="Stage 20 produced no claim decisions",
+        )
+        logger.error(
+            "Stage 23 BLOCKED: no Stage 20 claim decisions "
+            "(claims.policy=required)"
+        )
+        return StageResult(
+            stage=Stage.CITATION_VERIFY,
+            status=StageStatus.FAILED,
+            artifacts=("claim_consistency.json", "claim_verification.json"),
+            evidence_refs=("stage-23/claim_consistency.json",),
+            error=(
+                "E23_CLAIM_STREAM_MISSING: Stage 20 produced no claim decisions; "
+                "cannot verify claim trace"
+            ),
         )
     if not _claim_consistency.get("consistent", True):
         diffs = _claim_consistency.get("payload", {}).get("diffs", [])
@@ -3248,6 +3351,48 @@ def _execute_citation_verify(
         report.skipped,
         report.integrity_score * 100,
     )
+
+    # P-278 / D-278-2: hallucinated references block publication by default.
+    # The annotated paper and verified bib above are already on disk so the
+    # blocked run stays inspectable; ``citation_verify.policy=warn`` restores
+    # the legacy advisory behaviour.
+    _citation_cfg = getattr(config, "citation_verify", None)
+    _citation_policy = str(
+        getattr(_citation_cfg, "policy", "block") or "block"
+    ).strip().lower()
+    _min_integrity = float(getattr(_citation_cfg, "min_integrity_score", 0.8))
+    _hallucinated = int(getattr(report, "hallucinated", 0) or 0)
+    _integrity = float(getattr(report, "integrity_score", 1.0) or 0.0)
+    if _citation_policy == "block" and (
+        _hallucinated > 0 or _integrity < _min_integrity
+    ):
+        write_gate_report(
+            stage_dir,
+            gate="citations",
+            code="E23_HALLUCINATED_CITATION",
+            anchor="stage-23/verification_report.json",
+            detail=(
+                f"hallucinated={_hallucinated} "
+                f"integrity={_integrity:.4f} min={_min_integrity:.2f}"
+            ),
+        )
+        logger.error(
+            "Stage 23 BLOCKED by citation integrity: %d hallucinated, "
+            "integrity=%.1f%% (policy=block)",
+            _hallucinated,
+            _integrity * 100,
+        )
+        return StageResult(
+            stage=Stage.CITATION_VERIFY,
+            status=StageStatus.FAILED,
+            artifacts=tuple(artifacts) + ("gate_report.json",),
+            evidence_refs=tuple(f"stage-23/{a}" for a in artifacts),
+            error=(
+                "E23_HALLUCINATED_CITATION: "
+                f"{_hallucinated} hallucinated reference(s), "
+                f"integrity={_integrity:.2f}"
+            ),
+        )
 
     return StageResult(
         stage=Stage.CITATION_VERIFY,
