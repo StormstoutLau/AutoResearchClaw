@@ -291,6 +291,18 @@ def repair_issues(result: ProbeResult, target: str) -> str:
             "instead of filling it with zeros; a constant zero series is also "
             "rejected."
         )
+    if "cannot reshape array of size 1 into shape" in result.error:
+        # P-291 / D-291-2: `np.log(np.expm1(2.0)).reshape(hidden_dim)` treats a
+        # scalar as if it were a vector.  Name the broadcast form explicitly so
+        # the repair does not just move the failing reshape around.
+        issues += (
+            "\n\nScalar broadcast error: an expression that yields a single "
+            "value (size 1) is reshaped to a vector. Initialise one value per "
+            "unit instead, e.g. `np.full(dim, np.log(np.expm1(target_tau)), "
+            "dtype=np.float32)` or `np.log(np.expm1(np.full(dim, "
+            "target_tau)))`; never call `.reshape(dim)` on a scalar "
+            "expression."
+        )
     traceback_text = next(
         (
             step.get("traceback", "")
@@ -1166,6 +1178,35 @@ def _parse_payload(stdout: str) -> dict | None:
     return None
 
 
+# P-291 / D-291-1: the B-station failure (2026-12-04) raised in
+# ``models.py:146`` while the probe reported ``files=["training.py"]`` (the
+# module that *defines* ``train_model``).  Stage 10 then repaired training.py,
+# the real file was never touched, and the repair loop could not progress.
+# The innermost generated module in the traceback must be the repair target.
+_TRACEBACK_FILE_RE = re.compile(r'File "([^"]+)", line \d+')
+
+
+def _traceback_module_files(steps: list[dict], exp_dir: Path) -> list[str]:
+    """Generated modules named by the last failing step, innermost first."""
+    root = Path(exp_dir).resolve()
+    for step in reversed(list(steps or [])):
+        if step.get("ok", True) or not step.get("traceback"):
+            continue
+        targets: list[str] = []
+        for raw in reversed(_TRACEBACK_FILE_RE.findall(str(step["traceback"]))):
+            try:
+                rel = Path(raw).resolve().relative_to(root)
+            except (OSError, ValueError):
+                continue
+            if rel.suffix != ".py" or rel.name == "main.py":
+                continue
+            name = rel.as_posix()
+            if name not in targets:
+                targets.append(name)
+        return targets
+    return []
+
+
 def _run_probe_once(
     exp_dir: Path,
     *,
@@ -1252,13 +1293,20 @@ def _run_probe_once(
                 layer, code = "ok", ""
             else:
                 layer, code = _classify_failure(failed_step, error, layers)
+        steps = list(payload.get("steps") or [])
+        files = [str(name) for name in (payload.get("files") or [])]
+        # P-291: prepend traceback frames so the repair targets the module that
+        # actually raised, not just the module that defines the entry function.
+        for name in _traceback_module_files(steps, exp_dir):
+            if name not in files:
+                files.insert(0, name)
         return ProbeResult(
             ok=ok,
             failed_step=failed_step,
             error=error,
-            steps=list(payload.get("steps") or []),
+            steps=steps,
             elapsed_sec=elapsed,
-            files=[str(name) for name in (payload.get("files") or [])],
+            files=files,
             raw=payload,
             layer=layer,
             code=code,

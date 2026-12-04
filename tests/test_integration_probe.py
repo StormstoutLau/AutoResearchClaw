@@ -754,3 +754,58 @@ class TestEntrypointProbe:
         assert result.ok, result.error
         assert result.steps[-1]["step"] == "entrypoint"
         assert result.steps[-1]["ok"] is True
+
+
+# P-291 / D-291-1: the module that raised must be the repair target.
+RAISING_MODELS_PY = '''
+import numpy as np
+
+
+class Model:
+    def __init__(self, hidden_dim=16):
+        self.log_tau = (
+            np.log(np.expm1(2.0)).astype(np.float32).reshape(hidden_dim)
+        )
+
+    def forward(self, x):
+        return x
+'''
+
+TRAINING_PY = '''
+from models import Model
+
+
+def train_model(config, dataset):
+    return Model(), {}
+'''
+
+
+def test_traceback_module_becomes_probe_target(tmp_path: Path) -> None:
+    root = _write_project(tmp_path / "exp", models=RAISING_MODELS_PY)
+    (root / "training.py").write_text(TRAINING_PY, encoding="utf-8")
+
+    result = run_probe(root)
+
+    assert result.ok is False
+    assert result.failed_step == "train"
+    assert "cannot reshape array of size 1" in result.error
+    assert result.files[0] == "models.py"
+    assert "training.py" in result.files
+
+
+def test_repair_issues_scalar_reshape_hint() -> None:
+    result = ProbeResult(
+        ok=False,
+        failed_step="train",
+        error=(
+            "ValueError: cannot reshape array of size 1 into shape (16,) "
+            "(train entry signature (config, dataset: dict); contract "
+            "requires (config, dataset))"
+        ),
+    )
+
+    text = repair_issues(result, "models.py")
+
+    assert "Scalar broadcast error" in text
+    assert "np.full" in text
+    assert "never call `.reshape(dim)` on a scalar" in text
