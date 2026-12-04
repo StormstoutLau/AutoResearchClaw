@@ -64,6 +64,7 @@ from researchclaw.pipeline.integration_probe import (
     check_entry_completeness,
     repair_issues as _probe_repair_issues,
     run_probe,
+    write_probe_diagnostics,
     write_probe_report,
 )
 from researchclaw.llm import build_reviewer_llm
@@ -1581,7 +1582,55 @@ def _try_cli_code_agent(
     return dict(result.files)
 
 
+def _write_protocol_profile_best_effort(stage_dir: Path) -> None:
+    """P-290 / D-290-1: persist the repair-protocol profile on any outcome.
+
+    D-286-3 wrote ``protocol_profile.json`` only on the final DONE return, so
+    the B-station probe failure (2026-12-04) left no per-model protocol
+    evidence even though ``repair_trace.jsonl`` had 16 rows.  Profiling stays
+    observational: a failure here never changes the stage result.
+    """
+    try:
+        from researchclaw.experiment.isolation import write_protocol_profile
+
+        write_protocol_profile(stage_dir)
+    except Exception:  # noqa: BLE001 - profiling is observational
+        logger.debug("P-290: could not write protocol profile", exc_info=True)
+
+
 def _execute_code_generation(
+    stage_dir: Path,
+    run_dir: Path,
+    config: RCConfig,
+    adapters: AdapterBundle,
+    *,
+    llm: LLMClient | None = None,
+    prompts: PromptManager | None = None,
+) -> StageResult:
+    """Stage 10 entrypoint that always records the repair-protocol profile.
+
+    The implementation keeps its many early returns; the ``finally`` writes
+    ``protocol_profile.json`` for DONE and FAILED alike (D-290-1).  Agent-backed
+    modes do not generate/repair Python code, so they are skipped.
+    """
+    try:
+        return _execute_code_generation_impl(
+            stage_dir,
+            run_dir,
+            config,
+            adapters,
+            llm=llm,
+            prompts=prompts,
+        )
+    finally:
+        if (
+            config.experiment.mode not in _AGENT_PLAN_SPECS
+            and config.experiment.mode != "collider_agent"
+        ):
+            _write_protocol_profile_best_effort(stage_dir)
+
+
+def _execute_code_generation_impl(
     stage_dir: Path,
     run_dir: Path,
     config: RCConfig,
@@ -3465,10 +3514,30 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 _probe.files, sorted(_probe_sources)[:8],
             )
         if getattr(_probe, "layer", "hard_fail") == "hard_fail":
+            # P-290 / D-290-2: leave a machine-readable failure record naming
+            # the target file, the expected contract and the declared signature
+            # before the stage returns.
+            _probe_report = write_probe_diagnostics(
+                stage_dir, _probe, target=_probe_target or "",
+            )
+            _probe_anchors = ["stage-10/integration_probe.json"]
+            if _probe_report is not None:
+                if "probe_report.json" not in artifacts:
+                    artifacts.append("probe_report.json")
+                _probe_anchors.insert(0, "stage-10/probe_report.json")
+            # D-290-1: the file is written by the wrapper's ``finally`` even on
+            # this FAILED return; list it so the evidence refs stay truthful.
+            if "protocol_profile.json" not in artifacts:
+                artifacts.append("protocol_profile.json")
             _record_gate(
                 stage_dir, "probe", "fail",
                 exit_class="probe_contract",
                 reason=f"{_probe.failed_step}: {_probe.error}",
+                anchors=_probe_anchors,
+                extra={
+                    "failed_step": _probe.failed_step,
+                    "target": _probe_target or "",
+                },
             )
             logger.error(
                 "Stage 10: integration probe failed: %s: %s",
@@ -3604,13 +3673,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
         )
 
     # P-286 / D-286-3: per-model edit-protocol / whole-file success profile.
-    try:
-        from researchclaw.experiment.isolation import write_protocol_profile
-
-        write_protocol_profile(stage_dir)
-        artifacts.append("protocol_profile.json")
-    except Exception:  # noqa: BLE001 - profiling is observational
-        logger.debug("P-286: could not write protocol profile", exc_info=True)
+    # P-290 / D-290-1: the wrapper's ``finally`` writes the file for DONE and
+    # FAILED alike; only the artifact name is recorded here.
+    artifacts.append("protocol_profile.json")
 
     return StageResult(
         stage=Stage.CODE_GENERATION,

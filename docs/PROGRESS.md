@@ -291,6 +291,7 @@
 | P-287 | Hook 总线接线（P0）：`HookContext`/`HookResult`、run/stage/error/gate 事件、`hooks.jsonl`；默认全关、零行为变化。 | T1：hook bus；[spec/arc-hook-bus/](../spec/arc-hook-bus/)（DESIGN §3） | done | P0 | 8 tests + 118 regression passed；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-288 | Hook 配置与插件注册（P1）：config `hooks`、entry_points/目录加载、顺序/超时/fail-open 策略、安全 allowlist、boundary registry。 | T1：hook plugins；[spec/arc-hook-bus/](../spec/arc-hook-bus/)（DESIGN §4） | done | P1 | 14 tests + 3 skipped；hook/HITL 57 passed；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-289 | Hook 可观测整合（P1）：hook 结果并入 `stage_verdict` 与 `explain`，`EventLog` 只读增量订阅。 | T1：hook observe；[spec/arc-hook-bus/](../spec/arc-hook-bus/)（DESIGN §5） | done | P1 | 21 tests passed；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
+| P-290 | Stage 10 失败可诊断性（P0）：DONE/FAILED 均写 `protocol_profile.json`；探针硬失败落盘 `probe_report.json`（目标文件/期望契约/实际签名/错误/traceback 尾部）并写入 gate 锚点与 StageResult evidence。 | T1：probe diagnostics；[spec/arc-stage10-probe-diagnostics/](../spec/arc-stage10-probe-diagnostics/) | done | P0 | 定向 66 passed（新增 3）；executor/guard 235 passed；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 
 ## 观察项
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 import re
 import subprocess
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from researchclaw.pipeline.contract_registry import (
@@ -27,6 +29,8 @@ from researchclaw.pipeline.contract_registry import (
     DATA_ENTRY_SUFFIX,
     TRAIN_ENTRY_NAMES,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -1352,3 +1356,118 @@ def write_probe_report(stage_dir: Path, result: ProbeResult) -> Path:
             pass
         raise
     return path
+
+
+# P-290 / D-290-2: a failed probe already leaves ``integration_probe.json``, but
+# the B-station run (2026-12-04) could not answer "which file, what signature
+# was expected, what did the generated code declare" without reading the
+# traceback by hand.  This report keeps those facts machine-readable.
+PROBE_REPORT_NAME = "probe_report.json"
+
+_TRACEBACK_TAIL_LINES = 20
+_TRAIN_SIGNATURE_RE = re.compile(
+    r"train entry signature (.+?); contract requires"
+)
+
+_EXPECTED_BY_STEP = {
+    "train": (
+        "train_model(config, dataset) -> model with forward() "
+        "(or (model, history))"
+    ),
+    "data_entry": (
+        "get_dataset(config) -> Mapping with 'X' (2-D, T>=min_samples) "
+        "and 'y_next' (length T)"
+    ),
+    "dataset_none": "get_dataset(config) must return the dataset mapping",
+    "dataset_shape": (
+        "dataset['X'] must be 2-D with T>=min_samples; len(y_next)==T"
+    ),
+    "import_modules": "every generated module must import cleanly",
+    "entrypoint": (
+        "python main.py must exit 0 without WARN fallback markers"
+    ),
+    "timeout": "the probe must finish within timeout_sec",
+    "probe_error": "the probe must emit a parseable result",
+}
+
+
+def _expected_contract(failed_step: str | None) -> str:
+    step = str(failed_step or "")
+    if step in _EXPECTED_BY_STEP:
+        return _EXPECTED_BY_STEP[step]
+    if step.startswith("monitor:"):
+        name = step.split(":", 1)[1]
+        return (
+            f"{name} must accept (config, model, dataset) or a compatible "
+            "subset; score() must return a non-empty, finite, non-constant "
+            "array"
+        )
+    return ""
+
+
+def _actual_signature(error: str) -> str:
+    match = _TRAIN_SIGNATURE_RE.search(str(error or ""))
+    return match.group(1).strip() if match else ""
+
+
+def _traceback_tail(result: ProbeResult) -> str:
+    for step in reversed(result.steps):
+        if not step.get("ok", True) and step.get("traceback"):
+            lines = str(step["traceback"]).rstrip().splitlines()
+            return "\n".join(lines[-_TRACEBACK_TAIL_LINES:])
+    return ""
+
+
+def build_probe_diagnostics(
+    result: ProbeResult, *, target: str = "",
+) -> dict:
+    """Build the machine-readable failure record (P-290 / D-290-2)."""
+    resolved_target = str(target or "") or (
+        str(result.files[0]) if result.files else ""
+    )
+    return {
+        "ok": bool(result.ok),
+        "layer": result.layer,
+        "code": result.code,
+        "failed_step": result.failed_step,
+        "target": resolved_target,
+        "expected": _expected_contract(result.failed_step),
+        "actual": _actual_signature(result.error),
+        "error": result.error,
+        "traceback_tail": _traceback_tail(result),
+        "anchors": ["stage-10/integration_probe.json"],
+        "steps": [
+            {"step": step.get("step"), "ok": step.get("ok", True)}
+            for step in result.steps
+        ],
+        "files": list(result.files),
+        "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def write_probe_diagnostics(
+    stage_dir: Path, result: ProbeResult, *, target: str = "",
+) -> Path | None:
+    """Atomically write ``probe_report.json``; never mask the real failure."""
+    stage_dir = Path(stage_dir)
+    try:
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        payload = build_probe_diagnostics(result, target=target)
+        path = stage_dir / PROBE_REPORT_NAME
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(stage_dir), prefix=".probe_report.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return path
+    except Exception:  # noqa: BLE001 - diagnostics must not mask the failure
+        logger.debug("P-290: could not write probe diagnostics", exc_info=True)
+        return None
