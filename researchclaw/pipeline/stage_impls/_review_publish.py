@@ -223,7 +223,7 @@ def _execute_peer_review(
     reviewer_files: list[str] = []
     for report in panel.reports:
         name = f"reviewer-{report.reviewer_id}.json"
-        (reviews_dir / name).write_text(
+        safe_join(stage_dir, "reviews", name).write_text(
             json.dumps(report.to_dict(), indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
