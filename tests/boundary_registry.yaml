@@ -923,3 +923,11 @@ write_sites:
     reason: "symbol-contract repair output kept inside the experiment directory"
     owner: P-229
     expires: null
+  - id: W-034
+    relpath: researchclaw/pipeline/hook_runtime.py
+    qualname: HookRuntime.emit
+    ordinal: 1
+    policy: safe_join
+    reason: "P-287 lifecycle hook record appended to run_dir/hooks.jsonl"
+    owner: P-106
+    expires: null

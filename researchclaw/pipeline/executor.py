@@ -645,6 +645,7 @@ def execute_stage(
     config: RCConfig,
     adapters: AdapterBundle,
     auto_approve_gates: bool = False,
+    hooks: Any = None,
 ) -> StageResult:
     """Execute one pipeline stage, validate outputs, and apply gate logic."""
 
@@ -652,6 +653,18 @@ def execute_stage(
     hitl_result = _run_hitl_pre_stage(stage, run_dir, adapters, config=config)
     if hitl_result is not None:
         return hitl_result
+
+    # P-287: lifecycle hook after the HITL pre-stage decision, before work.
+    if hooks is not None:
+        try:
+            hooks.emit(
+                "stage.pre",
+                stage=int(stage),
+                stage_name=stage.name,
+                status="running",
+            )
+        except Exception:  # noqa: BLE001 - hooks never break a stage
+            logger.warning("stage.pre hook dispatch failed", exc_info=True)
 
     stage_dir = run_dir / f"stage-{int(stage):02d}"
     stage_dir.mkdir(parents=True, exist_ok=True)
