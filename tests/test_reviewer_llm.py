@@ -199,8 +199,9 @@ def test_peer_review_uses_reviewer_and_records_provenance(
     result = _execute_peer_review(stage_dir, run_dir, cfg, object(), llm=gen)
 
     assert result.status.name == "DONE"
-    # The independent reviewer answered, not the generator.
-    assert reviewer.calls == 1
+    # P-272 runs three independent roles; the reviewer answers all three and
+    # the generator is never asked to review its own paper.
+    assert reviewer.calls == 3
     assert gen.calls == 0
     import json
 
@@ -208,3 +209,5 @@ def test_peer_review_uses_reviewer_and_records_provenance(
     assert prov["independent_reviewer"] is True
     assert prov["author_model"] == "gen-model"
     assert prov["judge_model"] == "judge-model"
+    assert prov["panel_size"] == 3
+    assert (stage_dir / "review_panel.json").is_file()
