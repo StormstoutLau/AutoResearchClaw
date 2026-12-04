@@ -16,6 +16,15 @@ from researchclaw.config import RCConfig
 from researchclaw.evolution import EvolutionStore, extract_lessons
 from researchclaw.knowledge.base import write_stage_to_kb
 from researchclaw.pipeline.executor import StageResult, execute_stage
+from researchclaw.pipeline.review_backflow import (
+    assess_convergence,
+    build_revision_plan,
+    load_review_panel,
+    read_revision_history,
+    version_review_round,
+    write_revision_history,
+    write_revision_plan,
+)
 from researchclaw.pipeline.stages import (
     DECISION_ROLLBACK,
     MAX_DECISION_PIVOTS,
@@ -1202,6 +1211,38 @@ def execute_pipeline(
         if result.status == StageStatus.DONE:
             _write_heartbeat(run_dir, stage, run_id)
 
+        # --- P-273: review-driven controlled backflow ---
+        if stage == Stage.PEER_REVIEW and result.status == StageStatus.DONE:
+            backflow_plan = _plan_review_backflow(run_dir, config) or {}
+            rollback = backflow_plan.get("rollback") or {}
+            if rollback.get("allowed") and rollback.get("target_stage") is not None:
+                target = Stage(int(rollback["target_stage"]))
+                round_no = int(backflow_plan.get("round") or 1)
+                version_review_round(run_dir, round_no)
+                logger.info(
+                    "P-273 backflow round %d: rolling back to %s",
+                    round_no,
+                    target.name,
+                )
+                print(
+                    f"[{run_id}] Review backflow round {round_no}: "
+                    f"rollback to {target.name}"
+                )
+                backflow_results = execute_pipeline(
+                    run_dir=run_dir,
+                    run_id=run_id,
+                    config=config,
+                    adapters=adapters,
+                    from_stage=target,
+                    auto_approve_gates=auto_approve_gates,
+                    stop_on_gate=stop_on_gate,
+                    skip_noncritical=skip_noncritical,
+                    kb_root=kb_root,
+                    cancel_event=cancel_event,
+                )
+                results.extend(backflow_results)
+                break
+
         # --- PIVOT/REFINE decision handling ---
         if (
             stage == Stage.RESEARCH_DECISION
@@ -2114,6 +2155,62 @@ def _record_decision_history(
         json.dumps(history, indent=2), encoding="utf-8"
     )
 
+
+
+def _review_backflow_policy(config: object) -> tuple[bool, int]:
+    """Read the P-273 switch; missing config keeps the feature off."""
+    settings = getattr(config, "review_backflow", None)
+    enabled = bool(getattr(settings, "enabled", False))
+    max_rounds = max(1, int(getattr(settings, "max_rounds", 2) or 2))
+    return enabled, max_rounds
+
+
+def _plan_review_backflow(
+    run_dir: Path, config: object
+) -> dict[str, object] | None:
+    """Build and persist the revision plan; return the rollback decision."""
+    panel = load_review_panel(run_dir)
+    if panel is None:
+        return None
+    enabled, max_rounds = _review_backflow_policy(config)
+    history = read_revision_history(run_dir)
+    round_no = len(history) + 1
+    previous_panel = (
+        load_review_panel(run_dir, version=round_no - 1)
+        if enabled and round_no > 1
+        else None
+    )
+    convergence = assess_convergence(previous_panel, panel)
+    plan = build_revision_plan(
+        panel,
+        round_no=round_no,
+        max_rounds=max_rounds,
+        enabled=enabled,
+        convergence=convergence,
+    )
+    write_revision_plan(run_dir, plan)
+    if enabled:
+        rollback = plan.get("rollback") or {}
+        history.append({
+            "round": round_no,
+            "decision": plan.get("panel_decision"),
+            "major_count": plan.get("major_count"),
+            "previous_major": convergence.get("previous_major"),
+            "new_major": convergence.get("new_major"),
+            "converged": convergence.get("converged"),
+            "status": (
+                "converged"
+                if convergence.get("converged")
+                else "rollback"
+                if rollback.get("allowed")
+                else "non_converged"
+            ),
+            "target": rollback.get("target_name"),
+            "target_stage": rollback.get("target_stage"),
+            "timestamp": _utcnow_iso(),
+        })
+        write_revision_history(run_dir, history)
+    return plan
 
 
 def _read_quality_score(run_dir: Path) -> float | None:

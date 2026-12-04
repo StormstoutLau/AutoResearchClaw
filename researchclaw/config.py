@@ -181,6 +181,14 @@ class HooksConfig:
 
 
 @dataclass(frozen=True)
+class ReviewBackflowConfig:
+    """P-273: review-driven controlled rollback.  Off by default."""
+
+    enabled: bool = False
+    max_rounds: int = 2
+
+
+@dataclass(frozen=True)
 class KnowledgeBaseConfig:
     backend: str
     root: str
@@ -1014,6 +1022,10 @@ class RCConfig:
     model_policy: ModelPolicyConfig = field(default_factory=ModelPolicyConfig)
     # P-287: lifecycle hooks (off by default)
     hooks: HooksConfig = field(default_factory=HooksConfig)
+    # P-273: review-driven backflow (off by default)
+    review_backflow: ReviewBackflowConfig = field(
+        default_factory=ReviewBackflowConfig
+    )
     # HITL Co-Pilot System
     hitl: object = field(default=None)  # HITLConfig (lazy import avoids circular dep)
 
@@ -1064,6 +1076,7 @@ class RCConfig:
         model_policy_data = data.get("model_policy") or {}
         hitl_data = data.get("hitl") or {}
         hooks_data = data.get("hooks") or {}
+        review_backflow_data = data.get("review_backflow") or {}
 
         return cls(
             project=ProjectConfig(
@@ -1174,6 +1187,12 @@ class RCConfig:
             ),
             hitl=_parse_hitl_config(hitl_data),
             hooks=_parse_hooks_config(hooks_data),
+            review_backflow=ReviewBackflowConfig(
+                enabled=bool(review_backflow_data.get("enabled", False)),
+                max_rounds=max(
+                    1, _safe_int(review_backflow_data.get("max_rounds"), 2)
+                ),
+            ),
         )
 
     @classmethod
