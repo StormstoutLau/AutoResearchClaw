@@ -56,6 +56,23 @@ _SECTION_TARGET_ALIASES: dict[str, str] = {
     "ethical considerations": "broader impact",
 }
 
+
+# -- P-275: reasoning-constraint writing guidance --------------------------
+# Appended to the Stage 17 evidence instruction for every domain bank, so the
+# structural requirements live in one place and are checked mechanically by
+# ``researchclaw.evidence.paper_claims`` (warnings only).
+REASONING_CONSTRAINTS_INSTRUCTION = (
+    "\n\n## REASONING CONSTRAINTS (P-275)\n"
+    "- Before the Results section, add a Markdown **claim-evidence table** with "
+    "columns: Claim | Source ID | Locator | Evidence type.\n"
+    "- Label each substantive claim as **exploratory** or **confirmatory**.\n"
+    "- A confirmatory claim MUST state the sample size, the decision rule / "
+    "threshold, and at least one falsifier or counterexample (失效条件).\n"
+    "- Place the **statistical protocol block** (estimator, sample size, "
+    "missing-data handling, threshold) BEFORE the Results section.\n"
+    "- Cite claim ids only as [c-xxxxxxxx] from the provided list; never invent ids.\n"
+)
+
 # -- Reusable blocks -----------------------------------------------------
 
 _DEFAULT_BLOCKS: dict[str, str] = {

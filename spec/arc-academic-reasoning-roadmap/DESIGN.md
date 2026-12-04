@@ -1,7 +1,7 @@
 ---
 id: arc-academic-reasoning-roadmap-DESIGN
 type: design
-version: 1.4
+version: 1.5
 status: in-review
 date: 2026-12-04
 depends: [arc-academic-reasoning-roadmap-RESEARCH]
@@ -65,9 +65,17 @@ upstream: arc-academic-reasoning-roadmap-RESEARCH
 | D-275-7 | AR-01..08 复用于正文级 claim，输出 `paper_claim_report.json`；正文级仍只警告，硬失败归 P-278 |
 | D-275-8 | 确证性正文 claim 必须引用统计块与样本量；探索性 claim 必须有 exploratory 标签 |
 
+**实施（P-275）**：Stage 17 在草稿完成后写三份仅告警产物：
+`paper_claims.jsonl`（claim-evidence 表行 + `[c-xxxxxxxx]` 命中）、
+`reasoning_constraints_report.json`（缺表 RC-01、统计块未前置 RC-02、
+确证缺统计 RC-03、缺反例 RC-04、缺标签 RC-05）、
+`paper_claim_report.json`（未知标记 PC-01、未交付 PC-02、AR-01..08 逐条正文 claim）。
+提示词统一追加 `REASONING_CONSTRAINTS_INSTRUCTION`；任何检查都不阻断阶段。
+
 ## 6. 非目标
 
-- P-272、P-273、P-274 已实施；P-275 未实施。
+- P-272、P-273、P-274、P-275 已实施。
 - P-272 只改 Stage 18 评审路径；P-273 只加评审驱动的修订计划与受控回退，其余 Stage 1–23 实现不变。
 - P-273 默认关闭（`review_backflow.enabled=false`），关闭时只写计划、不改变流程。
 - P-274 默认关闭（`branches.enabled=false`），关闭时 Stage 10–13 行为与产物不变。
+- P-275 只追加 Stage 17 告警报告与提示词约束，不接硬门禁；引用核验仍归 Stage 23。
