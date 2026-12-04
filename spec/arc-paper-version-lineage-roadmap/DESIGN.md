@@ -1,14 +1,14 @@
 ---
 id: arc-paper-version-lineage-roadmap-DESIGN
 type: design
-version: 1.2
+version: 1.3
 status: in-review
 date: 2026-12-04
 depends: [arc-paper-version-lineage-roadmap-RESEARCH]
 upstream: arc-paper-version-lineage-roadmap-RESEARCH
 ---
 
-# 设计：论文版本控制与血缘审计（P-276 / P-277）
+# 设计：论文版本控制与血缘审计（P-276 / P-277，均已实施）
 
 ## 1. P-276 论文版本控制与回滚（P1）
 
@@ -38,6 +38,12 @@ SHA256 相同则幂等返回；CLI 提供 `paper versions|diff|rollback`，rollb
 | D-277-7 | 登记失败写 `E_ARTIFACT_REGISTER` 到阶段 gate report；`lineage.policy=warn`（默认）只记录，`strict` 才阻断 |
 | D-277-8 | `attempt` 使用真实阶段尝试号；`manifest.json` 在阶段标记 DONE 前写入；`audit lineage` 校验 manifest 与节点一致 |
 
+**实施（P-277）**：新增 `evidence/lineage.py`（manifest、目录递归节点、逐文件
+inputs 边、action ledger、失败报告）与 `evidence/llm_trace.py`（prompt/response
+digest 代理）；`runner.py` 在 DONE 块按 `config.lineage.policy` 登记；CLI 增加
+`audit lineage`；`E_ARTIFACT_REGISTER` 写入阶段 `gate_report.json` 的 `lineage`
+gate。默认 `warn`，`strict` 才阻断；审计命令保持只读。
+
 ## 3. 边界
 
 - P-276 不实现评审返修逻辑（P-273 负责）。
@@ -47,5 +53,5 @@ SHA256 相同则幂等返回；CLI 提供 `paper versions|diff|rollback`，rollb
 
 ## 4. 非目标
 
-- 本批 P-276 已实施；P-277 本批不实施。
+- P-276 与 P-277 均已实施；本 spec 不再新增阶段语义。
 - 不处理数学—算法—程序一致性（auto_prover 接线另议）。

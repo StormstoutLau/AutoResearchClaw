@@ -719,6 +719,15 @@ def execute_stage(
         logger.warning("LLM client creation failed: %s", _llm_exc)
         llm = None
 
+    # P-277 (D-277-2): record digest-only prompt/response pairs for lineage.
+    if llm is not None:
+        try:
+            from researchclaw.evidence.llm_trace import TracingLLM
+
+            llm = TracingLLM(llm, stage_dir)
+        except Exception:  # noqa: BLE001 - tracing must not break a stage
+            logger.debug("LLM trace wrapper unavailable", exc_info=True)
+
     try:
         _ = advance(stage, StageStatus.PENDING, TransitionEvent.START)
         executor = _STAGE_EXECUTORS[stage]

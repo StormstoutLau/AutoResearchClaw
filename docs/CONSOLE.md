@@ -6,10 +6,10 @@
 ## 当前状态（compact）
 | 项 | 值 |
 |---|---|
-| 在册批次 | 284（done 280 · pending 0 · in-progress 0 · blocked 0 · 其他 4） |
+| 在册批次 | 284（done 281 · pending 0 · in-progress 0 · blocked 0 · 其他 3） |
 | 最近批次 | P-289 done（2026-12-04） |
 | session 覆盖 | 285 个 P（最近 specwf-p273-review-backflow · 2026-12-04T17:04:00+08:00） |
-| 行动队列 | Needs Attention 0 · Ready to Verify 4 · Recommended 0 |
+| 行动队列 | Needs Attention 0 · Ready to Verify 3 · Recommended 0 |
 | feature 阶段 | 177（调研 16 · 设计 7 · 实施 2 · 验收 151 · 未启动 1） |
 
 ## ⚑ 需要你 / NEXT
@@ -17,10 +17,9 @@
 > DoR：`blocked`；或执行态但无 session（决策链缺失） · DoD：阻塞解除（状态列改判）或决策链补齐（首个决策事件落盘）
 （无）
 
-**Ready to Verify**（4 项）
+**Ready to Verify**（3 项）
 > DoR：最新轮含 gate exit 2（软性存疑）；或五步完整待收（最远 step = `finalize`） · DoD：新轮消解存疑（重跑 gate exit 0 或用户裁决）或收束（进已完成段）
 - **P-106** G4-M5 调研+设计交付：宿主边界（A4-7 env allowlist / A4-8 safe_join / A4-9 HostProfile / M4-D6 AST 守卫）——RESEARCH v1.0：AST 全量盘点 subprocess 调用 **朴素命中 60 / 23 文件（58 真实，剔 2 同名 `call` 误报：`mcp/registry_adapter.py:85`、`pipeline/executor.py:618`），shell=True 为 0（限 researchclaw/**；tools 域 spec_runner.py:171 有 1 处，v1.2 复审限定口径）**；`build_subprocess_env`（H-6）消费点仅 2 处（`sandbox.py:329/430`、`mcp/client.py:71`），**env 全量透传 6 处**（stat:381 / biology:457 / collider:682 / hitl:211 / opencode_bridge:462 / code_agent:462，**中期盘点记 5 处 → 订正补 hitl/hooks.py:211**），48 处默认继承按宿主工具（A）/工作负载执行（B，含 `renderer.py:264` 本地执行生成脚本——密钥暴露面最大）/生命周期（C）三分类；写点 **319 处 / 87 文件**（write_text/write_bytes/写模式 open/shutil/os.replace），`safe_join`（H-7）消费点仅 1 处（`_execution.py:1258`），变量名驱动写点 37 处（**A4-8 验收口径收敛为「动态名 × 外部可控」子集，非全量改写**）；`runtime/` 无 `host_profile.py`、`hardware.py` 已有 `HardwareProfile`/`detect_hardware` 探测能力（**HostProfile 定型 = 只读快照 + 委托探测，不承载 env/network 策略字段，防第三真值源**，P-105 D-Q1=C 延续）；`tests/test_boundary_coverage.py` 不存在，守卫定型 = 注册制白名单 + 兜底扫描（P-102 X-6 实证成立：纯 AST 判 env 来源误报 2/60，中间变量不可静态追踪）；未决项 U-1..U-4（HostProfile 与 hardware 关系 / 守卫注册表形态 / 「沙箱后端」判定边界 6 处 vs 8 处 / safe_join 验收子集） —— 决策链五步完整（最远 finalize）
-- **P-277** 血缘与审计接线（登记批，T1，P2）：每阶段 checksum manifest、普通 LLM Stage 的 action ledger、ArtifactNode 逐文件 inputs/outputs 边、`audit lineage` 只读命令；v1.1 升级：目录递归登记、登记失败 `E_ARTIFACT_REGISTER` 可见、真实 attempt、manifest 写入时序；不接硬门禁；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
 - **P-278** 门禁 fail-closed 加固（登记批，T1，P1）：缺失/空 claim stream 阻断、Stage 23 幻觉引用默认阻断、Stage 22 反造假 REJECT 默认阻断、Stage 14 统计有效性 degraded 信号；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
 - **P-286** 验证体系加固（登记批）：生成代码隔离与修复协议画像（T1，P1）：默认无网络/只读数据/attempt 快照、按模型统计协议成功率；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
 
@@ -213,7 +212,6 @@
 | P | 事项 | 状态（PROGRESS 原词） | 派生依据 | 行动档 |
 |---|------|--------------------|---------|--------|
 | P-106 | G4-M5 调研+设计交付：宿主边界（A4-7 env allowlist / A4-8 safe_join / A4-9 HostProfile / M4-D6 AST 守卫）——RESEARCH v1.0：AST 全量盘点 subprocess 调用 **朴素命中 60 / 23 文件（58 真实，剔 2 同名 `call` 误报：`mcp/registry_adapter.py:85`、`pipeline/executor.py:618`），shell=True 为 0（限 researchclaw/**；tools 域 spec_runner.py:171 有 1 处，v1.2 复审限定口径）**；`build_subprocess_env`（H-6）消费点仅 2 处（`sandbox.py:329/430`、`mcp/client.py:71`），**env 全量透传 6 处**（stat:381 / biology:457 / collider:682 / hitl:211 / opencode_bridge:462 / code_agent:462，**中期盘点记 5 处 → 订正补 hitl/hooks.py:211**），48 处默认继承按宿主工具（A）/工作负载执行（B，含 `renderer.py:264` 本地执行生成脚本——密钥暴露面最大）/生命周期（C）三分类；写点 **319 处 / 87 文件**（write_text/write_bytes/写模式 open/shutil/os.replace），`safe_join`（H-7）消费点仅 1 处（`_execution.py:1258`），变量名驱动写点 37 处（**A4-8 验收口径收敛为「动态名 × 外部可控」子集，非全量改写**）；`runtime/` 无 `host_profile.py`、`hardware.py` 已有 `HardwareProfile`/`detect_hardware` 探测能力（**HostProfile 定型 = 只读快照 + 委托探测，不承载 env/network 策略字段，防第三真值源**，P-105 D-Q1=C 延续）；`tests/test_boundary_coverage.py` 不存在，守卫定型 = 注册制白名单 + 兜底扫描（P-102 X-6 实证成立：纯 AST 判 env 来源误报 2/60，中间变量不可静态追踪）；未决项 U-1..U-4（HostProfile 与 hardware 关系 / 守卫注册表形态 / 「沙箱后端」判定边界 6 处 vs 8 处 / safe_join 验收子集） | `verify` | 决策链五步完整（最远 finalize） | Ready to Verify |
-| P-277 | 血缘与审计接线（登记批，T1，P2）：每阶段 checksum manifest、普通 LLM Stage 的 action ledger、ArtifactNode 逐文件 inputs/outputs 边、`audit lineage` 只读命令；v1.1 升级：目录递归登记、登记失败 `E_ARTIFACT_REGISTER` 可见、真实 attempt、manifest 写入时序；不接硬门禁；本批只登记，不实施。 | `planned` | 决策链五步完整（最远 finalize） | Ready to Verify |
 | P-278 | 门禁 fail-closed 加固（登记批，T1，P1）：缺失/空 claim stream 阻断、Stage 23 幻觉引用默认阻断、Stage 22 反造假 REJECT 默认阻断、Stage 14 统计有效性 degraded 信号；本批只登记，不实施。 | `planned` | 决策链五步完整（最远 finalize） | Ready to Verify |
 | P-286 | 验证体系加固（登记批）：生成代码隔离与修复协议画像（T1，P1）：默认无网络/只读数据/attempt 快照、按模型统计协议成功率；本批只登记，不实施。 | `planned` | 决策链五步完整（最远 finalize） | Ready to Verify |
 
@@ -2469,9 +2467,9 @@ flowchart LR
 
 <a name="feat-arc-paper-version-lineage-roadmap" id="feat-arc-paper-version-lineage-roadmap"></a>
 <details>
-<summary><b>arc-paper-version-lineage-roadmap</b> ｜ 验收 ｜ P-277</summary>
+<summary><b>arc-paper-version-lineage-roadmap</b> ｜ 验收 ｜ P-277 ｜ 2 轮</summary>
 
-**派生状态**：`planned` —— 决策链五步完整（最远 finalize） · 行动档：Ready to Verify
+**派生状态**：`done` —— PROGRESS 状态列 = done
 
 ```mermaid
 flowchart LR
@@ -2482,11 +2480,11 @@ flowchart LR
 
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
-| research | RESEARCH.md ✓ | 核查血缘审计缺口 | 2026-12-04 09:15 | 登记 P-277：manifest、ledger、逐文件边、audit lineage；不实施。 | #1 2026-12-04 |
-| design | DESIGN.md ✓ | 血缘审计设计 | 2026-12-04 09:16 | D-277-1..5 定稿，本批不实施。 | #1 2026-12-04 |
-| implement | IMPLEMENTATION.md ✓ | 仅登记，不实施 | 2026-12-04 09:17 | 计划已登记，状态 planned。 | #1 2026-12-04 |
-| verify | CHECKLIST.md ✓ | 登记核验 | 2026-12-04 09:18 | 登记项待门禁确认。 | #1 2026-12-04 |
-| finalize | —（finalize 不新增制品） | P-277 登记收口 | 2026-12-04 09:19 | P-277 planned。 | #1 2026-12-04 |
+| research | RESEARCH.md ✓ | 核查血缘审计缺口 | 2026-12-04 09:15 | 登记 P-277：manifest、ledger、逐文件边、audit lineage；不实施。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
+| design | DESIGN.md ✓ | 血缘审计设计 | 2026-12-04 09:16 | D-277-1..5 定稿，本批不实施。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
+| implement | IMPLEMENTATION.md ✓ | 仅登记，不实施 | 2026-12-04 09:17 | 计划已登记，状态 planned。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
+| verify | CHECKLIST.md ✓ | 登记核验 | 2026-12-04 09:18 | 登记项待门禁确认。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
+| finalize | —（finalize 不新增制品） | P-277 登记收口 | 2026-12-04 09:19 | P-277 planned。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 
@@ -4694,7 +4692,7 @@ flowchart LR
 
 
 ## 追溯覆盖
-- 活动事项 4 / 有 session 4 / 五步完整 4
+- 活动事项 3 / 有 session 3 / 五步完整 3
 - 决策链缺失：无
 - 未开工（立项已登记，无决策流）：无
 - **缺映射（I-8 显式缺口）**：`arc-ci-heavy-exit`、`arc-p253-leftover-registry`
@@ -4711,7 +4709,7 @@ flowchart LR
 | P-287 | Hook 总线接线（P0）：`HookContext`/`HookResult`、run/stage/error/gate 事件、`hooks.jsonl`；默认全关、零行为变化。 | finalize | 2026-12-04 | P0 |
 | P-288 | Hook 配置与插件注册（P1）：config `hooks`、entry_points/目录加载、顺序/超时/fail-open 策略、安全 allowlist、boundary registry。 | finalize | 2026-12-04 | P1 |
 | P-289 | Hook 可观测整合（P1）：hook 结果并入 `stage_verdict` 与 `explain`，`EventLog` 只读增量订阅。 | finalize | 2026-12-04 | P1 |
-| … | **另有 272 条已完成折叠** | — | — | — |
+| … | **另有 273 条已完成折叠** | — | — | — |
 
 ## ⑂ fork / 支线
 - 本地分支属**环境态**，不纳入派生视图（保证跨环境可复现；P-070 追加轮方案 A）

@@ -1354,6 +1354,53 @@ def cmd_report(args: argparse.Namespace) -> int:
 # ── G2 M5 (P-064): offline dual-plane claim audit ─────────────────
 
 
+def cmd_audit_lineage(args: argparse.Namespace) -> int:
+    """P-277: read-only lineage audit (manifest / nodes / ledger / events)."""
+    import json
+
+    from researchclaw.evidence.lineage import audit_lineage
+
+    run_dir = Path(cast(str, args.run_dir))
+    if not run_dir.is_dir():
+        print(
+            f"audit lineage: run directory does not exist: {run_dir}",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        report = audit_lineage(run_dir)
+    except Exception as exc:  # noqa: BLE001 - unusable input
+        print(f"audit lineage: cannot audit run: {exc}", file=sys.stderr)
+        return 2
+
+    if getattr(args, "output", None):
+        try:
+            Path(cast(str, args.output)).write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except OSError as exc:
+            print(f"audit lineage: cannot write report: {exc}", file=sys.stderr)
+            return 2
+
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        verdict = "CONSISTENT" if report["consistent"] else "DRIFT"
+        checked = report["checked"]
+        print(
+            f"audit lineage: {verdict}  stages={checked['stages']}  "
+            f"manifests={checked['manifests']}  nodes={checked['nodes']}  "
+            f"actions={checked['actions']}  events={checked['events']}  "
+            f"diffs={len(report['diffs'])}"
+        )
+        for diff in report["diffs"][:20]:
+            target = diff.get("file") or diff.get("stage") or diff.get("node_id", "")
+            print(f"  - {diff['kind']} {target}: {diff.get('reason', '')}")
+        if len(report["diffs"]) > 20:
+            print(f"  ... and {len(report['diffs']) - 20} more")
+    return 0 if report["consistent"] else 1
+
+
 def cmd_audit(args: argparse.Namespace) -> int:
     """Audit a finished run's claim decisions without running the pipeline.
 
@@ -1362,6 +1409,9 @@ def cmd_audit(args: argparse.Namespace) -> int:
     corrupt claim/gate artifacts, invalid --policy-version, unwritable output).
     """
     import json
+
+    if getattr(args, "what", "claims") == "lineage":
+        return cmd_audit_lineage(args)
 
     from researchclaw.evidence.claim_policy import CURRENT_POLICY_VERSION
     from researchclaw.evidence.offline_audit import run_offline_audit, write_audit_report
@@ -2126,7 +2176,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     # G2 M5 (P-064): offline dual-plane claim audit
     audit_p = sub.add_parser(
-        "audit", help="Offline dual-plane claim audit for a finished run"
+        "audit", help="Offline claim or lineage audit for a finished run"
+    )
+    _ = audit_p.add_argument(
+        "what",
+        nargs="?",
+        choices=("claims", "lineage"),
+        default="claims",
+        help="Audit kind: claims (default) or lineage (P-277, read-only)",
     )
     _ = audit_p.add_argument(
         "--run-dir", required=True, help="Path to finished run artifacts directory"
