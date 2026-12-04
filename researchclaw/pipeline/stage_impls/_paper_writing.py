@@ -16,6 +16,7 @@ from researchclaw.config import RCConfig
 from researchclaw.evidence.claim_spine import MARKER_PLACEHOLDER
 from researchclaw.llm.client import LLMClient
 from researchclaw.pipeline._domain import _detect_domain, _is_ml_domain
+from researchclaw.prompts.shared import REASONING_CONSTRAINTS_INSTRUCTION
 from researchclaw.pipeline._helpers import (
     StageResult,
     _build_context_preamble,
@@ -2212,6 +2213,9 @@ def _execute_paper_draft(
             _claim_block += f"- {_cid}: {_statement[:120]}\n"
         exp_metrics_instruction += _claim_block
 
+    # P-275: ask every draft for table/labels/falsifier/stats block.
+    exp_metrics_instruction += REASONING_CONSTRAINTS_INSTRUCTION
+
     # --- Venue label derived from the active prompt bank ---
     # Domain-specific venue prose now lives in the prompt bank itself; here we
     # only need the short label and the HEP flag for paper section structuring.
@@ -2367,6 +2371,27 @@ Generated: {_utcnow_iso()}
             _artifacts.append("claim_prompt_versions.json")
         except Exception as _ver_exc:  # noqa: BLE001 - traceability is non-fatal
             logger.warning("Stage 17: claim prompt version write failed: %s", _ver_exc)
+
+    # P-275: body-level claims and reasoning constraints (warnings only).
+    try:
+        from researchclaw.evidence.paper_claims import write_stage17_reports
+        from researchclaw.evidence.stage_hooks import load_claims
+
+        _draft_final = (stage_dir / "paper_draft.md").read_text(encoding="utf-8")
+        try:
+            _stage9_claims = load_claims(run_dir)
+        except Exception:  # noqa: BLE001 - missing claims must not block reports
+            _stage9_claims = []
+        _artifacts.extend(
+            write_stage17_reports(
+                stage_dir,
+                _draft_final,
+                _stage9_claims,
+                prompt_version=_paper_prompt_version,
+            )
+        )
+    except Exception as _p275_exc:  # noqa: BLE001 - advisory artifacts only
+        logger.warning("Stage 17: P-275 reports failed: %s", _p275_exc)
 
     return StageResult(
         stage=Stage.PAPER_DRAFT,

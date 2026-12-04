@@ -1,16 +1,16 @@
 ---
 id: arc-academic-reasoning-roadmap-IMPLEMENTATION
 type: design
-version: 1.4
+version: 1.5
 status: in-review
 date: 2026-12-04
 depends: [arc-academic-reasoning-roadmap-DESIGN]
 upstream: arc-academic-reasoning-roadmap-DESIGN
 ---
 
-# 实施计划：学术推理规范补齐路线（P-272、P-273、P-274 已实施）
+# 实施计划：学术推理规范补齐路线（P-272..P-275 已实施）
 
-> P-272、P-273、P-274 已实施并收口；P-275 仍只登记计划，实施时另开批次。
+> P-272..P-275 已实施并收口。
 
 ## 1. P-272 模拟评审 v2
 
@@ -72,13 +72,23 @@ hypothesis / experiment / analysis / paper，生成点对点 `revision_plan.json
 | `tests/test_reasoning_constraints.py` | 缺表/缺标签/缺反例时产生警告 |
 | `tests/test_paper_claims.py` | 未知标记、未交付声明、确证性统计块缺失的警告 |
 
+**实施（P-275）**：新增 `researchclaw/evidence/paper_claims.py`：解析 claim-evidence
+表与 `[c-xxxxxxxx]` 标记，生成 `paper_claims.jsonl`；`build_reasoning_constraints_report`
+输出 RC-01..05（缺表、统计块未前置、确证缺统计、缺反例、缺标签）；
+`build_paper_claim_report` 解析 Stage 9 ClaimRecord（未知 PC-01、不可交付 PC-02），
+并复用 AR-01..08 对正文 claim 逐条检查；Stage 17 在草稿完成后写三份告警产物，
+失败只记 warning；提示词经 `prompts/shared.py` 的 `REASONING_CONSTRAINTS_INSTRUCTION`
+统一追加 claim 表、探索/确证标签、反例与统计块要求。定向 10 tests passed，
+相关回归 124 + 92 passed。`claim_spine.py` 无需改动（既有标记抽取与导出复用）。
+
 ## 5. 边界
 
-- P-272、P-273、P-274 已实施并收口（PROGRESS `done`）；P-275 未开始，PROGRESS 状态为 `planned`。
+- P-272、P-273、P-274、P-275 已实施并收口（PROGRESS `done`）。
 - P-272 仅改 Stage 18 评审路径；P-273 仅在显式开启 `review_backflow.enabled` 时改变流程。
 - 关闭 P-273 时仍生成 `revision_plan.json` 供 Stage 19 使用，但不回退、不写 `revision_history.json`。
 - P-273 最多 2 轮；未收敛记录 `non_converged` 后继续 Stage 19，不无限循环。
 - P-274 仅在显式开启 `branches.enabled` 时改变流程；无分支到达 Stage 12 时回退主路径。
 - P-274 分支目录只保存 Stage 10–13 与指标，合并只复制胜者产物，不合并代码差异。
+- P-275 只写 Stage 17 告警报告与提示词约束，不改变任何阶段成功语义；引用核验仍由 Stage 23 负责。
 - 无 LLM 时仍产出三份 `parse_error` 报告与 `review_panel.json`，不把评审缺失升级为阶段失败。
 - 其余批次的边界见各批设计；本 spec 只保证登记文档与 session 通过门禁。
