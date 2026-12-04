@@ -939,3 +939,11 @@ write_sites:
     reason: "P-272 per-reviewer review JSON written under stage-18/reviews"
     owner: P-106
     expires: null
+  - id: W-036
+    relpath: researchclaw/pipeline/branches.py
+    qualname: prepare_branch_dir
+    ordinal: 1
+    policy: safe_join
+    reason: "P-274 prior-stage inputs copied into branches/<id>/"
+    owner: P-106
+    expires: null

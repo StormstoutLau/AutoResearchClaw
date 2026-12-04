@@ -189,6 +189,19 @@ class ReviewBackflowConfig:
 
 
 @dataclass(frozen=True)
+class BranchesConfig:
+    """P-274: hypothesis branch exploration.  Off by default."""
+
+    enabled: bool = False
+    max_branches: int = 2
+    budget_usd: float = 0.0
+    manual_branch: str = ""
+    metric_weight: float = 0.7
+    quality_weight: float = 0.2
+    cost_weight: float = 0.1
+
+
+@dataclass(frozen=True)
 class KnowledgeBaseConfig:
     backend: str
     root: str
@@ -1026,6 +1039,8 @@ class RCConfig:
     review_backflow: ReviewBackflowConfig = field(
         default_factory=ReviewBackflowConfig
     )
+    # P-274: hypothesis branch exploration (off by default)
+    branches: BranchesConfig = field(default_factory=BranchesConfig)
     # HITL Co-Pilot System
     hitl: object = field(default=None)  # HITLConfig (lazy import avoids circular dep)
 
@@ -1077,6 +1092,7 @@ class RCConfig:
         hitl_data = data.get("hitl") or {}
         hooks_data = data.get("hooks") or {}
         review_backflow_data = data.get("review_backflow") or {}
+        branches_data = data.get("branches") or {}
 
         return cls(
             project=ProjectConfig(
@@ -1191,6 +1207,25 @@ class RCConfig:
                 enabled=bool(review_backflow_data.get("enabled", False)),
                 max_rounds=max(
                     1, _safe_int(review_backflow_data.get("max_rounds"), 2)
+                ),
+            ),
+            branches=BranchesConfig(
+                enabled=bool(branches_data.get("enabled", False)),
+                max_branches=max(
+                    1, _safe_int(branches_data.get("max_branches"), 2)
+                ),
+                budget_usd=max(
+                    0.0, _safe_float(branches_data.get("budget_usd"), 0.0)
+                ),
+                manual_branch=str(branches_data.get("manual_branch") or ""),
+                metric_weight=_safe_float(
+                    branches_data.get("metric_weight"), 0.7
+                ),
+                quality_weight=_safe_float(
+                    branches_data.get("quality_weight"), 0.2
+                ),
+                cost_weight=_safe_float(
+                    branches_data.get("cost_weight"), 0.1
                 ),
             ),
         )

@@ -16,6 +16,10 @@ from researchclaw.config import RCConfig
 from researchclaw.evolution import EvolutionStore, extract_lessons
 from researchclaw.knowledge.base import write_stage_to_kb
 from researchclaw.pipeline.executor import StageResult, execute_stage
+from researchclaw.pipeline.branches import (
+    BRANCH_STAGE_NUMS,
+    run_branches,
+)
 from researchclaw.pipeline.review_backflow import (
     assess_convergence,
     build_revision_plan,
@@ -802,6 +806,9 @@ def execute_pipeline(
 
     results: list[StageResult] = []
     started = False
+    # P-274: branch exploration replaces Stage 10-13 when enabled and successful.
+    _branches_evaluated = False
+    _branches_merged = False
     total_stages = len(STAGE_SEQUENCE)
     _log, _lease, _owns = _runtime_begin(
         run_dir, run_id,
@@ -932,6 +939,16 @@ def execute_pipeline(
         if stage == Stage.PAPER_OUTLINE:
             _promote_best_stage14(run_dir, config)
 
+        # P-274: explore hypothesis branches once, before Stage 10 runs.
+        if stage == Stage.CODE_GENERATION and not _branches_evaluated:
+            _branches_evaluated = True
+            if _branches_already_merged(run_dir):
+                _branches_merged = True
+            else:
+                _branches_merged = _run_branch_exploration(
+                    run_dir, run_id, config, adapters, tracker
+                )
+
         t0 = _time.monotonic()
         _stage_started_at = _utcnow_iso()
 
@@ -950,15 +967,24 @@ def execute_pipeline(
 
         try:
             try:
-                result = execute_stage(
-                    stage,
-                    run_dir=run_dir,
-                    run_id=run_id,
-                    config=config,
-                    adapters=adapters,
-                    auto_approve_gates=auto_approve_gates,
-                    hooks=hook_bus,
-                )
+                if _branches_merged and stage_num in BRANCH_STAGE_NUMS:
+                    # P-274: the winning branch already produced this stage.
+                    result = StageResult(
+                        stage=stage,
+                        status=StageStatus.DONE,
+                        artifacts=_stage_dir_artifacts(run_dir, stage),
+                        decision="branches",
+                    )
+                else:
+                    result = execute_stage(
+                        stage,
+                        run_dir=run_dir,
+                        run_id=run_id,
+                        config=config,
+                        adapters=adapters,
+                        auto_approve_gates=auto_approve_gates,
+                        hooks=hook_bus,
+                    )
             except Exception as exc:
                 if hook_bus is not None:
                     try:
@@ -2155,6 +2181,52 @@ def _record_decision_history(
         json.dumps(history, indent=2), encoding="utf-8"
     )
 
+
+
+def _run_branch_exploration(
+    run_dir: Path,
+    run_id: str,
+    config: RCConfig,
+    adapters: AdapterBundle,
+    tracker: object | None,
+) -> bool:
+    """P-274: run candidate branches and merge the winner.
+
+    Returns True when the branch phase produced a usable winner whose
+    ``stage-10..13`` artifacts now live in *run_dir*.  Any failure returns
+    False so the caller executes the ordinary single-path stages instead.
+    """
+    settings = getattr(config, "branches", None)
+    if settings is None or not bool(getattr(settings, "enabled", False)):
+        return False
+    try:
+        selection = run_branches(
+            run_dir=run_dir,
+            run_id=run_id,
+            config=config,
+            adapters=adapters,
+            execute=execute_stage,
+            cost_tracker=tracker,
+            logger=logger,
+        )
+    except Exception:  # noqa: BLE001 - branching must not break the run
+        logger.warning("P-274 branch exploration failed; using main path", exc_info=True)
+        return False
+    return selection is not None
+
+
+def _branches_already_merged(run_dir: Path) -> bool:
+    """Resume path: a previous call already merged the winning branch."""
+    return (run_dir / "branches" / "selection.json").is_file() and (
+        run_dir / "stage-12"
+    ).is_dir()
+
+
+def _stage_dir_artifacts(run_dir: Path, stage: Stage) -> tuple[str, ...]:
+    stage_dir = run_dir / f"stage-{int(stage):02d}"
+    if not stage_dir.is_dir():
+        return ()
+    return tuple(sorted(item.name for item in stage_dir.iterdir()))
 
 
 def _review_backflow_policy(config: object) -> tuple[bool, int]:
