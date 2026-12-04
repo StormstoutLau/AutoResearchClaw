@@ -1,4 +1,4 @@
-"""Lifecycle hook bus (P-287).
+"""Lifecycle hook bus (P-287/P-288).
 
 ``hitl.hooks.HookRegistry`` already knew how to run pre/post/error/pause
 hooks, but nothing in the pipeline ever instantiated it.  This module wires
@@ -11,9 +11,11 @@ it to the run/stage lifecycle behind ``config.hooks.enabled`` (default
 * ``stage.error`` — when ``execute_stage`` raises
 * ``gate.decision`` — one record per gate in ``gate_report.json``
 
-Every record is appended to ``run_dir/hooks.jsonl``.  When disabled the bus
-is a no-op: no file is created and no callback runs, so behaviour is
-identical to P-285.
+P-288 adds configuration (directories, event filter, timeout, fail policy,
+shell allowlist) and entry-point plugin discovery.  ``stage.pre`` may raise
+:class:`HookBlocked` when ``hooks.on_error == "closed"`` and a hook fails;
+every other event is fail-open.  Every record is appended to
+``run_dir/hooks.jsonl``; when disabled the bus is a no-op.
 """
 from __future__ import annotations
 
@@ -24,7 +26,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from researchclaw.hitl.hooks import HookRegistry, HookResult
+from researchclaw.hitl.hooks import (
+    DEFAULT_TIMEOUT_SEC,
+    HookRegistry,
+    HookResult,
+)
 from researchclaw.utils.paths import safe_join
 
 logger = logging.getLogger(__name__)
@@ -32,7 +38,7 @@ logger = logging.getLogger(__name__)
 HOOKS_LOG = "hooks.jsonl"
 _MAX_TEXT = 1000
 
-_EVENT_HOOKS = {
+_KIND_BY_EVENT = {
     "stage.pre": "pre",
     "stage.post": "post",
     "stage.error": "error",
@@ -40,12 +46,12 @@ _EVENT_HOOKS = {
 }
 
 
+class HookBlocked(RuntimeError):
+    """A fail-closed ``stage.pre`` hook vetoed the stage (P-288)."""
+
+
 def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _status(value: Any) -> str:
-    return str(getattr(value, "value", value) or "")
 
 
 @dataclass
@@ -88,6 +94,8 @@ def _result_dict(result: HookResult) -> dict[str, Any]:
         "duration_sec": round(float(result.duration_sec), 6),
         "output": str(result.output or "")[:_MAX_TEXT],
         "error": str(result.error or "")[:500],
+        "script_sha256": result.script_sha256,
+        "timed_out": bool(result.timed_out),
     }
 
 
@@ -103,10 +111,14 @@ class HookRuntime:
         registry: HookRegistry | None = None,
         code_version: str = "",
         config_hash: str = "",
+        events: tuple[str, ...] | list[str] = (),
+        on_error: str = "open",
     ) -> None:
         self.run_dir = Path(run_dir)
         self.run_id = run_id
         self.enabled = bool(enabled)
+        self.events = frozenset(str(item) for item in events if str(item))
+        self.on_error = "closed" if str(on_error).lower() == "closed" else "open"
         self.registry = (
             registry
             if registry is not None
@@ -123,15 +135,31 @@ class HookRuntime:
         config: Any,
         manifest: dict[str, Any] | None = None,
     ) -> "HookRuntime":
-        enabled = bool(getattr(getattr(config, "hooks", None), "enabled", False))
+        hooks = getattr(config, "hooks", None)
+        enabled = bool(getattr(hooks, "enabled", False))
         code = (manifest or {}).get("code") or {}
+        registry = None
+        if enabled:
+            registry = HookRegistry(
+                run_dir=Path(run_dir),
+                timeout_sec=float(
+                    getattr(hooks, "timeout_sec", DEFAULT_TIMEOUT_SEC)
+                    or DEFAULT_TIMEOUT_SEC
+                ),
+                allow_shell=bool(getattr(hooks, "allow_shell", False)),
+                extra_dirs=tuple(getattr(hooks, "dirs", ()) or ()),
+            )
+            for error in registry.load_entry_points():
+                logger.warning("hook plugin skipped: %s", error)
         return cls(
             run_dir,
             run_id,
             enabled=enabled,
-            registry=(HookRegistry(run_dir=Path(run_dir)) if enabled else None),
+            registry=registry,
             code_version=str(code.get("code_version") or ""),
             config_hash=str((manifest or {}).get("config_hash") or ""),
+            events=tuple(getattr(hooks, "events", ()) or ()),
+            on_error=str(getattr(hooks, "on_error", "open") or "open"),
         )
 
     def context(self, event: str, **fields: Any) -> HookContext:
@@ -146,37 +174,46 @@ class HookRuntime:
     def emit(self, event: str, **fields: Any) -> list[dict[str, Any]]:
         """Run event hooks and append one ``hooks.jsonl`` record.
 
-        Returns the serialized hook results (empty when disabled).
+        Returns the serialized hook results (empty when disabled or filtered).
         """
         if not self.enabled:
             return []
+        if self.events and event not in self.events:
+            return []
         context = self.context(event, **fields)
+        payload = context.as_dict()
         results: list[HookResult] = []
-        kind = _EVENT_HOOKS.get(event)
-        if kind is not None and self.registry is not None:
+        if self.registry is not None:
             try:
-                stage_num = int(context.stage or 0)
-                if kind == "pre":
-                    results = self.registry.run_pre_hooks(
-                        stage_num, context.stage_name,
-                    )
-                elif kind == "post":
-                    results = self.registry.run_post_hooks(
-                        stage_num, context.stage_name, context.status or "done",
-                    )
-                elif kind == "error":
-                    results = self.registry.run_error_hooks(
-                        stage_num, context.stage_name, context.error,
-                    )
-                elif kind == "pause":
-                    results = self.registry.run_pause_hooks(
-                        stage_num, context.stage_name,
-                        str(context.extra.get("reason") or context.error),
-                    )
+                kind = _KIND_BY_EVENT.get(event)
+                results = self.registry.run_hooks(
+                    kind,
+                    stage_num=int(context.stage or 0),
+                    stage_name=context.stage_name,
+                    event=event,
+                    context=payload,
+                    status=context.status or "done",
+                    error=context.error,
+                    reason=str(context.extra.get("reason") or context.error),
+                )
             except Exception:  # noqa: BLE001 - a hook must never break a stage
                 logger.warning("hook dispatch failed for %s", event, exc_info=True)
-        payload = context.as_dict()
         payload["hooks"] = [_result_dict(result) for result in results]
+        self._append(payload)
+        if (
+            event == "stage.pre"
+            and self.on_error == "closed"
+            and any(not result.success for result in results)
+        ):
+            failures = [
+                result.hook_name for result in results if not result.success
+            ]
+            raise HookBlocked(
+                "stage.pre hook vetoed the stage: " + ", ".join(failures)
+            )
+        return payload["hooks"]
+
+    def _append(self, payload: dict[str, Any]) -> None:
         try:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             with safe_join(self.run_dir, HOOKS_LOG).open(
@@ -185,7 +222,6 @@ class HookRuntime:
                 handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
         except OSError:
             logger.warning("could not append %s", HOOKS_LOG, exc_info=True)
-        return payload["hooks"]
 
     def emit_gate_decisions(
         self, stage_dir: str | Path, *, stage: int, stage_name: str,

@@ -54,7 +54,7 @@ upstream: arc-hook-bus-DESIGN
 
 ## 5. 非目标与边界
 
-- P-287 已实施；P-288/P-289 仍为 `planned`。
+- P-287/P-288 已实施；P-289 仍为 `planned`。
 - 不替换 `HookRegistry` 之外的 HITL 策略；不改变暂停/审批语义。
 - 不引入 LangGraph/LangChain；O-1 只在触发条件满足后单独立项。
 - 不做跨进程事件总线；P-289 的订阅仅限同进程只读消费。

@@ -663,7 +663,18 @@ def execute_stage(
                 stage_name=stage.name,
                 status="running",
             )
-        except Exception:  # noqa: BLE001 - hooks never break a stage
+        except Exception as exc:  # noqa: BLE001 - hooks never break a stage
+            from researchclaw.pipeline.hook_runtime import HookBlocked
+
+            if isinstance(exc, HookBlocked):
+                return StageResult(
+                    stage=stage,
+                    status=StageStatus.FAILED,
+                    artifacts=(),
+                    error=str(exc),
+                    decision="retry",
+                    exit_class="hook_blocked",
+                )
             logger.warning("stage.pre hook dispatch failed", exc_info=True)
 
     stage_dir = run_dir / f"stage-{int(stage):02d}"

@@ -170,9 +170,14 @@ class NotificationsConfig:
 
 @dataclass(frozen=True)
 class HooksConfig:
-    """P-287: lifecycle hook bus.  Off by default (zero behaviour change)."""
+    """P-287/P-288: lifecycle hook bus.  Off by default (zero behaviour change)."""
 
     enabled: bool = False
+    dirs: tuple[str, ...] = ()
+    events: tuple[str, ...] = ()
+    timeout_sec: float = 30.0
+    on_error: str = "open"  # open | closed
+    allow_shell: bool = False
 
 
 @dataclass(frozen=True)
@@ -1168,9 +1173,7 @@ class RCConfig:
                 local_only=bool(model_policy_data.get("local_only", False)),
             ),
             hitl=_parse_hitl_config(hitl_data),
-            hooks=HooksConfig(
-                enabled=bool(hooks_data.get("enabled", False)),
-            ),
+            hooks=_parse_hooks_config(hooks_data),
         )
 
     @classmethod
@@ -1972,6 +1975,38 @@ def _parse_hitl_config(data: dict[str, Any]) -> object:
         return HITLConfig.from_dict(data)
     except Exception:
         return None
+
+
+_HOOK_EVENTS = frozenset({
+    "*", "run.start", "run.end", "stage.pre", "stage.post", "stage.error",
+    "stage.pause", "gate.decision", "repair.stop", "decision",
+})
+
+
+def _parse_hooks_config(data: dict[str, Any]) -> HooksConfig:
+    """Parse the ``hooks`` section; invalid values fail fast (P-288)."""
+    if not isinstance(data, dict):
+        raise ValueError("hooks must be a mapping")
+    on_error = str(data.get("on_error", "open") or "open").lower()
+    if on_error not in {"open", "closed"}:
+        raise ValueError("hooks.on_error must be 'open' or 'closed'")
+    timeout = _safe_float(data.get("timeout_sec"), 30.0)
+    if not 0 < timeout <= 300:
+        raise ValueError("hooks.timeout_sec must be in (0, 300]")
+    events = tuple(str(item) for item in (data.get("events") or ()))
+    unknown = set(events) - _HOOK_EVENTS
+    if unknown:
+        raise ValueError(
+            "hooks.events contains unknown events: " + ", ".join(sorted(unknown))
+        )
+    return HooksConfig(
+        enabled=bool(data.get("enabled", False)),
+        dirs=tuple(str(item) for item in (data.get("dirs") or ())),
+        events=events,
+        timeout_sec=timeout,
+        on_error=on_error,
+        allow_shell=bool(data.get("allow_shell", False)),
+    )
 
 
 def load_config(
