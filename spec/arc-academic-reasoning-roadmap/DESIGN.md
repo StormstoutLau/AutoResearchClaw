@@ -1,9 +1,9 @@
 ---
 id: arc-academic-reasoning-roadmap-DESIGN
 type: design
-version: 1.1
+version: 1.2
 status: in-review
-date: 2026-12-03
+date: 2026-12-04
 depends: [arc-academic-reasoning-roadmap-RESEARCH]
 upstream: arc-academic-reasoning-roadmap-RESEARCH
 ---
@@ -62,5 +62,5 @@ upstream: arc-academic-reasoning-roadmap-RESEARCH
 
 ## 6. 非目标
 
-- 本批不实施上述任何决策。
-- 不修改 Stage 1–23 现有实现。
+- P-272 已实施；P-273..P-275 本批不实施。
+- P-272 只改 Stage 18 评审路径，其余 Stage 1–23 实现不变。

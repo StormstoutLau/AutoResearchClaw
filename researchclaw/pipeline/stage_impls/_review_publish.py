@@ -38,7 +38,8 @@ from researchclaw.pipeline._helpers import (
 )
 from researchclaw.pipeline.review_service import (
     collect_experiment_evidence,
-    review_paper_text,
+    render_panel_markdown,
+    run_review_panel,
 )
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
@@ -196,36 +197,46 @@ def _execute_peer_review(
         except Exception:  # noqa: BLE001
             pass
 
-    result = None
-    if _review_llm is not None:
-        result = review_paper_text(
-            draft,
-            config=config,
-            llm=_review_llm,
-            prompts=prompts,
-            run_dir=run_dir,
-            experiment_evidence=experiment_evidence,
-            quality_warnings=quality_warnings,
-            author_model=_author_model,
-            judge_model=_judge_model,
+    # P-272: three independent reviewers (methodology / domain / statistics).
+    # Prefer the configured multi-model panel; otherwise reuse the reviewer or
+    # generator so an offline run still produces the structured artifacts.
+    panel_llms: list[Any] = []
+    try:
+        from researchclaw.llm import build_panel_llms
+
+        panel_llms = list(build_panel_llms(config))
+    except Exception:  # noqa: BLE001 - panel setup is optional
+        panel_llms = []
+    review_llms = panel_llms or ([_review_llm] if _review_llm is not None else [])
+
+    panel = run_review_panel(
+        draft,
+        config=config,
+        llms=review_llms,
+        run_dir=run_dir,
+        experiment_evidence=experiment_evidence,
+        quality_warnings=quality_warnings,
+        author_model=_author_model,
+    )
+    reviews_dir = stage_dir / "reviews"
+    reviews_dir.mkdir(parents=True, exist_ok=True)
+    reviewer_files: list[str] = []
+    for report in panel.reports:
+        name = f"reviewer-{report.reviewer_id}.json"
+        safe_join(stage_dir, "reviews", name).write_text(
+            json.dumps(report.to_dict(), indent=2, ensure_ascii=False),
+            encoding="utf-8",
         )
-        reviews = result.review_markdown
-    else:
-        reviews = """# Reviews
+        reviewer_files.append(f"reviews/{name}")
+    (stage_dir / "review_panel.json").write_text(
+        json.dumps(panel.to_dict(), indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    reviews = render_panel_markdown(panel)
 
-## Reviewer A
-- Strengths: Clear problem statement.
-- Weaknesses: Limited ablation details.
-- Actionable revisions: Add uncertainty analysis and stronger baselines.
-
-## Reviewer B
-- Strengths: Reproducibility focus.
-- Weaknesses: Discussion underdeveloped.
-- Actionable revisions: Expand limitations and broader impact.
-"""
     # Record who reviewed what, so a run can be audited for reviewer
     # independence after the fact.
-    _independent = result.independent if result is not None else False
+    _independent = panel.independent
     _prov_header = (
         f"<!-- review_provenance: author_model={_author_model or 'unknown'} "
         f"judge_model={_judge_model or _author_model or 'unknown'} "
@@ -238,6 +249,11 @@ def _execute_peer_review(
                 "author_model": _author_model,
                 "judge_model": _judge_model or _author_model,
                 "independent_reviewer": _independent,
+                "panel_decision": panel.decision,
+                "reviewer_models": [
+                    report.model for report in panel.reports if report.model
+                ],
+                "panel_size": len(panel.reports),
             },
             indent=2,
         ),
@@ -246,8 +262,16 @@ def _execute_peer_review(
     return StageResult(
         stage=Stage.PEER_REVIEW,
         status=StageStatus.DONE,
-        artifacts=("reviews.md", "review_provenance.json"),
-        evidence_refs=("stage-18/reviews.md",),
+        artifacts=(
+            "reviews.md",
+            "review_provenance.json",
+            "review_panel.json",
+            *reviewer_files,
+        ),
+        evidence_refs=(
+            "stage-18/reviews.md",
+            "stage-18/review_panel.json",
+        ),
     )
 
 

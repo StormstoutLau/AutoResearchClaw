@@ -1,16 +1,16 @@
 ---
 id: arc-academic-reasoning-roadmap-IMPLEMENTATION
 type: design
-version: 1.1
+version: 1.2
 status: in-review
-date: 2026-12-03
+date: 2026-12-04
 depends: [arc-academic-reasoning-roadmap-DESIGN]
 upstream: arc-academic-reasoning-roadmap-DESIGN
 ---
 
-# 实施计划：学术推理规范补齐路线（登记批，未实施）
+# 实施计划：学术推理规范补齐路线（P-272 已实施）
 
-> 本文件只登记计划，**没有代码改动、没有测试结果**。实施时各自另开批次。
+> P-272 已实施并收口；P-273..P-275 仍只登记计划，实施时各自另开批次。
 
 ## 1. P-272 模拟评审 v2
 
@@ -19,6 +19,13 @@ upstream: arc-academic-reasoning-roadmap-DESIGN
 | `researchclaw/pipeline/review_service.py` | `ReviewerReport` / `ReviewPanelResult`；三角色独立调用；JSON 解析与聚合 |
 | `researchclaw/pipeline/stage_impls/_review_publish.py` | Stage 18 写 `reviews/reviewer-{A,B,C}.json`、`review_panel.json`；`reviews.md` 保持兼容 |
 | `tests/test_review_panel.py` | 三角色解析、聚合裁决、非法 JSON 降级 |
+
+**实施（P-272）**：`run_review_panel` 按 A 方法学 / B 领域 / C 统计独立调用，
+每份输出五项评分、overall、recommendation、strengths/weaknesses 与逐条 issue；
+`aggregate_recommendation` 实现 reject > major_revision > minor_revision > accept；
+Stage 18 优先使用 `build_panel_llms`，缺失时复用 reviewer/generator 并如实记录
+`independent`；产物为 `stage-18/reviews/reviewer-{A,B,C}.json`、`review_panel.json`
+与聚合 `reviews.md`；定向 19 tests passed。
 
 ## 2. P-273 评审驱动闭环
 
@@ -50,5 +57,7 @@ upstream: arc-academic-reasoning-roadmap-DESIGN
 
 ## 5. 边界
 
-- 四个批次均未开始，PROGRESS 状态为 `planned`。
-- 本批只保证登记文档与 session 通过门禁。
+- P-272 已实施并收口（PROGRESS `done`）；P-273..P-275 未开始，PROGRESS 状态为 `planned`。
+- P-272 仅改 Stage 18 评审路径；不改变 Stage 1–17 与 19–23 的行为。
+- 无 LLM 时仍产出三份 `parse_error` 报告与 `review_panel.json`，不把评审缺失升级为阶段失败。
+- 其余批次的边界见各批设计；本 spec 只保证登记文档与 session 通过门禁。
