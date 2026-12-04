@@ -94,6 +94,10 @@ class ArtifactNode:
     size_bytes: int
     created_at: str
     evidence: dict | None = None
+    # D-277-3: per-file input edges (``locator`` -> ``sha256:<hex>``) of the
+    # files this artifact was derived from.  Stage-level parent nodes remain in
+    # ``parent_ids``; this map records the concrete files that were read.
+    input_files: dict[str, str] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
@@ -109,6 +113,7 @@ class ArtifactNode:
             "size_bytes": self.size_bytes,
             "created_at": self.created_at,
             "evidence": self.evidence,
+            "input_files": dict(self.input_files),
         }
 
 
@@ -128,6 +133,7 @@ def build_node(
     evidence: Mapping[str, Any] | None = None,
     materialize_limit: int = DEFAULT_MATERIALIZE_LIMIT,
     created_at: str | None = None,
+    input_files: Mapping[str, str] | None = None,
 ) -> ArtifactNode:
     run_dir = Path(run_dir)
     path = run_dir / locator
@@ -163,6 +169,7 @@ def build_node(
         size_bytes=len(data),
         created_at=created_at or datetime.now(timezone.utc).isoformat(),
         evidence=dict(evidence) if evidence is not None else None,
+        input_files=dict(input_files or {}),
     )
 
 
@@ -200,9 +207,64 @@ def load_nodes(run_dir: Path) -> list[ArtifactNode]:
                 size_bytes=int(raw.get("size_bytes") or 0),
                 created_at=raw.get("created_at", ""),
                 evidence=raw.get("evidence"),
+                input_files=dict(raw.get("input_files") or {}),
             )
         )
     return nodes
+
+
+_EXCLUDED_DIR_NAMES = frozenset({
+    "__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".ipynb_checkpoints", "blobs",
+})
+_EXCLUDED_SUFFIXES = (".pyc", ".pyo", ".tmp", ".swp", ".lock", "~")
+_EXCLUDED_FILE_NAMES = frozenset({"manifest.json"})
+
+
+def is_excluded_artifact(rel_path: str) -> bool:
+    """D-277-6: caches, temp files and blob storage are not lineage artifacts."""
+    parts = Path(rel_path).parts
+    if any(part in _EXCLUDED_DIR_NAMES for part in parts[:-1]):
+        return True
+    name = parts[-1] if parts else rel_path
+    if name in _EXCLUDED_DIR_NAMES or name in _EXCLUDED_FILE_NAMES:
+        return True
+    return name.endswith(_EXCLUDED_SUFFIXES)
+
+
+def _iter_locator_files(run_dir: Path, locator: str) -> Iterable[str]:
+    """Yield file locators under *locator* (recursive for directories)."""
+    target = run_dir / locator
+    if target.is_file():
+        yield locator
+        return
+    if not target.is_dir():
+        return
+    prefix = locator.rstrip("/")
+    for path in sorted(target.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(run_dir).as_posix()
+        if is_excluded_artifact(rel[len(prefix) + 1:]):
+            continue
+        yield rel
+
+
+def expand_artifact_locators(
+    run_dir: Path, stage: int, artifacts: Iterable[str]
+) -> list[str]:
+    """Expand declared artifacts into concrete file locators (D-277-6)."""
+    prefix = f"stage-{int(stage):02d}"
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in artifacts:
+        rel = str(name).strip().replace("\\", "/").strip("/")
+        locator = prefix if rel in ("", ".") else f"{prefix}/{rel}"
+        for item in _iter_locator_files(Path(run_dir), locator):
+            if item not in seen:
+                seen.add(item)
+                out.append(item)
+    return out
 
 
 def register_stage_artifacts(
@@ -212,10 +274,13 @@ def register_stage_artifacts(
     artifacts: Iterable[str],
     *,
     attempt: int = 1,
+    input_files: Mapping[str, str] | None = None,
 ) -> list[ArtifactNode]:
     """Register a DONE stage's artifacts; linear parent = latest earlier stage.
 
-    The read-modify-write sequence holds an advisory lock: without it two
+    Directories in *artifacts* are expanded recursively (D-277-6) and every
+    node records the concrete files the stage read (D-277-3).  The
+    read-modify-write sequence holds an advisory lock: without it two
     concurrent registrations overwrite each other (P-077 D-1).
     """
     run_dir = Path(run_dir)
@@ -230,15 +295,13 @@ def register_stage_artifacts(
             parents = []
         producer = {"stage": int(stage), "stage_name": stage_name, "attempt": int(attempt)}
         added: list[ArtifactNode] = []
-        for name in artifacts:
-            locator = f"stage-{int(stage):02d}/{name}"
-            if (run_dir / locator).is_file() is False:
-                continue
+        for locator in expand_artifact_locators(run_dir, stage, artifacts):
             node = build_node(
                 run_dir,
                 locator,
                 parent_nodes=parents,
                 producer=producer,
+                input_files=input_files,
             )
             if node.node_id in by_id:
                 continue
@@ -335,4 +398,15 @@ def verify_tree(
                 "node_id": node.node_id,
                 "field": "inputs_digest",
             })
+        for locator, expected in node.input_files.items():
+            input_path = run_dir / locator
+            if not input_path.is_file() or (
+                _sha256_bytes(input_path.read_bytes()) != expected
+            ):
+                errors.append({
+                    "code": E_ARTIFACT_INPUTS,
+                    "node_id": node.node_id,
+                    "field": "input_files",
+                    "locator": locator,
+                })
     return errors

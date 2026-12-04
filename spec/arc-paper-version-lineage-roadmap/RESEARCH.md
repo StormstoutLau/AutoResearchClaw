@@ -1,7 +1,7 @@
 ---
 id: arc-paper-version-lineage-roadmap-RESEARCH
 type: design
-version: 1.1
+version: 1.2
 status: in-review
 date: 2026-12-04
 depends: [arc-academic-reasoning-roadmap-IMPLEMENTATION]
@@ -52,16 +52,24 @@ upstream: arc-academic-reasoning-roadmap-IMPLEMENTATION
 
 升级范围：D-277-6..8；仍只读审计，不接硬门禁。
 
-## 6. 非目标
+## 6. v1.2 实施：血缘与审计接线（2026-12-04）
 
-- 本批不写实现代码，不改 Stage 17/19/20/22。
+P-277 已按 D-277-1..8 实施：`evidence/lineage.py` 在每阶段 DONE 时写
+`stage-NN/manifest.json`、递归登记目录内文件并记录逐文件 inputs 边；
+`evidence/llm_trace.py` 只保存 prompt/response digest，runner 汇总为
+`actions.jsonl` 的 `stage.llm_chat` 记录；登记失败写 `E_ARTIFACT_REGISTER`
+到阶段 gate report，`lineage.policy=warn` 默认只告警、`strict` 才阻断；
+`researchclaw audit lineage` 为只读校验，不接硬门禁。
+
+## 7. 非目标
+
 - P-276 不实现评审返修轮次（归 P-273）；P-277 不接入硬门禁（只读审计）。
 
-## 7. 验收（登记批）
+## 8. 验收（登记与实施）
 
 | ID | 判据 |
 |---|---|
-| A-1 | P-276/P-277 在 PROGRESS 登记为 `planned` |
-| A-2 | 四份文档齐全，明确未实施 |
+| A-1 | P-276/P-277 在 PROGRESS 登记并标记 `done` |
+| A-2 | 四份文档齐全，实施范围与边界明确 |
 | A-3 | 每批 5/5 session 与 digest 绑定 |
-| A-4 | 登记批门禁全绿 |
+| A-4 | 登记批与实施批门禁全绿 |

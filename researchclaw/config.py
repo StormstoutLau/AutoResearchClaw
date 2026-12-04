@@ -202,6 +202,13 @@ class BranchesConfig:
 
 
 @dataclass(frozen=True)
+class LineageConfig:
+    """P-277: stage lineage registration policy (``warn`` or ``strict``)."""
+
+    policy: str = "warn"
+
+
+@dataclass(frozen=True)
 class KnowledgeBaseConfig:
     backend: str
     root: str
@@ -1041,6 +1048,8 @@ class RCConfig:
     )
     # P-274: hypothesis branch exploration (off by default)
     branches: BranchesConfig = field(default_factory=BranchesConfig)
+    # P-277: stage lineage registration (warn by default)
+    lineage: LineageConfig = field(default_factory=LineageConfig)
     # HITL Co-Pilot System
     hitl: object = field(default=None)  # HITLConfig (lazy import avoids circular dep)
 
@@ -1093,6 +1102,7 @@ class RCConfig:
         hooks_data = data.get("hooks") or {}
         review_backflow_data = data.get("review_backflow") or {}
         branches_data = data.get("branches") or {}
+        lineage_data = data.get("lineage") or {}
 
         return cls(
             project=ProjectConfig(
@@ -1226,6 +1236,14 @@ class RCConfig:
                 ),
                 cost_weight=_safe_float(
                     branches_data.get("cost_weight"), 0.1
+                ),
+            ),
+            lineage=LineageConfig(
+                policy=(
+                    str(lineage_data.get("policy") or "warn").strip().lower()
+                    if str(lineage_data.get("policy") or "warn").strip().lower()
+                    in ("warn", "strict")
+                    else "warn"
                 ),
             ),
         )

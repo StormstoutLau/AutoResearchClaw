@@ -920,6 +920,7 @@ def execute_pipeline(
         logger.info("%s %s — running...", prefix, stage.name)
         print(f"{prefix} {stage.name} — running...")
         _emit(_log, "stage.started", {"name": stage.name}, stage=stage_num)
+        stage_start_seq = getattr(_log, "last_seq", None)
         # B-33 L0: record the in-progress stage so a kill mid-stage is resumed
         # here instead of being skipped by the next-stage checkpoint semantics.
         try:
@@ -1152,37 +1153,74 @@ def execute_pipeline(
                 pass
 
         if result.status == StageStatus.DONE:
+            lineage_policy = "warn"
             try:
-                from researchclaw.evidence.artifact_node import register_stage_artifacts
+                from researchclaw.evidence.lineage import normalize_policy
 
-                register_stage_artifacts(
-                    run_dir,
-                    int(stage),
-                    stage.name,
-                    result.artifacts,
-                    attempt=1,
+                lineage_policy = normalize_policy(
+                    getattr(getattr(config, "lineage", None), "policy", "warn")
                 )
+            except Exception:  # noqa: BLE001 - default stays warn
+                pass
+            try:
+                from researchclaw.runtime.attempt import next_attempt_number
+
+                lineage_attempt = next_attempt_number(run_dir, stage_num)
+            except Exception:  # noqa: BLE001 - attempt is diagnostic
+                lineage_attempt = 1
+            lineage_ok = True
+            try:
+                from researchclaw.evidence.lineage import register_stage_lineage
+
+                lineage_report = register_stage_lineage(
+                    run_dir,
+                    run_id=run_id,
+                    stage=stage_num,
+                    stage_name=stage.name,
+                    artifacts=result.artifacts,
+                    attempt=lineage_attempt,
+                    policy=lineage_policy,
+                    event_seq_start=stage_start_seq,
+                    event_seq_end=getattr(_log, "last_seq", None),
+                )
+                lineage_ok = bool(lineage_report.get("ok", True))
             except Exception:  # noqa: BLE001 - registration must not break the run
                 logger.warning(
-                    "ArtifactNode registration failed for %s", stage.name, exc_info=True
+                    "Stage lineage registration failed for %s",
+                    stage.name,
+                    exc_info=True,
                 )
-            if stage_num in _PAPER_VERSION_STAGES:
-                try:
-                    from researchclaw.pipeline.paper_versions import (
-                        register_after_stage,
-                    )
+            if not lineage_ok and lineage_policy == "strict":
+                # D-277-7: strict policy turns a lineage failure into a block.
+                result = StageResult(
+                    stage=stage,
+                    status=StageStatus.FAILED,
+                    artifacts=result.artifacts,
+                    error="E_ARTIFACT_REGISTER",
+                    decision="artifact_register",
+                )
+                print(
+                    f"{prefix} {stage.name} — FAILED — E_ARTIFACT_REGISTER "
+                    "(lineage.strict)"
+                )
+            else:
+                if stage_num in _PAPER_VERSION_STAGES:
+                    try:
+                        from researchclaw.pipeline.paper_versions import (
+                            register_after_stage,
+                        )
 
-                    register_after_stage(run_dir, stage)
-                except Exception:  # noqa: BLE001 - versioning is advisory
-                    logger.warning(
-                        "P-276 paper version registration failed for %s",
-                        stage.name,
-                        exc_info=True,
-                    )
-            _write_checkpoint(run_dir, stage, run_id, adapters=adapters)
-            _emit(_log, "stage.completed",
-                  {"name": stage.name, "artifacts": len(result.artifacts or ())},
-                  stage=stage_num)
+                        register_after_stage(run_dir, stage)
+                    except Exception:  # noqa: BLE001 - versioning is advisory
+                        logger.warning(
+                            "P-276 paper version registration failed for %s",
+                            stage.name,
+                            exc_info=True,
+                        )
+                _write_checkpoint(run_dir, stage, run_id, adapters=adapters)
+                _emit(_log, "stage.completed",
+                      {"name": stage.name, "artifacts": len(result.artifacts or ())},
+                      stage=stage_num)
         else:
             _emit(_log, "stage.failed",
                   {"name": stage.name, "status": str(result.status),

@@ -52,6 +52,8 @@ STAGE_GATES: tuple[StageGate, ...] = (
     StageGate("grant", 50),
     StageGate("metric_quality", 100, exit_class="metric_invalid", owner="stage12"),
     StageGate("metric_contract", 110, exit_class="metric_invalid", owner="stage12"),
+    # P-277: lineage registration is advisory unless ``lineage.policy=strict``.
+    StageGate("lineage", 200, "warn", "artifact_register", owner="P-277"),
 )
 
 REGISTRY: dict[str, StageGate] = {
