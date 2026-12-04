@@ -639,6 +639,32 @@ def _execute_experiment_run(
                         pass
             _ensure_sandbox_deps(_all_code, config.experiment.sandbox.python_path)
 
+        # P-286 / D-286-1: per-attempt workspace snapshot, fail-closed policy.
+        from researchclaw.experiment.isolation import (
+            resolve_isolation_policy,
+            restore_snapshot,
+            snapshot_workspace,
+            write_isolation_report,
+        )
+
+        _iso_policy = resolve_isolation_policy(config.experiment)
+        _attempt_workspace = (
+            Path(exp_dir_path)
+            if exp_dir_path and Path(exp_dir_path).is_dir()
+            else None
+        )
+        _attempt_snapshot = None
+        if _attempt_workspace is not None and _iso_policy["snapshot_per_attempt"]:
+            _attempt_snapshot = snapshot_workspace(
+                _attempt_workspace, runs_dir / "attempts" / "attempt-1"
+            )
+        if _iso_policy["downgraded"]:
+            logger.warning(
+                "P-286: network_policy=full requested without "
+                "allow_network_full; downgraded to %s",
+                _iso_policy["network_policy"],
+            )
+
         sandbox = create_sandbox(config.experiment, runs_dir / "sandbox")
         # Use run_project for multi-file, run for single-file.
         # run_id ties the container to this run (rc.run label + TTL scope).
@@ -704,6 +730,24 @@ def _execute_experiment_run(
                 logger.warning(
                     "Experiment exited cleanly but stdout contains failure signals"
                 )
+
+        # P-286 / D-286-1: restore the pre-attempt snapshot on failure so a
+        # crashed attempt cannot leave mutated sources behind.
+        _attempt_restored = False
+        if _attempt_snapshot is not None and run_status == "failed":
+            _attempt_restored = restore_snapshot(
+                _attempt_snapshot, _attempt_workspace
+            )
+        try:
+            write_isolation_report(
+                runs_dir,
+                policy=_iso_policy,
+                snapshot=_attempt_snapshot,
+                restored=_attempt_restored,
+                source="stage-12",
+            )
+        except Exception:  # noqa: BLE001 - reporting is best-effort
+            logger.debug("P-286: could not write isolation report", exc_info=True)
 
         # P1: Warn if experiment completed suspiciously fast (trivially easy benchmark)
         if run_status == "completed" and result.elapsed_sec and result.elapsed_sec < 5.0:

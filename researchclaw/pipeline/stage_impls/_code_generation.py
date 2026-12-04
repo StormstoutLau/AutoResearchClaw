@@ -903,6 +903,38 @@ def _repair_one_file_for_symbols(
             name, files, symbols, contract_block,
             stage_dir=stage_dir, llm=llm, pm=pm,
         )
+    if not force_rewrite:
+        # P-286 / D-286-4: do not repeat a protocol that just failed for this
+        # model. Whole-file repair can switch to block_edit; block_edit on a
+        # large file cannot safely rewrite and is left to the repair budget.
+        try:
+            from researchclaw.experiment.isolation import select_repair_protocol
+            from researchclaw.pipeline.repair_trace import load as _load_trace
+
+            _selection = select_repair_protocol(
+                _load_trace(stage_dir),
+                preferred="whole_file",
+                model=str(getattr(llm, "model", "") or ""),
+            )
+        except Exception:  # noqa: BLE001 - selection is advisory
+            _selection = {"action": "keep"}
+        if _selection.get("action") == "switch":
+            logger.warning(
+                "P-286: whole-file repair failed previously; switching to "
+                "block_edit for %s",
+                name,
+            )
+            return _repair_large_file_for_symbols(
+                name, files, symbols, contract_block,
+                stage_dir=stage_dir, llm=llm, pm=pm,
+            )
+        if _selection.get("action") == "abort":
+            logger.error(
+                "P-286: aborting repair for %s after consecutive "
+                "whole-file protocol failure",
+                name,
+            )
+            return None
     resp = _chat_with_prompt(llm, system, prompt, max_tokens=16384)
     truncated = bool(getattr(resp, "truncated", False)) or (
         getattr(resp, "finish_reason", "") == "length"
@@ -947,6 +979,7 @@ def _repair_one_file_for_symbols(
                 "missing": {name: symbols},
                 "target_bytes": len(files[name]),
                 "large_file": _large,
+                "protocol": "block_edit" if _large else "whole_file",
                 "continuations": continuations,
             },
         )
@@ -1591,7 +1624,9 @@ def _execute_code_generation(
     if config.experiment.mode in ("sandbox", "docker"):
         if config.experiment.mode == "docker":
             pkg_prefix = "docker mode"
-            _net_policy = config.experiment.docker.network_policy
+            from researchclaw.experiment.isolation import resolve_isolation_policy
+
+            _net_policy = resolve_isolation_policy(config.experiment)["network_policy"]
             _base_pkgs = (
                 ", torchvision, torchaudio, matplotlib, seaborn, scipy, "
                 "tqdm, torchdiffeq, gymnasium, networkx, PyYAML, Pillow, "
@@ -1650,13 +1685,13 @@ def _execute_code_generation(
 
     # --- Dataset guidance + setup script + HP reporting (docker/sandbox modes) ---
     extra_guidance = ""
-    _net_policy = getattr(getattr(config, "docker", None), "network_policy", "setup_only")
+    _net_policy = "none"
     if config.experiment.mode in ("sandbox", "docker"):
-        _net_policy = (
-            config.experiment.docker.network_policy
-            if config.experiment.mode == "docker"
-            else "none"  # sandbox mode has no network
-        )
+        from researchclaw.experiment.isolation import resolve_isolation_policy
+
+        # P-286: the prompt must describe what will actually run, including
+        # the explicit opt-in requirement for ``network_policy=full``.
+        _net_policy = resolve_isolation_policy(config.experiment)["network_policy"]
         if _net_policy == "none":
             # Network disabled: inject strict offline-only guidance
             try:
@@ -3567,6 +3602,15 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             _grant_report["missing"],
             [item["path"] for item in _grant_report["mismatches"]],
         )
+
+    # P-286 / D-286-3: per-model edit-protocol / whole-file success profile.
+    try:
+        from researchclaw.experiment.isolation import write_protocol_profile
+
+        write_protocol_profile(stage_dir)
+        artifacts.append("protocol_profile.json")
+    except Exception:  # noqa: BLE001 - profiling is observational
+        logger.debug("P-286: could not write protocol profile", exc_info=True)
 
     return StageResult(
         stage=Stage.CODE_GENERATION,

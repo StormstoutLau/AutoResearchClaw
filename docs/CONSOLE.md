@@ -6,10 +6,10 @@
 ## 当前状态（compact）
 | 项 | 值 |
 |---|---|
-| 在册批次 | 284（done 282 · pending 0 · in-progress 0 · blocked 0 · 其他 2） |
+| 在册批次 | 284（done 283 · pending 0 · in-progress 0 · blocked 0 · 其他 1） |
 | 最近批次 | P-289 done（2026-12-04） |
 | session 覆盖 | 285 个 P（最近 specwf-p273-review-backflow · 2026-12-04T17:04:00+08:00） |
-| 行动队列 | Needs Attention 0 · Ready to Verify 2 · Recommended 0 |
+| 行动队列 | Needs Attention 0 · Ready to Verify 1 · Recommended 0 |
 | feature 阶段 | 177（调研 16 · 设计 7 · 实施 2 · 验收 151 · 未启动 1） |
 
 ## ⚑ 需要你 / NEXT
@@ -17,10 +17,9 @@
 > DoR：`blocked`；或执行态但无 session（决策链缺失） · DoD：阻塞解除（状态列改判）或决策链补齐（首个决策事件落盘）
 （无）
 
-**Ready to Verify**（2 项）
+**Ready to Verify**（1 项）
 > DoR：最新轮含 gate exit 2（软性存疑）；或五步完整待收（最远 step = `finalize`） · DoD：新轮消解存疑（重跑 gate exit 0 或用户裁决）或收束（进已完成段）
 - **P-106** G4-M5 调研+设计交付：宿主边界（A4-7 env allowlist / A4-8 safe_join / A4-9 HostProfile / M4-D6 AST 守卫）——RESEARCH v1.0：AST 全量盘点 subprocess 调用 **朴素命中 60 / 23 文件（58 真实，剔 2 同名 `call` 误报：`mcp/registry_adapter.py:85`、`pipeline/executor.py:618`），shell=True 为 0（限 researchclaw/**；tools 域 spec_runner.py:171 有 1 处，v1.2 复审限定口径）**；`build_subprocess_env`（H-6）消费点仅 2 处（`sandbox.py:329/430`、`mcp/client.py:71`），**env 全量透传 6 处**（stat:381 / biology:457 / collider:682 / hitl:211 / opencode_bridge:462 / code_agent:462，**中期盘点记 5 处 → 订正补 hitl/hooks.py:211**），48 处默认继承按宿主工具（A）/工作负载执行（B，含 `renderer.py:264` 本地执行生成脚本——密钥暴露面最大）/生命周期（C）三分类；写点 **319 处 / 87 文件**（write_text/write_bytes/写模式 open/shutil/os.replace），`safe_join`（H-7）消费点仅 1 处（`_execution.py:1258`），变量名驱动写点 37 处（**A4-8 验收口径收敛为「动态名 × 外部可控」子集，非全量改写**）；`runtime/` 无 `host_profile.py`、`hardware.py` 已有 `HardwareProfile`/`detect_hardware` 探测能力（**HostProfile 定型 = 只读快照 + 委托探测，不承载 env/network 策略字段，防第三真值源**，P-105 D-Q1=C 延续）；`tests/test_boundary_coverage.py` 不存在，守卫定型 = 注册制白名单 + 兜底扫描（P-102 X-6 实证成立：纯 AST 判 env 来源误报 2/60，中间变量不可静态追踪）；未决项 U-1..U-4（HostProfile 与 hardware 关系 / 守卫注册表形态 / 「沙箱后端」判定边界 6 处 vs 8 处 / safe_join 验收子集） —— 决策链五步完整（最远 finalize）
-- **P-286** 验证体系加固（登记批）：生成代码隔离与修复协议画像（T1，P1）：默认无网络/只读数据/attempt 快照、按模型统计协议成功率；本批只登记，不实施。 —— 决策链五步完整（最远 finalize）
 
 **Recommended**（0 项）
 > DoR：未开工（`pending` 且无决策流）；或推进中（最远 step 未到链尾） · DoD：推进至链尾（最远 step = `finalize`）或状态列改判（`blocked` / `done`）
@@ -211,7 +210,6 @@
 | P | 事项 | 状态（PROGRESS 原词） | 派生依据 | 行动档 |
 |---|------|--------------------|---------|--------|
 | P-106 | G4-M5 调研+设计交付：宿主边界（A4-7 env allowlist / A4-8 safe_join / A4-9 HostProfile / M4-D6 AST 守卫）——RESEARCH v1.0：AST 全量盘点 subprocess 调用 **朴素命中 60 / 23 文件（58 真实，剔 2 同名 `call` 误报：`mcp/registry_adapter.py:85`、`pipeline/executor.py:618`），shell=True 为 0（限 researchclaw/**；tools 域 spec_runner.py:171 有 1 处，v1.2 复审限定口径）**；`build_subprocess_env`（H-6）消费点仅 2 处（`sandbox.py:329/430`、`mcp/client.py:71`），**env 全量透传 6 处**（stat:381 / biology:457 / collider:682 / hitl:211 / opencode_bridge:462 / code_agent:462，**中期盘点记 5 处 → 订正补 hitl/hooks.py:211**），48 处默认继承按宿主工具（A）/工作负载执行（B，含 `renderer.py:264` 本地执行生成脚本——密钥暴露面最大）/生命周期（C）三分类；写点 **319 处 / 87 文件**（write_text/write_bytes/写模式 open/shutil/os.replace），`safe_join`（H-7）消费点仅 1 处（`_execution.py:1258`），变量名驱动写点 37 处（**A4-8 验收口径收敛为「动态名 × 外部可控」子集，非全量改写**）；`runtime/` 无 `host_profile.py`、`hardware.py` 已有 `HardwareProfile`/`detect_hardware` 探测能力（**HostProfile 定型 = 只读快照 + 委托探测，不承载 env/network 策略字段，防第三真值源**，P-105 D-Q1=C 延续）；`tests/test_boundary_coverage.py` 不存在，守卫定型 = 注册制白名单 + 兜底扫描（P-102 X-6 实证成立：纯 AST 判 env 来源误报 2/60，中间变量不可静态追踪）；未决项 U-1..U-4（HostProfile 与 hardware 关系 / 守卫注册表形态 / 「沙箱后端」判定边界 6 处 vs 8 处 / safe_join 验收子集） | `verify` | 决策链五步完整（最远 finalize） | Ready to Verify |
-| P-286 | 验证体系加固（登记批）：生成代码隔离与修复协议画像（T1，P1）：默认无网络/只读数据/attempt 快照、按模型统计协议成功率；本批只登记，不实施。 | `planned` | 决策链五步完整（最远 finalize） | Ready to Verify |
 
 ## 决策链状态机
 ```mermaid
@@ -4665,9 +4663,9 @@ flowchart LR
 
 <a name="feat-arc-verification-hardening-roadmap" id="feat-arc-verification-hardening-roadmap"></a>
 <details>
-<summary><b>arc-verification-hardening-roadmap</b> ｜ 验收 ｜ P-286</summary>
+<summary><b>arc-verification-hardening-roadmap</b> ｜ 验收 ｜ P-286 ｜ 2 轮</summary>
 
-**派生状态**：`planned` —— 决策链五步完整（最远 finalize） · 行动档：Ready to Verify
+**派生状态**：`done` —— PROGRESS 状态列 = done
 
 ```mermaid
 flowchart LR
@@ -4678,11 +4676,11 @@ flowchart LR
 
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
-| research | RESEARCH.md ✓ | 核查生成代码隔离与修复协议画像 | 2026-12-04 14:00 | 登记 P-286：生成代码隔离与修复协议画像；本批只登记，不实施。 | #1 2026-12-04 |
-| design | DESIGN.md ✓ | 生成代码隔离与修复协议画像设计 | 2026-12-04 14:01 | D-286-1..5 定稿，本批不实施。 | #1 2026-12-04 |
-| implement | IMPLEMENTATION.md ✓ | 仅登记，不实施 | 2026-12-04 14:02 | 计划已登记，状态 planned。 | #1 2026-12-04 |
-| verify | CHECKLIST.md ✓ | 登记核验 | 2026-12-04 14:03 | 登记项待门禁确认。 | #1 2026-12-04 |
-| finalize | —（finalize 不新增制品） | P-286 登记收口 | 2026-12-04 14:04 | P-286 planned。 | #1 2026-12-04 |
+| research | RESEARCH.md ✓ | 核查生成代码隔离与修复协议画像 | 2026-12-04 14:00 | 登记 P-286：生成代码隔离与修复协议画像；本批只登记，不实施。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
+| design | DESIGN.md ✓ | 生成代码隔离与修复协议画像设计 | 2026-12-04 14:01 | D-286-1..5 定稿，本批不实施。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
+| implement | IMPLEMENTATION.md ✓ | 仅登记，不实施 | 2026-12-04 14:02 | 计划已登记，状态 planned。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
+| verify | CHECKLIST.md ✓ | 登记核验 | 2026-12-04 14:03 | 登记项待门禁确认。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
+| finalize | —（finalize 不新增制品） | P-286 登记收口 | 2026-12-04 14:04 | P-286 planned。 | 2 轮：#1 2026-12-04 · #2 2026-12-04 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 
@@ -4690,7 +4688,7 @@ flowchart LR
 
 
 ## 追溯覆盖
-- 活动事项 2 / 有 session 2 / 五步完整 2
+- 活动事项 1 / 有 session 1 / 五步完整 1
 - 决策链缺失：无
 - 未开工（立项已登记，无决策流）：无
 - **缺映射（I-8 显式缺口）**：`arc-ci-heavy-exit`、`arc-p253-leftover-registry`
@@ -4699,15 +4697,15 @@ flowchart LR
 ## ✅ 已完成（最近 8 条）
 | P | 事项 | 最远 step | 上次事件 | 优先级 |
 |---|------|----------|---------|--------|
-| P-281 | 验证体系加固：门禁离线回放与失败语料库（T1，P0）：`tools/gate_replay/` 4 个语料、`researchclaw replay --gates-only`、CLI 与测试接线。 | finalize | 2026-12-04 | P0 |
 | P-282 | 验证体系加固：门禁精度度量与影子模式（T1，P0）：规则注册表、TP/FP/FN/TN 与 precision、影子模式不阻断、低于门槛降为 warn。 | finalize | 2026-12-04 | P0 |
 | P-283 | 验证体系加固：阶段预算、进展判据与函数级修复（T1，P0）：`RepairBudget`、两轮无进展/时间预算停止、`repair_budget.json`、函数级切片。 | finalize | 2026-12-04 | P0 |
 | P-284 | 验证体系加固：契约注册表与门禁注册表（T1，P1）：blueprint 单一契约源、门禁顺序/severity/exit_class、未注册门禁拒绝。 | finalize | 2026-12-04 | P1 |
 | P-285 | 验证体系加固：可复现锚点与阶段判定产物（T1，P1）：`deploy_manifest.json`、commit+tree hash `code_version`、`stage_verdict.json`、`explain` 只读汇总。 | finalize | 2026-12-04 | P1 |
+| P-286 | 验证体系加固：生成代码隔离与修复协议画像（T1，P1）：默认无网络/只读数据/每 attempt 快照、失败回滚、`network_policy=full` 需 `allow_network_full=true` 显式开启并写 `isolation.json`；按模型统计 edit-protocol/whole-file 成功率与拒绝原因，连续失败切换/中止，写 `protocol_profile.json`。 | finalize | 2026-12-04 | P1 |
 | P-287 | Hook 总线接线（P0）：`HookContext`/`HookResult`、run/stage/error/gate 事件、`hooks.jsonl`；默认全关、零行为变化。 | finalize | 2026-12-04 | P0 |
 | P-288 | Hook 配置与插件注册（P1）：config `hooks`、entry_points/目录加载、顺序/超时/fail-open 策略、安全 allowlist、boundary registry。 | finalize | 2026-12-04 | P1 |
 | P-289 | Hook 可观测整合（P1）：hook 结果并入 `stage_verdict` 与 `explain`，`EventLog` 只读增量订阅。 | finalize | 2026-12-04 | P1 |
-| … | **另有 274 条已完成折叠** | — | — | — |
+| … | **另有 275 条已完成折叠** | — | — | — |
 
 ## ⑂ fork / 支线
 - 本地分支属**环境态**，不纳入派生视图（保证跨环境可复现；P-070 追加轮方案 A）

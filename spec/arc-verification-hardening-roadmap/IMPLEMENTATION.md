@@ -60,17 +60,18 @@ upstream: arc-verification-hardening-roadmap-DESIGN
 | `researchclaw/cli.py` | `explain` 只读命令；resume 版本冲突返回 1 |
 | `tests/test_stage_verdict.py` | manifest、resume 拒绝、verdict 聚合、历史 run 不判红 |
 
-## 6. P-286 隔离与协议画像
+## 6. P-286 隔离与协议画像（已实施）
 
-| 文件 | 计划内容 |
+| 文件 | 内容 |
 |---|---|
-| `researchclaw/experiment/agentic_sandbox.py` | 默认无网络、只读数据、attempt 快照 |
-| `researchclaw/experiment/code_agent.py` | 协议成功率统计与选择 |
-| `researchclaw/config.py` | `network_policy` 默认收紧与显式 full |
-| `tests/test_sandbox_isolation.py` | 默认拒绝网络、只读挂载、快照回滚 |
+| `researchclaw/experiment/isolation.py` | 策略解析、工作区快照/回滚、`isolation.json`、`protocol_profile.json`、协议选择 |
+| `researchclaw/pipeline/stage_impls/_execution.py` | Stage 12 每 attempt 快照、失败回滚、隔离报告 |
+| `researchclaw/pipeline/stage_impls/_code_generation.py` | 提示词使用实际网络策略；修复协议画像与连续失败切换 |
+| `researchclaw/config.py` | docker `allow_network_full=false`/`data_read_only=true`/`snapshot_per_attempt=true` |
+| `tests/test_isolation_profile.py` | 14 用例：默认无 full、快照回滚、越界写拒绝、画像与选择 |
 
 ## 7. 边界
 
-- P-281..P-285 已实施；P-286 状态为 `planned`。
+- P-281..P-286 已实施。
 - P-284 迁移期只登记现有门禁，不改变执行顺序与判定结果。
 - P-285 历史 run 只在 `explain` 中生成最小 verdict（`legacy: true`），不回写、不判红。
