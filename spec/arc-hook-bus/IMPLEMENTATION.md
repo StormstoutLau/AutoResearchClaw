@@ -14,6 +14,7 @@ upstream: arc-hook-bus-DESIGN
 
 | 文件 | 计划内容 |
 |---|---|
+| `researchclaw/pipeline/hook_runtime.py`（新） | `HookContext`、事件分发、`hooks.jsonl`、gate 决策记录 |
 | `researchclaw/hitl/hooks.py` | 保留现有 API；补 `HookContext`/`HookResult` 序列化与 `hooks.jsonl` 写入 |
 | `researchclaw/pipeline/executor.py` | 在 HITL pre/post 之后挂 `stage.pre/post/error`；`gate.decision` 在门禁落盘后触发 |
 | `researchclaw/pipeline/runner.py` | `run.start`（manifest 后）与 `run.end`（汇总后） |
@@ -53,6 +54,7 @@ upstream: arc-hook-bus-DESIGN
 
 ## 5. 非目标与边界
 
+- P-287 已实施；P-288/P-289 仍为 `planned`。
 - 不替换 `HookRegistry` 之外的 HITL 策略；不改变暂停/审批语义。
 - 不引入 LangGraph/LangChain；O-1 只在触发条件满足后单独立项。
 - 不做跨进程事件总线；P-289 的订阅仅限同进程只读消费。

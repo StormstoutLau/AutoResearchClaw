@@ -169,6 +169,13 @@ class NotificationsConfig:
 
 
 @dataclass(frozen=True)
+class HooksConfig:
+    """P-287: lifecycle hook bus.  Off by default (zero behaviour change)."""
+
+    enabled: bool = False
+
+
+@dataclass(frozen=True)
 class KnowledgeBaseConfig:
     backend: str
     root: str
@@ -1000,6 +1007,8 @@ class RCConfig:
     )
     calendar: CalendarConfig = field(default_factory=CalendarConfig)
     model_policy: ModelPolicyConfig = field(default_factory=ModelPolicyConfig)
+    # P-287: lifecycle hooks (off by default)
+    hooks: HooksConfig = field(default_factory=HooksConfig)
     # HITL Co-Pilot System
     hitl: object = field(default=None)  # HITLConfig (lazy import avoids circular dep)
 
@@ -1049,6 +1058,7 @@ class RCConfig:
         calendar_data = data.get("calendar") or {}
         model_policy_data = data.get("model_policy") or {}
         hitl_data = data.get("hitl") or {}
+        hooks_data = data.get("hooks") or {}
 
         return cls(
             project=ProjectConfig(
@@ -1158,6 +1168,9 @@ class RCConfig:
                 local_only=bool(model_policy_data.get("local_only", False)),
             ),
             hitl=_parse_hitl_config(hitl_data),
+            hooks=HooksConfig(
+                enabled=bool(hooks_data.get("enabled", False)),
+            ),
         )
 
     @classmethod

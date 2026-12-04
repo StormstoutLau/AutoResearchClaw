@@ -811,10 +811,11 @@ def execute_pipeline(
 
     # P-285 (D-285-1/2): record the deployed code identity once per run and
     # refuse to resume a run produced by a different generator.
+    manifest = None
     try:
         from researchclaw.pipeline.repro_manifest import ensure_manifest
 
-        ensure_manifest(
+        manifest = ensure_manifest(
             run_dir,
             config,
             resume=from_stage != Stage.TOPIC_INIT,
@@ -826,6 +827,21 @@ def execute_pipeline(
         if isinstance(exc, CodeVersionMismatch):
             raise
         logger.warning("deploy manifest initialisation failed", exc_info=True)
+
+    # P-287: lifecycle hook bus.  Disabled by default; ``emit`` is a no-op
+    # and writes nothing when disabled, so behaviour is unchanged.
+    hook_bus = None
+    try:
+        from researchclaw.pipeline.hook_runtime import HookRuntime
+
+        hook_bus = HookRuntime.from_manifest(run_dir, run_id, config, manifest)
+        hook_bus.emit(
+            "run.start",
+            status="running",
+            extra={"from_stage": int(from_stage)},
+        )
+    except Exception:  # noqa: BLE001 - hooks must never break a run
+        logger.warning("hook bus initialisation failed", exc_info=True)
 
     # Force the domain detector to honor a deployed profile (if any) so
     # every stage picks the same adapter.  Safe no-op when empty.
@@ -924,14 +940,29 @@ def execute_pipeline(
             logger.warning("progress keeper failed to start", exc_info=True)
 
         try:
-            result = execute_stage(
-                stage,
-                run_dir=run_dir,
-                run_id=run_id,
-                config=config,
-                adapters=adapters,
-                auto_approve_gates=auto_approve_gates,
-            )
+            try:
+                result = execute_stage(
+                    stage,
+                    run_dir=run_dir,
+                    run_id=run_id,
+                    config=config,
+                    adapters=adapters,
+                    auto_approve_gates=auto_approve_gates,
+                    hooks=hook_bus,
+                )
+            except Exception as exc:
+                if hook_bus is not None:
+                    try:
+                        hook_bus.emit(
+                            "stage.error",
+                            stage=stage_num,
+                            stage_name=stage.name,
+                            status="failed",
+                            error=str(exc),
+                        )
+                    except Exception:  # noqa: BLE001 - never mask the original
+                        logger.warning("stage.error hook dispatch failed")
+                raise
         finally:
             if progress_keeper is not None:
                 try:
@@ -1110,6 +1141,30 @@ def execute_pipeline(
             )
         except Exception:  # noqa: BLE001 - diagnosis must not break a run
             logger.warning("stage verdict write failed for %s", stage.name)
+
+        # P-287: gate + post-stage lifecycle records (no-op when disabled).
+        if hook_bus is not None:
+            try:
+                hook_bus.emit_gate_decisions(
+                    run_dir / f"stage-{stage_num:02d}",
+                    stage=stage_num,
+                    stage_name=stage.name,
+                )
+                hook_bus.emit(
+                    "stage.post",
+                    stage=stage_num,
+                    stage_name=stage.name,
+                    status=str(getattr(result.status, "value", result.status)),
+                    exit_class=str(getattr(result, "exit_class", "") or ""),
+                    error=str(result.error or ""),
+                    artifacts=list(result.artifacts or ()),
+                    extra={
+                        "decision": str(result.decision or ""),
+                        "elapsed_sec": round(elapsed, 3),
+                    },
+                )
+            except Exception:  # noqa: BLE001 - hooks must never break a run
+                logger.warning("stage.post hook dispatch failed", exc_info=True)
 
         # ── Stop after to_stage if specified ──
         if to_stage is not None and stage == to_stage:
@@ -1363,6 +1418,18 @@ def execute_pipeline(
                 hitl_session.complete()
     except Exception:  # noqa: BLE001
         logger.debug("HITL session finalization failed (non-blocking)")
+
+    # P-287: close the lifecycle record (no-op when hooks are disabled).
+    if hook_bus is not None:
+        try:
+            hook_bus.emit(
+                "run.end",
+                status=_final_status,
+                error=_final_reason,
+                extra={"stages_run": len(results)},
+            )
+        except Exception:  # noqa: BLE001 - hooks must never break a run
+            logger.warning("run.end hook dispatch failed", exc_info=True)
 
     return results
 
