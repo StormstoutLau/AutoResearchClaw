@@ -137,6 +137,40 @@ def _stage_cost(run_dir: Path, stage_name: str) -> tuple[float, int]:
     return round(cost, 6), tokens
 
 
+def _hooks(run_dir: Path, stage: int) -> dict[str, Any]:
+    """P-289: aggregate this stage's ``hooks.jsonl`` records."""
+    try:
+        from researchclaw.pipeline.hook_runtime import read_hook_records
+
+        records = read_hook_records(run_dir)
+    except Exception:  # noqa: BLE001 - observability must not break diagnosis
+        records = []
+    events = 0
+    executions = 0
+    failures = 0
+    blocked_reason = ""
+    for row in records:
+        try:
+            if int(row.get("stage")) != int(stage):
+                continue
+        except (TypeError, ValueError):
+            continue
+        events += 1
+        results = row.get("hooks") or ()
+        executions += len(results)
+        failed = [item for item in results if not item.get("success")]
+        failures += len(failed)
+        if row.get("event") == "stage.pre" and failed:
+            blocked_reason = str(row.get("error") or "stage.pre hook failed")
+    return {
+        "events": events,
+        "executions": executions,
+        "failures": failures,
+        "blocked": bool(blocked_reason),
+        "reason": blocked_reason,
+    }
+
+
 def build_stage_verdict(
     run_dir: str | Path,
     stage: int,
@@ -176,6 +210,7 @@ def build_stage_verdict(
         "gates": _gates(stage_dir),
         "attempts": attempts,
         "repair": repair,
+        "hooks": _hooks(root, int(stage)),
         "artifacts": [str(item) for item in getattr(result, "artifacts", ()) or ()],
         "elapsed_sec": round(float(elapsed_sec or 0.0), 3),
         "cost_usd": cost,

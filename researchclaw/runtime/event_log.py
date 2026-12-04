@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 
 EVENT_LOG_NAME = "events.jsonl"
 SUMMARY_NAME = "events_summary.json"
@@ -436,6 +437,19 @@ class EventLog:
         """Cursor read for Last-Event-ID style replay (A1-2 storage half)."""
         return [e for e in self.read_all() if int(e.get("seq", 0)) > seq]
 
+    def subscribe(
+        self,
+        *,
+        from_seq: int = 0,
+        callback: "Callable[[dict], None] | None" = None,
+    ) -> "EventSubscription":
+        """Open a read-only incremental cursor (P-289).
+
+        The subscriber never writes to the log and a callback failure is
+        recorded on the subscription instead of breaking the writer.
+        """
+        return EventSubscription(self, from_seq=from_seq, callback=callback)
+
     def verify_chain(self, start_seq: int = 1) -> tuple[bool, str]:
         """Recompute the hash chain and payload digests. Returns (ok, message).
 
@@ -633,3 +647,43 @@ def _utcnow_iso_seconds(offset_days: int = 0) -> str:
 
 def _mtime_days_ago(path: Path) -> float:
     return (time.time() - path.stat().st_mtime) / 86400.0
+
+
+class EventSubscription:
+    """Read-only incremental cursor over an :class:`EventLog` (P-289).
+
+    ``poll`` returns events newer than the cursor and advances it.  It never
+    calls ``append`` and isolates callback failures in ``errors`` so a bad
+    subscriber cannot affect the run.
+    """
+
+    def __init__(
+        self,
+        log: EventLog,
+        *,
+        from_seq: int = 0,
+        callback: Callable[[dict], None] | None = None,
+    ) -> None:
+        self.log = log
+        self.cursor = max(0, int(from_seq))
+        self.callback = callback
+        self.errors: list[str] = []
+
+    def poll(self) -> list[dict]:
+        events = self.log.read_after(self.cursor)
+        for event in events:
+            try:
+                self.cursor = max(self.cursor, int(event.get("seq", 0)))
+            except (TypeError, ValueError):
+                self.errors.append(f"event without a usable seq: {event!r}")
+                continue
+            if self.callback is not None:
+                try:
+                    self.callback(event)
+                except Exception as exc:  # noqa: BLE001 - subscriber isolation
+                    self.errors.append(f"{type(exc).__name__}: {exc}")
+        return events
+
+    def drain(self) -> list[dict]:
+        """Alias for ``poll`` (readability at call sites)."""
+        return self.poll()

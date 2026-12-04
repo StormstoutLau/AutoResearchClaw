@@ -1441,9 +1441,17 @@ def cmd_explain(args: argparse.Namespace) -> int:
         gates = len(stage.get("gates") or ())
         cost = stage.get("cost_usd")
         elapsed = stage.get("elapsed_sec")
+        hook_info = stage.get("hooks") or {}
+        hook_note = ""
+        if hook_info.get("executions"):
+            hook_note += f" hooks={hook_info['executions']}"
+        if hook_info.get("failures"):
+            hook_note += f" hook_fail={hook_info['failures']}"
+        if hook_info.get("blocked"):
+            hook_note += " hook_blocked"
         print(
             "  {stage:>2} {name:<22} {verdict:<7} gates={gates}"
-            " attempts={attempts} {elapsed} {cost}".format(
+            " attempts={attempts} {elapsed} {cost}{hooks}".format(
                 stage=int(stage.get("stage") or 0),
                 name=str(stage.get("stage_name") or ""),
                 verdict=str(stage.get("verdict") or "unknown"),
@@ -1451,6 +1459,7 @@ def cmd_explain(args: argparse.Namespace) -> int:
                 attempts=int(stage.get("attempts") or 0),
                 elapsed=("-" if elapsed is None else f"{float(elapsed):.1f}s"),
                 cost=("" if cost is None else f"${float(cost):.4f}"),
+                hooks=hook_note,
             )
         )
     summary = report["summary"]
