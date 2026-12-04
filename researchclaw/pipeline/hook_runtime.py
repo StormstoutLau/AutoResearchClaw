@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from researchclaw.hitl.hooks import HookRegistry, HookResult
+from researchclaw.utils.paths import safe_join
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +179,9 @@ class HookRuntime:
         payload["hooks"] = [_result_dict(result) for result in results]
         try:
             self.run_dir.mkdir(parents=True, exist_ok=True)
-            with (self.run_dir / HOOKS_LOG).open("a", encoding="utf-8") as handle:
+            with safe_join(self.run_dir, HOOKS_LOG).open(
+                "a", encoding="utf-8",
+            ) as handle:
                 handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
         except OSError:
             logger.warning("could not append %s", HOOKS_LOG, exc_info=True)
