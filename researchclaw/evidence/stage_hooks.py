@@ -56,6 +56,34 @@ def _write_claims(path: Path, claims: list[dict]) -> None:
     )
 
 
+def write_gate_report(
+    stage_dir: Path,
+    *,
+    gate: str,
+    code: str,
+    anchor: str,
+    exit_class: str = "fail_closed",
+    detail: str = "",
+) -> Path:
+    """P-278 / D-278-5: persist a machine-readable gate decision.
+
+    Every fail-closed path drops ``gate_report.json`` next to the stage
+    artifacts so a blocked run can be explained without reading logs.
+    """
+    path = Path(stage_dir) / "gate_report.json"
+    _write_json(
+        path,
+        {
+            "gate": gate,
+            "exit_class": exit_class,
+            "code": code,
+            "anchor": anchor,
+            "detail": detail,
+        },
+    )
+    return path
+
+
 def write_stage9_claims(
     stage_dir: Path, hypotheses_text: str, plan: Mapping[str, Any] | None = None
 ) -> tuple[str, ...]:
@@ -138,10 +166,38 @@ def _claim_key(claim: Mapping[str, Any], index: int) -> str:
     return f"<invalid-{index + 1}>"
 
 
-def run_stage20_gate(stage_dir: Path, run_dir: Path) -> dict:
+def run_stage20_gate(
+    stage_dir: Path, run_dir: Path, *, policy: str = "required"
+) -> dict:
+    """Evaluate Stage 9 claims; an absent/empty stream is fail-closed.
+
+    P-278 / D-278-1: ``claims.policy=required`` (default) blocks when no
+    claim can be read. ``optional`` records an explicit ``skipped`` decision
+    instead of silently reporting ``pass`` over zero claims.
+    """
     stage_dir = Path(stage_dir)
     run_dir = Path(run_dir)
     claims = load_claims(run_dir)
+    if not claims:
+        optional = str(policy or "required").strip().lower() == "optional"
+        _write_claims(stage_dir / "claims.jsonl", [])
+        payload = {
+            "decision": "skipped" if optional else "block",
+            "total": 0,
+            "blocked": [],
+            "missing_annotation": [],
+            "duplicate_claim_ids": [],
+            "decisions": {},
+            "claim_stream_missing": True,
+            "skipped": optional,
+        }
+        _write_json(stage_dir / "claim_gate.json", payload)
+        return {
+            "blocked": not optional,
+            "verdict": payload["decision"],
+            "payload": payload,
+            "missing": True,
+        }
     annotations = _annotations(run_dir)
     decisions: dict[str, dict] = {}
     updated: list[dict] = []
@@ -192,7 +248,12 @@ def run_stage20_gate(stage_dir: Path, run_dir: Path) -> dict:
         "decisions": decisions,
     }
     _write_json(stage_dir / "claim_gate.json", payload)
-    return {"blocked": bool(blocked), "verdict": verdict, "payload": payload}
+    return {
+        "blocked": bool(blocked),
+        "verdict": verdict,
+        "payload": payload,
+        "missing": False,
+    }
 
 
 def compare_claims(
@@ -273,20 +334,32 @@ def _load_production_gate(run_dir: Path) -> dict:
 
 
 def run_stage23_consistency(
-    stage_dir: Path, run_dir: Path, *, require_export: bool = False
+    stage_dir: Path,
+    run_dir: Path,
+    *,
+    require_export: bool = False,
+    policy: str = "required",
 ) -> dict:
+    """Cross-check Stage 20 decisions against a fresh audit.
+
+    P-278 / D-278-1: without any Stage 20 decision the contract cannot be
+    verified, so the default is fail-closed (``missing_claim_stream``).
+    ``claims.policy=optional`` keeps the advisory ``skipped`` record.
+    """
     stage_dir = Path(stage_dir)
     run_dir = Path(run_dir)
     claims = load_claims(run_dir, stage_prefix="stage-20")
     if not claims:
         claims = load_claims(run_dir)
     production = _load_production_gate(run_dir)
+    missing_stream = not production
+    optional = str(policy or "required").strip().lower() == "optional"
     annotations = _annotations(run_dir)
     result = compare_claims(claims, production, annotations)
     from .claim_spine import verify_claim_digests, verify_claim_trace
 
     payload = {
-        "consistent": not result["diffs"],
+        "consistent": not result["diffs"] and not (missing_stream and not optional),
         "checked": len(claims),
         "diffs": result["diffs"],
         "production": production,
@@ -294,10 +367,19 @@ def run_stage23_consistency(
     }
     if result["skipped"]:
         payload["skipped"] = result["skipped"]
+    if missing_stream:
+        if optional:
+            payload["skipped"] = payload.get("skipped") or "claim_stream_optional"
+        else:
+            payload["missing_claim_stream"] = True
+            payload["diffs"] = list(payload["diffs"]) + [
+                {"claim_id": None, "reason": "claim_stream_missing"}
+            ]
+            payload["consistent"] = False
     # Write the current audit view first so the trace check compares against
     # this run's Stage 23 payload rather than a previous one.
     _write_json(stage_dir / "claim_consistency.json", payload)
     payload["trace"] = verify_claim_trace(run_dir, require_export=require_export)
     payload["digests"] = verify_claim_digests(run_dir)
     _write_json(stage_dir / "claim_consistency.json", payload)
-    return {"consistent": not result["diffs"], "payload": payload}
+    return {"consistent": payload["consistent"], "payload": payload}

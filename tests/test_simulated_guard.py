@@ -123,7 +123,12 @@ def _prepare_stage20(tmp_path: Path, *, mode: str, allow: bool) -> tuple:
         _write_run(tmp_path, "simulated")
 
     config = _config(
-        **{"experiment.mode": mode, "research.allow_simulated_paper": allow}
+        **{
+            "experiment.mode": mode,
+            "research.allow_simulated_paper": allow,
+            # P-278: this suite targets the simulated-data gate, not claims.
+            "claims.policy": "optional",
+        }
     )
     return _execute_quality_gate, stage_dir, config
 

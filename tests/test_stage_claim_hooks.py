@@ -292,11 +292,27 @@ def test_stage23_detects_deliverable_drift(tmp_path: Path) -> None:
     assert result["payload"]["diffs"][0]["reason"] == "deliverable_mismatch"
 
 
-def test_stage23_skips_without_production_gate(tmp_path: Path) -> None:
+def test_stage23_blocks_without_production_gate(tmp_path: Path) -> None:
+    # P-278 / D-278-1: a missing Stage 20 decision is fail-closed by default.
     _write_claim(tmp_path, _claim())
     stage23 = tmp_path / "stage-23"
     stage23.mkdir()
     result = run_stage23_consistency(stage23, tmp_path)
+    assert result["consistent"] is False
+    assert result["payload"]["missing_claim_stream"] is True
+    assert any(
+        diff["reason"] == "claim_stream_missing"
+        for diff in result["payload"]["diffs"]
+    )
+
+
+def test_stage23_optional_policy_skips_without_production_gate(
+    tmp_path: Path,
+) -> None:
+    _write_claim(tmp_path, _claim())
+    stage23 = tmp_path / "stage-23"
+    stage23.mkdir()
+    result = run_stage23_consistency(stage23, tmp_path, policy="optional")
     assert result["consistent"] is True
     assert result["payload"]["skipped"] == "no_production_gate"
 

@@ -209,6 +209,35 @@ class LineageConfig:
 
 
 @dataclass(frozen=True)
+class ClaimsConfig:
+    """P-278: claim stream completeness policy (``required`` or ``optional``)."""
+
+    policy: str = "required"
+
+
+@dataclass(frozen=True)
+class CitationVerifyConfig:
+    """P-278: hallucinated-citation policy (``block`` or ``warn``)."""
+
+    policy: str = "block"
+    min_integrity_score: float = 0.8
+
+
+@dataclass(frozen=True)
+class PaperVerificationConfig:
+    """P-278: fabrication REJECT policy (``block`` or ``sanitize``)."""
+
+    policy: str = "block"
+
+
+@dataclass(frozen=True)
+class AnalysisConfig:
+    """P-278: statistical-validity gate; ``strict_stats`` hard-fails Stage 14."""
+
+    strict_stats: bool = False
+
+
+@dataclass(frozen=True)
 class KnowledgeBaseConfig:
     backend: str
     root: str
@@ -1050,6 +1079,15 @@ class RCConfig:
     branches: BranchesConfig = field(default_factory=BranchesConfig)
     # P-277: stage lineage registration (warn by default)
     lineage: LineageConfig = field(default_factory=LineageConfig)
+    # P-278: fail-closed integrity gates (block by default)
+    claims: ClaimsConfig = field(default_factory=ClaimsConfig)
+    citation_verify: CitationVerifyConfig = field(
+        default_factory=CitationVerifyConfig
+    )
+    paper_verification: PaperVerificationConfig = field(
+        default_factory=PaperVerificationConfig
+    )
+    analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
     # HITL Co-Pilot System
     hitl: object = field(default=None)  # HITLConfig (lazy import avoids circular dep)
 
@@ -1103,6 +1141,10 @@ class RCConfig:
         review_backflow_data = data.get("review_backflow") or {}
         branches_data = data.get("branches") or {}
         lineage_data = data.get("lineage") or {}
+        claims_data = data.get("claims") or {}
+        citation_verify_data = data.get("citation_verify") or {}
+        paper_verification_data = data.get("paper_verification") or {}
+        analysis_data = data.get("analysis") or {}
 
         return cls(
             project=ProjectConfig(
@@ -1246,6 +1288,36 @@ class RCConfig:
                     else "warn"
                 ),
             ),
+            claims=ClaimsConfig(
+                policy=(
+                    str(claims_data.get("policy") or "required").strip().lower()
+                    if str(claims_data.get("policy") or "required").strip().lower()
+                    in ("required", "optional")
+                    else "required"
+                ),
+            ),
+            citation_verify=CitationVerifyConfig(
+                policy=(
+                    str(citation_verify_data.get("policy") or "block").strip().lower()
+                    if str(citation_verify_data.get("policy") or "block").strip().lower()
+                    in ("block", "warn")
+                    else "block"
+                ),
+                min_integrity_score=_safe_float(
+                    citation_verify_data.get("min_integrity_score"), 0.8
+                ),
+            ),
+            paper_verification=PaperVerificationConfig(
+                policy=(
+                    str(paper_verification_data.get("policy") or "block").strip().lower()
+                    if str(paper_verification_data.get("policy") or "block").strip().lower()
+                    in ("block", "sanitize")
+                    else "block"
+                ),
+            ),
+            analysis=AnalysisConfig(
+                strict_stats=bool(analysis_data.get("strict_stats", False)),
+            ),
         )
 
     @classmethod
@@ -1342,6 +1414,15 @@ def validate_config(
     gq_policy = _get_by_path(data, "knowledge_base.grounded_qa_policy")
     if not _is_blank(gq_policy) and gq_policy not in ("warn", "block"):
         errors.append(f"Invalid knowledge_base.grounded_qa_policy: {gq_policy}")
+
+    for key, allowed in (
+        ("claims.policy", ("required", "optional")),
+        ("citation_verify.policy", ("block", "warn")),
+        ("paper_verification.policy", ("block", "sanitize")),
+    ):
+        value = _get_by_path(data, key)
+        if not _is_blank(value) and value not in allowed:
+            errors.append(f"Invalid {key}: {value}")
 
     llm_wire_api = _get_by_path(data, "llm.wire_api")
     if not _is_blank(llm_wire_api) and llm_wire_api not in (

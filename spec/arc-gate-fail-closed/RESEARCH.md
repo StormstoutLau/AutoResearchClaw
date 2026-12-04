@@ -1,7 +1,7 @@
 ---
 id: arc-gate-fail-closed-RESEARCH
 type: design
-version: 1.0
+version: 1.1
 status: in-review
 date: 2026-12-04
 depends: [arc-paper-version-lineage-roadmap-IMPLEMENTATION]
@@ -14,7 +14,7 @@ upstream: arc-paper-version-lineage-roadmap-IMPLEMENTATION
 
 P-272..P-277 登记后，对 Stage 9→20→22→23 的实际执行路径做了复核。结论：
 门禁能力大多已实现，但存在 `fail-open` 路径——缺少输入、零声明或修复动作会把
-“应拦截”变成“静默通过/清洗后放行”。本批只登记 P-278，不实施。
+“应拦截”变成“静默通过/清洗后放行”。P-278 登记后已按本文件与 DESIGN 实施。
 
 ## 2. 现状证据
 
@@ -47,7 +47,7 @@ P-272..P-277 登记后，对 Stage 9→20→22→23 的实际执行路径做了�
 
 ## 5. 非目标
 
-- 本批不写实现代码，不改 Stage 9/14/20/22/23。
+- 登记阶段不改 Stage 9/14/20/22/23；实施批按 DESIGN/IMPLEMENTATION 落地。
 - 不改变 P-275 的“正文级约束只警告”边界；不改变 P-277 的“审计只读”边界。
 - 不引入新依赖，不改变历史 run 的已有产物。
 
@@ -59,3 +59,4 @@ P-272..P-277 登记后，对 Stage 9→20→22→23 的实际执行路径做了�
 | A-2 | 四份文档齐全，明确未实施 |
 | A-3 | 5/5 session 与 digest 绑定 |
 | A-4 | 登记批门禁全绿 |
+| A-5 | 实施批验收见 CHECKLIST §2（9 tests passed） |

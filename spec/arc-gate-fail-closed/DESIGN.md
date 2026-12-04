@@ -1,7 +1,7 @@
 ---
 id: arc-gate-fail-closed-DESIGN
 type: design
-version: 1.0
+version: 1.1
 status: in-review
 date: 2026-12-04
 depends: [arc-gate-fail-closed-RESEARCH]
@@ -41,6 +41,14 @@ upstream: arc-gate-fail-closed-RESEARCH
 
 ## 4. 非目标
 
-- 本批不实施；不新增网络/外部依赖。
+- 不新增网络/外部依赖。
 - 不把 P-277 的 `audit lineage` 接入硬门禁。
 - 不处理论文正文断言抽取与 AR 复用（P-275）。
+
+## 5. 实施结果
+
+D-278-1..5 已全部落地：`stage_hooks` 增加 claim stream 缺失判定与
+`write_gate_report`；Stage 20/23 接入 `claims.policy`；Stage 22 接入
+`paper_verification.policy`；Stage 23 接入 `citation_verify.policy`；
+Stage 14 输出 `statistics_validity` 并支持 `analysis.strict_stats`。
+默认值均为阻断，旧行为由 `optional` / `warn` / `sanitize` 显式恢复。

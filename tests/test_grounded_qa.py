@@ -97,6 +97,8 @@ def _config(policy: str):
             "runtime": {"timezone": "UTC"},
             "notifications": {"channel": "console"},
             "knowledge_base": {"root": "docs/kb", "grounded_qa_policy": policy},
+            # P-278: this suite targets the grounded-QA gate, not claims.
+            "claims": {"policy": "optional"},
             "llm": {
                 "provider": "openai-compatible",
                 "base_url": "https://example.invalid/v1",

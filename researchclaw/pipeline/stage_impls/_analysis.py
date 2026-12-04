@@ -514,6 +514,7 @@ def _execute_result_analysis(
     if _seed_insufficiency_warnings:
         summary_payload["seed_insufficiency_warnings"] = _seed_insufficiency_warnings
     # R13-1: Detect zero-variance across conditions (all conditions identical primary metric)
+    _zero_variance = False
     if _condition_summaries and len(_condition_summaries) >= 2:
         _primary_vals = []
         for _cs in _condition_summaries.values():
@@ -538,7 +539,29 @@ def _execute_result_analysis(
                 f"Experiment condition wiring is likely broken."
             )
             _ablation_warnings.append(_zv_warn)
+            _zero_variance = True
             logger.warning("R13-1: %s", _zv_warn)
+
+    # P-278 / D-278-4: expose a machine-readable statistical-validity verdict.
+    # ``analysis.strict_stats=true`` turns any degraded signal into a hard
+    # Stage 14 failure; the default only records the verdict.
+    _seed_counts = [len(seeds) for seeds in _seed_data.values() if seeds]
+    _statistics_validity = {
+        "min_seeds": min(_seed_counts) if _seed_counts else 0,
+        "zero_variance": _zero_variance,
+        "identical_conditions": any(
+            warning.startswith("ABLATION FAILURE")
+            for warning in _ablation_warnings
+        ),
+        "degraded": False,
+    }
+    _statistics_validity["degraded"] = bool(
+        not _seed_counts
+        or _seed_insufficiency_warnings
+        or _statistics_validity["zero_variance"]
+        or _statistics_validity["identical_conditions"]
+    )
+    summary_payload["statistics_validity"] = _statistics_validity
 
     if _ablation_warnings:
         summary_payload["ablation_warnings"] = _ablation_warnings
@@ -772,6 +795,44 @@ Generated: {_utcnow_iso()}
         )
     except Exception:  # noqa: BLE001 - planning must not break the stage
         logger.warning("ResearchPlan update failed at Stage 14", exc_info=True)
+
+    # P-278 / D-278-4: strict statistics mode fails the stage on any degraded
+    # signal (seed insufficiency, zero variance, identical conditions).
+    _strict_stats = bool(
+        getattr(getattr(config, "analysis", None), "strict_stats", False)
+    )
+    if _strict_stats and _statistics_validity["degraded"]:
+        from researchclaw.evidence.stage_hooks import write_gate_report
+
+        write_gate_report(
+            stage_dir,
+            gate="statistics",
+            code="E14_STATISTICS_INVALID",
+            anchor="stage-14/experiment_summary.json",
+            detail=(
+                f"min_seeds={_statistics_validity['min_seeds']} "
+                f"zero_variance={_statistics_validity['zero_variance']} "
+                f"identical_conditions="
+                f"{_statistics_validity['identical_conditions']}"
+            ),
+        )
+        logger.error(
+            "Stage 14 BLOCKED: statistics.invalid (min_seeds=%d, "
+            "zero_variance=%s, identical_conditions=%s)",
+            _statistics_validity["min_seeds"],
+            _statistics_validity["zero_variance"],
+            _statistics_validity["identical_conditions"],
+        )
+        return StageResult(
+            stage=Stage.RESULT_ANALYSIS,
+            status=StageStatus.FAILED,
+            artifacts=tuple(artifacts) + ("gate_report.json",),
+            evidence_refs=tuple(f"stage-14/{a}" for a in artifacts),
+            error=(
+                "E14_STATISTICS_INVALID: degraded statistical validity "
+                f"(min_seeds={_statistics_validity['min_seeds']})"
+            ),
+        )
 
     return StageResult(
         stage=Stage.RESULT_ANALYSIS,
