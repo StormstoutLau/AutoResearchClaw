@@ -1927,6 +1927,59 @@ def cmd_approvals(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_paper(args: argparse.Namespace) -> int:
+    """P-276: list/diff/rollback paper versions (read-only history)."""
+    from researchclaw.pipeline.paper_versions import (
+        diff_versions,
+        list_versions,
+        rollback,
+    )
+
+    run_dir = Path(args.run_dir)
+    command = getattr(args, "paper_command", None)
+    if command == "versions":
+        rows = list_versions(run_dir)
+        if getattr(args, "json", False):
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+            return 0
+        if not rows:
+            print("no paper versions")
+            return 0
+        for row in rows:
+            print(
+                f"v{int(row['version']):04d}  stage {row['source_stage']}  "
+                f"parent {row['parent']}  {row['created']}"
+            )
+        return 0
+    if command == "diff":
+        try:
+            print(
+                diff_versions(
+                    run_dir,
+                    int(str(args.v1).lstrip("vV")),
+                    int(str(args.v2).lstrip("vV")),
+                )
+            )
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        return 0
+    if command == "rollback":
+        target = rollback(
+            run_dir,
+            int(str(args.version).lstrip("vV")),
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
+        if target is None:
+            print("paper version not found", file=sys.stderr)
+            return 2
+        prefix = "would restore" if getattr(args, "dry_run", False) else "restored"
+        print(f"{prefix} {target}")
+        return 0
+    print("usage: researchclaw paper {versions|diff|rollback}", file=sys.stderr)
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct and return the top-level argument parser (without parsing)."""
     parser = argparse.ArgumentParser(
@@ -2183,6 +2236,21 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Stage to record the plan update against")
     _ = plan_rb.add_argument("--json", action="store_true",
                              help="Print the result as JSON")
+
+    # P-276: paper version registry
+    paper_p = sub.add_parser("paper", help="Paper version registry (list/diff/rollback)")
+    paper_sub = paper_p.add_subparsers(dest="paper_command", required=True)
+    pv_p = paper_sub.add_parser("versions", help="List registered paper versions")
+    _ = pv_p.add_argument("--run-dir", required=True, help="Run artifacts directory")
+    _ = pv_p.add_argument("--json", action="store_true", help="Print as JSON")
+    pd_p = paper_sub.add_parser("diff", help="Unified diff between two versions")
+    _ = pd_p.add_argument("--run-dir", required=True, help="Run artifacts directory")
+    _ = pd_p.add_argument("v1", help="Old version (e.g. 2 or v0002)")
+    _ = pd_p.add_argument("v2", help="New version (e.g. 3 or v0003)")
+    pr_p = paper_sub.add_parser("rollback", help="Restore a version to run_dir/paper.md")
+    _ = pr_p.add_argument("--run-dir", required=True, help="Run artifacts directory")
+    _ = pr_p.add_argument("version", help="Version to restore (e.g. 2 or v0002)")
+    _ = pr_p.add_argument("--dry-run", action="store_true", help="Only print the target")
 
     # G7: soak toolchain（P-160）
     soak_p = sub.add_parser("soak", help="Run/verify long-running soak sessions")
@@ -2444,6 +2512,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_ops(args)
     elif command == "plan":
         return cmd_plan(args)
+    elif command == "paper":
+        return cmd_paper(args)
     elif command == "soak":
         return cmd_soak(args)
     elif command == "validate":

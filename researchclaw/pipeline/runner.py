@@ -51,6 +51,16 @@ _LOOP_TRACKED_STAGES = frozenset(
     {int(Stage.LITERATURE_COLLECT), int(Stage.LITERATURE_SCREEN)}
 )
 
+# P-276: paper stages that append a paper_versions/vNNNN entry when DONE.
+_PAPER_VERSION_STAGES = frozenset(
+    {
+        int(Stage.PAPER_DRAFT),
+        int(Stage.PAPER_REVISION),
+        int(Stage.QUALITY_GATE),
+        int(Stage.EXPORT_PUBLISH),
+    }
+)
+
 
 def _resolve_data_origin(run_dir: Path, config: RCConfig | None) -> str:
     """Classify experiment provenance for ``pipeline_summary.data_origin``."""
@@ -1156,6 +1166,19 @@ def execute_pipeline(
                 logger.warning(
                     "ArtifactNode registration failed for %s", stage.name, exc_info=True
                 )
+            if stage_num in _PAPER_VERSION_STAGES:
+                try:
+                    from researchclaw.pipeline.paper_versions import (
+                        register_after_stage,
+                    )
+
+                    register_after_stage(run_dir, stage)
+                except Exception:  # noqa: BLE001 - versioning is advisory
+                    logger.warning(
+                        "P-276 paper version registration failed for %s",
+                        stage.name,
+                        exc_info=True,
+                    )
             _write_checkpoint(run_dir, stage, run_id, adapters=adapters)
             _emit(_log, "stage.completed",
                   {"name": stage.name, "artifacts": len(result.artifacts or ())},

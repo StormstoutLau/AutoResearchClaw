@@ -1,7 +1,7 @@
 ---
 id: arc-paper-version-lineage-roadmap-DESIGN
 type: design
-version: 1.1
+version: 1.2
 status: in-review
 date: 2026-12-04
 depends: [arc-paper-version-lineage-roadmap-RESEARCH]
@@ -19,6 +19,11 @@ upstream: arc-paper-version-lineage-roadmap-RESEARCH
 | D-276-3 | CLI：`researchclaw paper versions`、`paper diff <v1> <v2>`、`paper rollback <vN>`；rollback 只复制回当前 paper 文件，不改历史 |
 | D-276-4 | P-273 的评审返修轮次消费本版本库（`stage-19_vN` 作为轮次目录，`paper_versions` 作为内容真值） |
 | D-276-5 | 默认开启；版本库只追加，不删除 |
+
+**实施（P-276）**：新增 `paper_versions.py`，Stage 17/19/20/22 DONE 时由 runner 自动登记
+`paper_versions/vNNNN/`（`paper.md` + 原文件 + `manifest.json` + `meta.json`）；主内容
+SHA256 相同则幂等返回；CLI 提供 `paper versions|diff|rollback`，rollback 只写回
+`run_dir/paper.md`。P-273 的 `stage-19_vN` 轮次目录继续作为轮次快照，版本库是内容真值。
 
 ## 2. P-277 血缘与审计接线（P2）
 
@@ -42,5 +47,5 @@ upstream: arc-paper-version-lineage-roadmap-RESEARCH
 
 ## 4. 非目标
 
-- 本批不实施。
+- 本批 P-276 已实施；P-277 本批不实施。
 - 不处理数学—算法—程序一致性（auto_prover 接线另议）。

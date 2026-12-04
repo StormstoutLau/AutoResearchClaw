@@ -1,26 +1,34 @@
 ---
 id: arc-paper-version-lineage-roadmap-IMPLEMENTATION
 type: design
-version: 1.1
+version: 1.2
 status: in-review
 date: 2026-12-04
 depends: [arc-paper-version-lineage-roadmap-DESIGN]
 upstream: arc-paper-version-lineage-roadmap-DESIGN
 ---
 
-# 实施计划：论文版本控制与血缘审计（登记批，未实施）
+# 实施计划：论文版本控制与血缘审计（P-276 已实施）
 
-> 本文件只登记计划，**没有代码改动、没有测试结果**。
+> P-276 已实施并收口；P-277 仍只登记计划。
 
 ## 1. P-276 论文版本控制
 
 | 文件 | 计划内容 |
 |---|---|
 | `researchclaw/pipeline/paper_versions.py`（新） | 版本登记、manifest、diff、rollback |
-| `researchclaw/pipeline/stage_impls/_paper_writing.py` | Stage 17 结束后登记版本 |
-| `researchclaw/pipeline/stage_impls/_review_publish.py` | Stage 19/20/22 结束后登记版本 |
-| `researchclaw/cli/*` | `paper versions` / `paper diff` / `paper rollback` |
+| `researchclaw/pipeline/runner.py` | Stage 17/19/20/22 DONE 后统一登记版本 |
+| `researchclaw/cli.py` | `paper versions` / `paper diff` / `paper rollback` |
 | `tests/test_paper_versions.py` | 幂等、parent、diff、rollback |
+
+**实施（P-276）**：新增 `researchclaw/pipeline/paper_versions.py`：`register_version`
+按 `PAPER_FILE_PRIORITY` 选取阶段内论文文件，复制为 `paper_versions/vNNNN/` 下的
+`paper.md` 与原始文件名，写 `manifest.json`（逐文件 SHA256、primary_sha256、parent、
+source_stage）与 `meta.json`；主内容相同返回 `duplicate=True`，不新增目录；`list_versions`
+/ `diff_versions` / `rollback` 提供只读历史与 `run_dir/paper.md` 回滚。登记由 `runner.py`
+在 Stage 17/19/20/22 DONE 后统一挂钩，失败只记 warning；CLI 新增
+`researchclaw paper versions|diff|rollback`。P-273 的 `stage-19_vN` 轮次目录保持不变，
+每轮 Stage 19 重跑都会产生新的内容版本。定向 7 tests passed，相关回归 84 passed。
 
 ## 2. P-277 血缘与审计接线
 
@@ -34,6 +42,6 @@ upstream: arc-paper-version-lineage-roadmap-DESIGN
 
 ## 3. 边界
 
-- P-276 与 P-273 的接口在 P-273 实施时对齐。
+- P-276 与 P-273 的接口：`stage-19_vN` 作为轮次目录，`paper_versions` 作为内容真值。
 - P-277 只读审计，不阻断 Stage。
-- 两批均未开始，PROGRESS 状态为 `planned`。
+- P-276 已实施（PROGRESS `done`）；P-277 未开始，PROGRESS 状态为 `planned`。
