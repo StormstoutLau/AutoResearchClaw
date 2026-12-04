@@ -1,16 +1,16 @@
 ---
 id: arc-academic-reasoning-roadmap-IMPLEMENTATION
 type: design
-version: 1.3
+version: 1.4
 status: in-review
 date: 2026-12-04
 depends: [arc-academic-reasoning-roadmap-DESIGN]
 upstream: arc-academic-reasoning-roadmap-DESIGN
 ---
 
-# 实施计划：学术推理规范补齐路线（P-272、P-273 已实施）
+# 实施计划：学术推理规范补齐路线（P-272、P-273、P-274 已实施）
 
-> P-272、P-273 已实施并收口；P-274..P-275 仍只登记计划，实施时各自另开批次。
+> P-272、P-273、P-274 已实施并收口；P-275 仍只登记计划，实施时另开批次。
 
 ## 1. P-272 模拟评审 v2
 
@@ -52,6 +52,15 @@ hypothesis / experiment / analysis / paper，生成点对点 `revision_plan.json
 | `researchclaw/config.py` | 分支开关、最大分支数、预算 |
 | `tests/test_branches.py` | 分支隔离、选择器、关闭时行为不变 |
 
+**实施（P-274）**：新增 `branches.py`：从 `stage-08/hypotheses.md` 解析候选（`## H1`
+等标题，最多 `max_branches` 个）；每个分支在 `branches/<id>/` 中以硬链接复制 Stage 1–9
+输入并注入单一假设，复用 `execute_stage` 运行 Stage 10–13；从分支自己的
+`stage-12/runs/results.json` 读取指标，按主指标（方向感知）、质量分（完成阶段比例）
+与成本加权评分，支持 `manual_branch` 指定；只有到达 Stage 12 的分支可胜出，胜者
+产物复制回主运行目录，失败则回退主路径。`runner.py` 在 Stage 10 前执行一次调度并
+跳过主流程 Stage 10–13；`config.py` 新增 `branches` 配置项。默认关闭时零行为变化。
+定向 9 tests passed，相关回归 84 passed（含 runner 46 passed）。
+
 ## 4. P-275 推理约束落地
 
 | 文件 | 计划内容 |
@@ -65,9 +74,11 @@ hypothesis / experiment / analysis / paper，生成点对点 `revision_plan.json
 
 ## 5. 边界
 
-- P-272、P-273 已实施并收口（PROGRESS `done`）；P-274..P-275 未开始，PROGRESS 状态为 `planned`。
+- P-272、P-273、P-274 已实施并收口（PROGRESS `done`）；P-275 未开始，PROGRESS 状态为 `planned`。
 - P-272 仅改 Stage 18 评审路径；P-273 仅在显式开启 `review_backflow.enabled` 时改变流程。
 - 关闭 P-273 时仍生成 `revision_plan.json` 供 Stage 19 使用，但不回退、不写 `revision_history.json`。
 - P-273 最多 2 轮；未收敛记录 `non_converged` 后继续 Stage 19，不无限循环。
+- P-274 仅在显式开启 `branches.enabled` 时改变流程；无分支到达 Stage 12 时回退主路径。
+- P-274 分支目录只保存 Stage 10–13 与指标，合并只复制胜者产物，不合并代码差异。
 - 无 LLM 时仍产出三份 `parse_error` 报告与 `review_panel.json`，不把评审缺失升级为阶段失败。
 - 其余批次的边界见各批设计；本 spec 只保证登记文档与 session 通过门禁。

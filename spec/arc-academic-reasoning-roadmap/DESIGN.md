@@ -1,7 +1,7 @@
 ---
 id: arc-academic-reasoning-roadmap-DESIGN
 type: design
-version: 1.3
+version: 1.4
 status: in-review
 date: 2026-12-04
 depends: [arc-academic-reasoning-roadmap-RESEARCH]
@@ -47,6 +47,11 @@ upstream: arc-academic-reasoning-roadmap-RESEARCH
 | D-274-4 | 默认关闭（`branches.enabled=false`），开启后受最大分支数与预算约束 |
 | D-274-5 | 合并只复制胜者产物，不合并代码差异，避免多分支冲突 |
 
+**实施（P-274）**：`branches.py` 提供假设解析、分支沙箱（硬链接复用 Stage 1–9 输入）、
+指标读取、按主指标/质量/成本评分与胜者合并；只有到达 Stage 12 的分支可成为胜者，
+否则回退到主路径。`runner.py` 在 Stage 10 前执行一次分支调度并跳过主流程 Stage 10–13；
+`config.py` 新增 `branches.enabled/max_branches/budget_usd/manual_branch` 与三项权重。
+
 ## 5. P-275 推理约束落地
 
 | ID | 决策 |
@@ -62,6 +67,7 @@ upstream: arc-academic-reasoning-roadmap-RESEARCH
 
 ## 6. 非目标
 
-- P-272、P-273 已实施；P-274..P-275 未实施。
+- P-272、P-273、P-274 已实施；P-275 未实施。
 - P-272 只改 Stage 18 评审路径；P-273 只加评审驱动的修订计划与受控回退，其余 Stage 1–23 实现不变。
 - P-273 默认关闭（`review_backflow.enabled=false`），关闭时只写计划、不改变流程。
+- P-274 默认关闭（`branches.enabled=false`），关闭时 Stage 10–13 行为与产物不变。
