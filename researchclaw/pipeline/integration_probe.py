@@ -680,19 +680,61 @@ def _monitor_classes(project, modules):
                 item.name: item for item in node.body
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
-            if "fit_calibration" not in methods or "score" not in methods:
-                continue
-            if (_is_stub_body(methods["fit_calibration"].body)
-                    or _is_stub_body(methods["score"].body)):
+            # P-294: the fit entry point may live on a base class (generated
+            # monitors inherit ``fit`` from BaseDriftMonitor) and may be named
+            # either ``fit_calibration`` or ``fit``.
+            if "score" not in methods:
                 continue
             cls = getattr(module, node.name, None)
-            if isinstance(cls, type):
-                found[node.name] = cls
+            if not isinstance(cls, type):
+                continue
+            if not callable(getattr(cls, "score", None)):
+                continue
+            fit_hook = getattr(cls, "fit_calibration", None) or getattr(
+                cls, "fit", None
+            )
+            if not callable(fit_hook):
+                continue
+            local = [
+                methods[name]
+                for name in ("fit_calibration", "fit", "score")
+                if name in methods
+            ]
+            if any(_is_stub_body(item.body) for item in local):
+                continue
+            found[node.name] = cls
     parents = set()
     for cls in found.values():
         for base in cls.__mro__[1:]:
             parents.add(base.__name__)
     return {name: cls for name, cls in found.items() if name not in parents}
+
+
+def _class_files(project, names):
+    """Return the project files that define any of ``names`` (P-294)."""
+    wanted = set(names)
+    files = []
+    for path in sorted(project.glob("*.py")):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, OSError):
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name in wanted:
+                files.append(path.name)
+                break
+    return files
+
+
+def _fit_hook(monitor):
+    """Return the monitor's calibration entry point (P-294)."""
+    hook = getattr(monitor, "fit_calibration", None)
+    if callable(hook):
+        return hook
+    hook = getattr(monitor, "fit", None)
+    if callable(hook):
+        return hook
+    raise AttributeError("monitor exposes neither fit_calibration() nor fit()")
 
 
 def _check_scores(name, scores, *, repeat=False):
@@ -943,7 +985,7 @@ def _run_entrypoint(project, steps):
     return True, ""
 
 
-def run(project, min_samples, layers="v1"):
+def run(project, min_samples, layers="v1", expected_monitors=None):
     started_all = time.time()
     steps = []
     modules = _load_modules(project)
@@ -1051,6 +1093,24 @@ def run(project, min_samples, layers="v1"):
 
     monitors = _monitor_classes(project, modules)
     if not monitors:
+        # P-294: the blueprint naming monitor classes makes the monitor step
+        # mandatory; a vacuous skip is a false pass.
+        expected = [name for name in (expected_monitors or []) if name]
+        if expected:
+            expected_text = ", ".join(expected[:5])
+            message = (
+                "monitor contract unmet: blueprint declares "
+                f"{expected_text} but none expose score() with "
+                "fit()/fit_calibration()"
+            )
+            steps.append({
+                "step": "monitors",
+                "ok": False,
+                "error": message,
+                "elapsed_sec": 0.0,
+            })
+            files = _class_files(project, expected)
+            return _result(False, "monitors", steps, message, files, started_all)
         steps.append({
             "step": "monitors",
             "ok": True,
@@ -1081,7 +1141,7 @@ def run(project, min_samples, layers="v1"):
             )
         try:
             _inputs = _monitor_inputs(modules, config, ds, model, cls)
-            _call_hook(monitor.fit_calibration, _inputs, model, ds, history)
+            _call_hook(_fit_hook(monitor), _inputs, model, ds, history)
 
             def _sample_scores():
                 if isinstance(_inputs, dict):
@@ -1152,8 +1212,14 @@ def main():
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("--min-samples", type=int, default=64)
     parser.add_argument("--layers", choices=("v1", "v2"), default="v1")
+    parser.add_argument("--expected-monitors", default="")
     args = parser.parse_args()
-    payload = run(args.project_dir.resolve(), args.min_samples, args.layers)
+    expected = [
+        name for name in args.expected_monitors.split(",") if name.strip()
+    ]
+    payload = run(
+        args.project_dir.resolve(), args.min_samples, args.layers, expected
+    )
     print(json.dumps(payload, ensure_ascii=False))
     return 0 if payload["ok"] else 1
 
@@ -1213,6 +1279,7 @@ def _run_probe_once(
     timeout_sec: int = 180,
     min_samples: int = 64,
     layers: str = "v1",
+    expected_monitors: list[str] | None = None,
 ) -> ProbeResult:
     """Run the self-contained probe against *exp_dir*.
 
@@ -1227,16 +1294,21 @@ def _run_probe_once(
         with tempfile.TemporaryDirectory() as tmp_dir:
             script = Path(tmp_dir) / "probe.py"
             script.write_text(PROBE_SCRIPT, encoding="utf-8")
+            command = [
+                sys.executable,
+                str(script),
+                str(exp_dir),
+                "--min-samples",
+                str(min_samples),
+                "--layers",
+                layers,
+            ]
+            if expected_monitors:
+                command.extend(
+                    ["--expected-monitors", ",".join(expected_monitors)]
+                )
             completed = subprocess.run(
-                [
-                    sys.executable,
-                    str(script),
-                    str(exp_dir),
-                    "--min-samples",
-                    str(min_samples),
-                    "--layers",
-                    layers,
-                ],
+                command,
                 cwd=str(exp_dir),
                 capture_output=True,
                 text=True,
@@ -1347,6 +1419,7 @@ def run_probe(
     timeout_sec: int = 180,
     min_samples: int = 64,
     layers: str = "v1",
+    expected_monitors: list[str] | None = None,
 ) -> ProbeResult:
     """Run the probe, retrying once on a non-finite failure (P-241 boundary).
 
@@ -1362,6 +1435,8 @@ def run_probe(
         # Keep the historical call signature for v1 so existing fakes/tests
         # that patch ``_run_probe_once`` do not need a ``layers`` parameter.
         _kwargs["layers"] = layers
+    if expected_monitors:
+        _kwargs["expected_monitors"] = list(expected_monitors)
     result = _run_probe_once(exp_dir, **_kwargs)
     if result.ok or not _is_nonfinite_failure(result):
         return result
