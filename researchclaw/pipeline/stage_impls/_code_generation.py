@@ -192,6 +192,24 @@ def _blueprint_file_names(blueprint: Any) -> set[str]:
     return names
 
 
+def _blueprint_monitor_names(blueprint: Any) -> list[str]:
+    """P-294: monitor classes declared by the blueprint (skip abstract bases)."""
+    entries = (blueprint or {}).get("files") if isinstance(blueprint, dict) else None
+    if not isinstance(entries, list):
+        return []
+    names: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        for cls in entry.get("classes") or []:
+            if not isinstance(cls, dict):
+                continue
+            name = str(cls.get("name") or "")
+            if name.endswith("Monitor") and not name.startswith("Base"):
+                names.append(name)
+    return names
+
+
 def _is_parseable(code: str, name: str = "<generated>") -> bool:
     """B-29/P-268: reject code the compiler cannot accept.
 
@@ -3449,6 +3467,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # Compilation and smoke checks cannot see a function that ends early and
     # implicitly returns None; the probe would only report dataset_none.
     _probe_sources = _experiment_sources(exp_dir, files)
+    _expected_monitors = _blueprint_monitor_names(blueprint_for_symbols)
     _incomplete_entries = check_entry_completeness(_probe_sources)
     if _incomplete_entries:
         _incomplete_reason = "; ".join(_incomplete_entries[:3])
@@ -3472,6 +3491,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
         timeout_sec=180,
         min_samples=config.experiment.probe_min_samples,
         layers=_probe_layers,
+        expected_monitors=_expected_monitors,
     )
     write_probe_report(stage_dir, _probe)
     artifacts.append("integration_probe.json")
@@ -3564,6 +3584,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 timeout_sec=180,
                 min_samples=config.experiment.probe_min_samples,
                 layers=_probe_layers,
+                expected_monitors=_expected_monitors,
             )
             write_probe_report(stage_dir, _probe)
         if getattr(_probe, "layer", "hard_fail") == "hard_fail":

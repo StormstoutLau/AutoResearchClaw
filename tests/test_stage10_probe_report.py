@@ -176,3 +176,25 @@ def test_probe_repair_round_gates_on_status_and_sources() -> None:
     assert _code_generation._next_probe_repair_round(0, ok_probe, {"data.py": ""}, object()) is None
     assert _code_generation._next_probe_repair_round(0, hard, {"data.py": ""}, None) is None
     assert _code_generation._next_probe_repair_round(0, hard, {}, object()) is None
+
+
+def test_blueprint_monitor_names_skips_abstract_base() -> None:
+    blueprint = {
+        "files": [
+            {
+                "name": "methods.py",
+                "classes": [
+                    {"name": "BaseDriftMonitor"},
+                    {"name": "HiddenStateTauKLMonitor"},
+                    {"name": "Config"},
+                ],
+            },
+            {"name": "data.py", "classes": [{"name": "Dataset"}]},
+        ]
+    }
+
+    assert _code_generation._blueprint_monitor_names(blueprint) == [
+        "HiddenStateTauKLMonitor"
+    ]
+    assert _code_generation._blueprint_monitor_names(None) == []
+    assert _code_generation._blueprint_monitor_names({}) == []

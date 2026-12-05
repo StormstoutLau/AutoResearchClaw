@@ -393,6 +393,52 @@ def test_no_monitors_is_ok_and_skips(tmp_path: Path) -> None:
     assert skipped and skipped[0]["skipped"] == "no monitor classes"
 
 
+def test_monitor_inherits_fit_from_base(tmp_path: Path) -> None:
+    monitors = '''
+class BaseMonitor:
+    def __init__(self, config):
+        self.config = config
+
+    def fit(self, model, dataset):
+        self.cal = dataset["X"]
+
+    def score(self, model, dataset):
+        raise NotImplementedError
+
+
+class InheritedFitMonitor(BaseMonitor):
+    def score(self, model, dataset):
+        return dataset["X"][:, 1]
+'''
+    root = _write_project(tmp_path / "exp", monitors=monitors)
+
+    result = run_probe(root)
+
+    assert result.ok, result.error
+    assert any(
+        step["step"] == "monitor:InheritedFitMonitor" for step in result.steps
+    )
+
+
+def test_expected_monitors_without_testable_class_fails(tmp_path: Path) -> None:
+    monitors = '''
+class DeclaredMonitor:
+    def __init__(self, config):
+        self.config = config
+
+    def compute(self, model, dataset):
+        return dataset["X"][:, 0]
+'''
+    root = _write_project(tmp_path / "exp", monitors=monitors)
+
+    result = run_probe(root, expected_monitors=["DeclaredMonitor"])
+
+    assert result.ok is False
+    assert result.failed_step == "monitors"
+    assert "DeclaredMonitor" in result.error
+    assert result.files == ["monitors.py"]
+
+
 def test_project_directory_is_unchanged(tmp_path: Path) -> None:
     root = _write_project(tmp_path / "exp")
     before = _snapshot(root)
