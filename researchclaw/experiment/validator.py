@@ -463,6 +463,123 @@ def validate_parameter_clobber(code: str) -> CodeValidation:
     return result
 
 
+_MAPPING_BASES = frozenset(
+    {
+        "dict",
+        "Mapping",
+        "MutableMapping",
+        "OrderedDict",
+        "defaultdict",
+        "UserDict",
+    }
+)
+
+
+def _class_base_names(cls: ast.ClassDef) -> set[str]:
+    names: set[str] = set()
+    for base in cls.bases:
+        if isinstance(base, ast.Name):
+            names.add(base.id)
+        elif isinstance(base, ast.Attribute):
+            names.add(base.attr)
+        elif isinstance(base, ast.Subscript):
+            inner = base.value
+            if isinstance(inner, ast.Name):
+                names.add(inner.id)
+            elif isinstance(inner, ast.Attribute):
+                names.add(inner.attr)
+    return names
+
+
+def _defines_mapping_protocol(cls: ast.ClassDef) -> bool:
+    methods = {
+        node.name
+        for node in cls.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    return {"__getitem__", "__iter__", "__len__"} <= methods
+
+
+def validate_data_entry_return(code: str) -> CodeValidation:
+    """Flag data-entry functions that return a local non-mapping type (P-293).
+
+    The B-station run (2026-12-05) had ``get_dataset() -> Dataset`` where
+    ``Dataset`` was a local dataclass with attributes but no mapping protocol;
+    the probe calls ``dataset["X"]`` and failed at ``dataset_shape`` only after
+    the previous repair round had succeeded.
+    """
+    result = CodeValidation()
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return result
+
+    classes = {
+        node.name: node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)
+    }
+    mapping_classes = {
+        name
+        for name, cls in classes.items()
+        if (_class_base_names(cls) & _MAPPING_BASES)
+        or _defines_mapping_protocol(cls)
+    }
+
+    def _bad(name: str) -> bool:
+        return bool(name) and name in classes and name not in mapping_classes
+
+    from researchclaw.pipeline.contract_registry import is_data_entry_name
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not is_data_entry_name(node.name):
+            continue
+        returned = ""
+        annotation = node.returns
+        if isinstance(annotation, ast.Name):
+            returned = annotation.id
+        elif isinstance(annotation, ast.Attribute):
+            returned = annotation.attr
+        elif isinstance(annotation, ast.Constant) and isinstance(
+            annotation.value, str
+        ):
+            returned = annotation.value.strip()
+        if not _bad(returned):
+            returned = ""
+            for child in ast.walk(node):
+                if not isinstance(child, ast.Return) or not isinstance(
+                    child.value, ast.Call
+                ):
+                    continue
+                func = child.value.func
+                name = (
+                    func.id
+                    if isinstance(func, ast.Name)
+                    else func.attr
+                    if isinstance(func, ast.Attribute)
+                    else ""
+                )
+                if _bad(name):
+                    returned = name
+                    break
+        if not returned:
+            continue
+        result.issues.append(
+            ValidationIssue(
+                severity="error",
+                category="logic",
+                message=(
+                    f"data entry '{node.name}' returns '{returned}', which is "
+                    "not a dict/Mapping; return a mapping with 'X' and "
+                    "'y_next' keys (the probe reads dataset['X'])"
+                ),
+                line=node.lineno,
+                col=node.col_offset,
+            )
+        )
+    return result
+
+
 def validate_code(
     code: str,
     *,
@@ -475,7 +592,7 @@ def validate_code(
     1. Syntax check (always)
     2. Security scan (unless *skip_security*)
     3. Import availability (unless *skip_imports*)
-    4. Logic checks (P-292: unconditional parameter clobber)
+    4. Logic checks (P-292 parameter clobber, P-293 data-entry return type)
     """
     combined = CodeValidation()
 
@@ -499,6 +616,8 @@ def validate_code(
     # 4. Logic
     logic = validate_parameter_clobber(code)
     combined.issues.extend(logic.issues)
+    entry = validate_data_entry_return(code)
+    combined.issues.extend(entry.issues)
 
     return combined
 

@@ -220,6 +220,68 @@ def reuse(value):
     assert result.errors == []
 
 
+def test_validate_code_flags_data_entry_returning_local_dataclass():
+    code = '''
+from dataclasses import dataclass
+
+
+@dataclass
+class Dataset:
+    X: object
+    y_next: object
+
+
+def get_dataset(config):
+    return Dataset([], [])
+'''
+    result = validate_code(code, skip_imports=True)
+
+    assert result.ok is False
+    assert any(
+        i.category == "logic" and "get_dataset" in i.message for i in result.errors
+    )
+
+
+def test_validate_code_allows_data_entry_mapping_protocol():
+    code = '''
+from dataclasses import dataclass
+from typing import Any, Dict, Mapping
+
+
+@dataclass
+class Dataset(dict):
+    X: Any = None
+    y_next: Any = None
+
+
+class MappingDataset:
+    def __getitem__(self, key):
+        return getattr(self, key)
+
+    def __iter__(self):
+        return iter(("X", "y_next"))
+
+    def __len__(self):
+        return 2
+
+
+def get_dataset(config) -> Dataset:
+    return Dataset()
+
+
+def load_other_dataset(config) -> MappingDataset:
+    return MappingDataset()
+
+
+def build_plain_dataset(config) -> Dict[str, Any]:
+    return {"X": [], "y_next": []}
+'''
+    result = validate_code(code, skip_imports=True)
+
+    assert result.ok is True
+    assert result.errors == []
+
+
 def test_validate_code_short_circuits_after_syntax_error():
     result = validate_code("def bad(:\n    pass")
 

@@ -143,3 +143,36 @@ def test_probe_report_target_prefers_module_on_disk() -> None:
         == "training.py"
     )
     assert _code_generation._probe_report_target(probe, {}) == "models.py"
+
+
+def test_probe_repair_round_budget_allows_second_round() -> None:
+    probe = ProbeResult(
+        ok=False,
+        failed_step="dataset_shape",
+        files=["data.py"],
+        layer="hard_fail",
+    )
+
+    assert (
+        _code_generation._next_probe_repair_round(0, probe, {"data.py": ""}, object())
+        == "data.py"
+    )
+    assert (
+        _code_generation._next_probe_repair_round(1, probe, {"data.py": ""}, object())
+        == "data.py"
+    )
+    assert (
+        _code_generation._next_probe_repair_round(2, probe, {"data.py": ""}, object())
+        is None
+    )
+
+
+def test_probe_repair_round_gates_on_status_and_sources() -> None:
+    hard = ProbeResult(
+        ok=False, failed_step="dataset_shape", files=["data.py"], layer="hard_fail",
+    )
+    ok_probe = ProbeResult(ok=True, files=["data.py"], layer="ok")
+
+    assert _code_generation._next_probe_repair_round(0, ok_probe, {"data.py": ""}, object()) is None
+    assert _code_generation._next_probe_repair_round(0, hard, {"data.py": ""}, None) is None
+    assert _code_generation._next_probe_repair_round(0, hard, {}, object()) is None
