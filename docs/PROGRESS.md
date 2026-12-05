@@ -294,6 +294,7 @@
 | P-290 | Stage 10 失败可诊断性（P0）：DONE/FAILED 均写 `protocol_profile.json`；探针硬失败落盘 `probe_report.json`（目标文件/期望契约/实际签名/错误/traceback 尾部）并写入 gate 锚点与 StageResult evidence。 | T1：probe diagnostics；[spec/arc-stage10-probe-diagnostics/](../spec/arc-stage10-probe-diagnostics/) | done | P0 | 定向 66 passed（新增 3）；executor/guard 235 passed；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-291 | Stage 10 探针修复目标与标量广播（P0）：traceback 内层生成模块前置为修复目标；`size 1 into shape` 错误给出 `np.full` 广播提示。 | T1：probe target；[spec/arc-stage10-probe-target-scalar-broadcast/](../spec/arc-stage10-probe-target-scalar-broadcast/) | done | P0 | 定向 54 passed（新增 2）；B 站真实产物重放取证；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-292 | Stage 10 诊断目标重算与参数覆盖检查（P0）：二次失败按当前 probe 写目标；新增必填参数被常量覆盖的静态检查。 | T1：probe target；[spec/arc-stage10-probe-target-monitor-clobber/](../spec/arc-stage10-probe-target-monitor-clobber/) | done | P0 | 定向 155 passed（新增 4）；B 站重跑取证（monitors.py `value = None`）；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
+| P-293 | Stage 10 数据入口映射与探针修复预算（P0）：拦截返回本地非 Mapping 类的数据入口；探针修复改为最多 2 轮。 | T1：data entry；[spec/arc-stage10-data-entry-mapping-and-probe-rounds/](../spec/arc-stage10-data-entry-mapping-and-probe-rounds/) | done | P0 | 定向 175 passed（新增 4）；B 站重跑取证（`get_dataset -> Dataset`）；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 
 ## 观察项
 

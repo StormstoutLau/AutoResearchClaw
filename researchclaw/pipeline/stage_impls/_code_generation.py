@@ -143,6 +143,26 @@ def _experiment_sources(exp_dir: Path, files: dict[str, str]) -> dict[str, str]:
     return merged
 
 
+# P-293 (D-293-2): one repair round cannot see the failure exposed by its own
+# fix (B station 2026-12-05: data_entry broadcast fixed, dataset_shape
+# mapping surfaced).  Two repair attempts per stage run is the budget.
+PROBE_REPAIR_ROUNDS = 2
+
+
+def _next_probe_repair_round(
+    rounds_done: int, probe: Any, sources: dict[str, str], llm: Any,
+) -> str | None:
+    """Return the next repair target, or ``None`` when no round may run."""
+    if rounds_done >= PROBE_REPAIR_ROUNDS:
+        return None
+    if getattr(probe, "layer", "hard_fail") != "hard_fail":
+        return None
+    if llm is None:
+        return None
+    files = [str(name) for name in (getattr(probe, "files", None) or [])]
+    return next((name for name in files if name in sources), None)
+
+
 def _probe_report_target(probe: Any, sources: dict[str, str]) -> str:
     """P-292: pick the target from the *current* probe, not a stale repair.
 
@@ -3456,14 +3476,45 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     write_probe_report(stage_dir, _probe)
     artifacts.append("integration_probe.json")
     _probe_hard = getattr(_probe, "layer", "hard_fail") == "hard_fail"
+    _probe_rounds = 0
     if _probe_hard:
-        # P-262: repair targets come from disk as well as the in-memory map;
-        # an entrypoint repair may have reduced ``files`` to main.py while the
-        # probe failed in data.py on disk.
-        _probe_target = next(
-            (name for name in _probe.files if name in _probe_sources), None
-        )
-        if llm is not None and _probe_target is not None:
+        # P-293 (D-293-2): a repair can expose the next contract failure
+        # (2026-12-05: data_entry broadcast fixed, dataset_shape mapping
+        # surfaced).  Allow a second round within a fixed budget.
+        while True:
+            # P-262: repair targets come from disk as well as the in-memory map;
+            # an entrypoint repair may have reduced ``files`` to main.py while the
+            # probe failed in data.py on disk.
+            _probe_target = _next_probe_repair_round(
+                _probe_rounds, _probe, _probe_sources, llm,
+            )
+            if _probe_target is None:
+                if getattr(_probe, "layer", "hard_fail") != "hard_fail":
+                    break
+                if _probe_rounds >= PROBE_REPAIR_ROUNDS:
+                    logger.info(
+                        "Stage 10: probe repair budget exhausted after %d "
+                        "round(s)", _probe_rounds,
+                    )
+                elif llm is None:
+                    # P-261: make a skipped repair round visible; otherwise a
+                    # fast stage failure looks like the probe rejected without
+                    # retrying.
+                    logger.warning(
+                        "Stage 10: probe repair skipped — no LLM client available"
+                    )
+                else:
+                    logger.warning(
+                        "Stage 10: probe repair skipped — probe files %s not in "
+                        "experiment sources %s",
+                        _probe.files, sorted(_probe_sources)[:8],
+                    )
+                break
+            _probe_rounds += 1
+            logger.info(
+                "Stage 10: probe repair round %d/%d for %s",
+                _probe_rounds, PROBE_REPAIR_ROUNDS, _probe_target,
+            )
             # P-243 (H-1): the train contract guidance is only added for a
             # missing entry; a runtime exception keeps its own error text.
             _probe_issues = _probe_repair_issues(_probe, _probe_target)
@@ -3494,39 +3545,27 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     "Stage 10: probe repair reply has no block for %s — "
                     "skipping repair", _probe_target,
                 )
-            if _probe_fixed.strip():
-                try:
-                    compile(_probe_fixed, _probe_target, "exec")
-                except SyntaxError as _probe_exc:
-                    logger.warning(
-                        "Stage 10: probe repair for %s did not compile: %s",
-                        _probe_target, _probe_exc,
-                    )
-                else:
-                    files[_probe_target] = _probe_fixed
-                    _probe_sources[_probe_target] = _probe_fixed
-                    _probe_path = exp_dir / _probe_target
-                    _probe_path.parent.mkdir(parents=True, exist_ok=True)
-                    _probe_path.write_text(_probe_fixed, encoding="utf-8")
-                    _probe = run_probe(
-                        exp_dir,
-                        timeout_sec=180,
-                        min_samples=config.experiment.probe_min_samples,
-                        layers=_probe_layers,
-                    )
-                    write_probe_report(stage_dir, _probe)
-        elif llm is None:
-            # P-261: make a skipped repair round visible; otherwise a fast
-            # stage failure looks like the probe rejected without retrying.
-            logger.warning(
-                "Stage 10: probe repair skipped — no LLM client available"
+                break
+            try:
+                compile(_probe_fixed, _probe_target, "exec")
+            except SyntaxError as _probe_exc:
+                logger.warning(
+                    "Stage 10: probe repair for %s did not compile: %s",
+                    _probe_target, _probe_exc,
+                )
+                break
+            files[_probe_target] = _probe_fixed
+            _probe_sources[_probe_target] = _probe_fixed
+            _probe_path = exp_dir / _probe_target
+            _probe_path.parent.mkdir(parents=True, exist_ok=True)
+            _probe_path.write_text(_probe_fixed, encoding="utf-8")
+            _probe = run_probe(
+                exp_dir,
+                timeout_sec=180,
+                min_samples=config.experiment.probe_min_samples,
+                layers=_probe_layers,
             )
-        else:
-            logger.warning(
-                "Stage 10: probe repair skipped — probe files %s not in "
-                "experiment sources %s",
-                _probe.files, sorted(_probe_sources)[:8],
-            )
+            write_probe_report(stage_dir, _probe)
         if getattr(_probe, "layer", "hard_fail") == "hard_fail":
             # P-290 / D-290-2: leave a machine-readable failure record naming
             # the target file, the expected contract and the declared signature
@@ -3552,6 +3591,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 extra={
                     "failed_step": _probe.failed_step,
                     "target": _final_target,
+                    "repair_rounds": _probe_rounds,
                 },
             )
             logger.error(
