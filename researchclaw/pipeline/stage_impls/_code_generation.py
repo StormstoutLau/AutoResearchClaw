@@ -143,6 +143,20 @@ def _experiment_sources(exp_dir: Path, files: dict[str, str]) -> dict[str, str]:
     return merged
 
 
+def _probe_report_target(probe: Any, sources: dict[str, str]) -> str:
+    """P-292: pick the target from the *current* probe, not a stale repair.
+
+    After a probe repair the stage re-runs the probe; a second failure in a
+    different module must not reuse the first round's ``_probe_target``
+    (B station 2026-12-05: monitor failed but diagnostics named ``models.py``).
+    """
+    files = [str(name) for name in (getattr(probe, "files", None) or [])]
+    for name in files:
+        if name in sources:
+            return name
+    return files[0] if files else ""
+
+
 def _blueprint_file_names(blueprint: Any) -> set[str]:
     """Basenames declared by the blueprint (P-227 F-3)."""
     entries = (blueprint or {}).get("files") if isinstance(blueprint, dict) else None
@@ -3517,8 +3531,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             # P-290 / D-290-2: leave a machine-readable failure record naming
             # the target file, the expected contract and the declared signature
             # before the stage returns.
+            _final_target = _probe_report_target(_probe, _probe_sources)
             _probe_report = write_probe_diagnostics(
-                stage_dir, _probe, target=_probe_target or "",
+                stage_dir, _probe, target=_final_target,
             )
             _probe_anchors = ["stage-10/integration_probe.json"]
             if _probe_report is not None:
@@ -3536,7 +3551,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 anchors=_probe_anchors,
                 extra={
                     "failed_step": _probe.failed_step,
-                    "target": _probe_target or "",
+                    "target": _final_target,
                 },
             )
             logger.error(
