@@ -297,6 +297,7 @@
 | P-293 | Stage 10 数据入口映射与探针修复预算（P0）：拦截返回本地非 Mapping 类的数据入口；探针修复改为最多 2 轮。 | T1：data entry；[spec/arc-stage10-data-entry-mapping-and-probe-rounds/](../spec/arc-stage10-data-entry-mapping-and-probe-rounds/) | done | P0 | 定向 175 passed（新增 4）；B 站重跑 Stage 10 通过（5960s）；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-294 | Stage 10 monitor 继承识别与声明必检（P0）：monitor 支持 `fit`/`fit_calibration` 与继承；蓝图声明 monitor 但不可测时判失败，不再静默 skip。 | T1：monitor probe；[spec/arc-stage10-monitor-inheritance-and-declared-monitors/](../spec/arc-stage10-monitor-inheritance-and-declared-monitors/) | done | P0 | 定向 178 passed（新增 3）；B 站证据 7 个 monitor 被跳过；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-295 | ACP 模式专项登记（P1）：落档 ACP 与 HTTP 的七条架构差异、五个风险缺口（会话固定、无用量、json_mode 失效、approve-all/cwd、独立性缺失）与 S-1..S-5 实施拆解；本批零代码。 | T1：ACP 专项；[spec/arc-acp-mode-hardening/](../spec/arc-acp-mode-hardening/) | pending | P1 | 四文档齐全且锚点真实；PROGRESS 登记 pending；五步决策流 5/5；后续实施按 S-1..S-5 分批 |
+| P-296 | Stage 10 本地导入解析（P0）：`from X import Y` 中 X 缺失但 Y 在生成模块中时静态报错；import smoke 对“改名残留”判失败并点名引用文件，第三方缺包仍告警。 | T1：本地导入；[spec/arc-stage10-local-import-resolution/](../spec/arc-stage10-local-import-resolution/) | done | P0 | 定向 9 passed（新增 6）；相关回归 99 passed；B 站证据为 `experiment_config` 三处残留；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 
 ## 观察项
 

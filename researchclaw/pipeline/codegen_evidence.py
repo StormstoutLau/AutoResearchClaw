@@ -661,6 +661,78 @@ def _defined_names(code: str) -> set[str]:
     return names
 
 
+def _top_level_exports(code: str) -> set[str]:
+    """Top-level class/function/assignment names (P-296)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+    return names
+
+
+def import_resolution_issues(files: Mapping[str, str]) -> list[str]:
+    """P-296: report imports of a missing module whose symbol is local.
+
+    Run b/g7-baseline-p294 (2026-12-05) renamed ``config.py`` to
+    ``experiment_config.py`` in prose but three modules kept
+    ``from experiment_config import Config`` and the module was never
+    created, so the probe died at ``import_modules``.  Flag the stale import
+    only when the imported name is defined by another delivered module, so
+    third-party imports stay untouched.
+    """
+    import importlib.util
+    import sys
+
+    delivered = {
+        str(name)[:-3]: code for name, code in files.items()
+        if str(name).endswith(".py") and str(code).strip()
+    }
+    exported = {stem: _top_level_exports(code) for stem, code in delivered.items()}
+    stdlib = set(getattr(sys, "stdlib_module_names", ()))
+    issues: list[str] = []
+    for file_name, code in delivered.items():
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            module = str(node.module or "")
+            if not module or node.level or module in delivered:
+                continue
+            if module.split(".", 1)[0] in stdlib:
+                continue
+            try:
+                if importlib.util.find_spec(module) is not None:
+                    continue
+            except (ImportError, ValueError, AttributeError):
+                pass
+            for alias in node.names:
+                owners = sorted(
+                    stem for stem, names in exported.items()
+                    if stem != file_name and alias.name in names
+                )
+                if not owners:
+                    continue
+                target = owners[0]
+                issues.append(
+                    f"[{file_name}.py] imports '{alias.name}' from missing "
+                    f"module '{module}'; '{alias.name}' is defined in "
+                    f"'{target}.py' — use 'from {target} import {alias.name}'"
+                )
+                break
+    return issues
+
+
 def declared_symbols(
     blueprint: Mapping[str, Any], file_name: str,
 ) -> list[str]:
