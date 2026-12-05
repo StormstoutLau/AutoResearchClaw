@@ -23,6 +23,7 @@ from researchclaw.pipeline.codegen_evidence import (
     declared_symbols,
     evaluate_stage10_evidence,
     file_contract_violations,
+    import_resolution_issues,
     load_blueprint,
     missing_symbols,
     resolve_metric,
@@ -510,8 +511,46 @@ def _smoke_modules(
     ]
     if missing:
         return [f"import failed for delivered module(s): {', '.join(missing)}"], []
+    # P-296: a delivered module may import a *renamed* module that was never
+    # created (``experiment_config`` after ``config.py``).  Treat it as a
+    # failure only when the missing name maps to a delivered module; a
+    # genuinely absent third-party package stays a warning.
+    absent = re.findall(r"No module named '([A-Za-z_][\w.]*)'", detail)
+    for name in dict.fromkeys(absent):
+        root = name.split(".", 1)[0]
+        stem = _local_module_stem(root, modules)
+        if not stem:
+            continue
+        referencing = [
+            fname for fname, code in files.items()
+            if fname.endswith(".py") and re.search(
+                rf"^\s*(?:from\s+{re.escape(root)}\s+import|import\s+{re.escape(root)}\b)",
+                code, re.MULTILINE,
+            )
+        ]
+        if referencing:
+            return [
+                f"import failed: {', '.join(sorted(referencing))} import "
+                f"missing local module '{root}' (delivered module is "
+                f"'{stem}.py')"
+            ], []
     tail = detail.splitlines()[-1] if detail else "unknown import error"
     return [], [f"import smoke warning: {tail[:200]}"]
+
+
+def _local_module_stem(name: str, modules: list[str]) -> str:
+    """P-296: map a missing module name to the delivered stem it renames."""
+    lowered = name.lower()
+    for stem in modules:
+        candidate = stem.lower()
+        if lowered == candidate:
+            return stem
+        for prefix in ("experiment_", "arc_", "project_"):
+            if lowered == prefix + candidate:
+                return stem
+        if lowered.endswith("_" + candidate) or lowered.startswith(candidate + "_"):
+            return stem
+    return ""
 
 
 def _generate_entrypoint(
@@ -2618,6 +2657,10 @@ def _execute_code_generation_impl(
     blueprint_for_symbols = load_blueprint(stage_dir) or {}
     for failure in check_symbol_contract(blueprint_for_symbols, files):
         critical_deep.append(f"[symbols] {failure.detail}")
+    # P-296: a renamed module leaves stale imports behind (b/p294 imported
+    # ``experiment_config`` while only ``config.py`` existed).
+    for failure in import_resolution_issues(files):
+        critical_deep.append(f"[imports] {failure}")
     if critical_deep and llm is not None:
         logger.info(
             "Stage 10: %d critical code issues found — triggering repair cycle",
