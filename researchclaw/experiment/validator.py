@@ -376,6 +376,93 @@ def validate_imports(
     return result
 
 
+# ---------------------------------------------------------------------------
+# Logic checks (P-292)
+# ---------------------------------------------------------------------------
+
+
+def _function_scope_nodes(
+    body: list[ast.stmt],
+) -> list[ast.AST]:
+    """Return nodes of *body* without descending into nested scopes."""
+    nodes: list[ast.AST] = []
+    stack: list[ast.AST] = list(body)
+    while stack:
+        node = stack.pop()
+        nodes.append(node)
+        for child in ast.iter_child_nodes(node):
+            if isinstance(
+                child,
+                (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+            ):
+                continue
+            stack.append(child)
+    return nodes
+
+
+def validate_parameter_clobber(code: str) -> CodeValidation:
+    """Flag required parameters overwritten by a constant before use (P-292).
+
+    The B-station run (2026-12-05) generated ``_as_numpy`` with a stray
+    ``value = None`` as an unconditional statement; every monitor then received
+    ``array([None])``, ``score()`` returned a single zero, and the probe failed
+    with a constant score far away from the defect.  A required parameter that
+    is unconditionally replaced by a literal and then used again is almost
+    always this bug.
+    """
+    result = CodeValidation()
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return result
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        positional = list(node.args.posonlyargs) + list(node.args.args)
+        defaults = len(node.args.defaults)
+        required = positional[: len(positional) - defaults] if defaults else positional
+        if not required:
+            continue
+        required_names = {arg.arg for arg in required}
+        scoped = _function_scope_nodes(node.body)
+        reads: dict[str, list[int]] = {}
+        for child in scoped:
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load):
+                reads.setdefault(child.id, []).append(child.lineno)
+        for stmt in node.body:
+            target: ast.expr | None = None
+            value: ast.expr | None = None
+            if (
+                isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+            ):
+                target, value = stmt.targets[0], stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                target, value = stmt.target, stmt.value
+            if not isinstance(target, ast.Name) or not isinstance(value, ast.Constant):
+                continue
+            if target.id not in required_names:
+                continue
+            if not any(line > stmt.lineno for line in reads.get(target.id, ())):
+                continue
+            result.issues.append(
+                ValidationIssue(
+                    severity="error",
+                    category="logic",
+                    message=(
+                        f"parameter '{target.id}' is unconditionally replaced "
+                        "by a constant and then used again; keep the incoming "
+                        "value and convert/normalise it instead"
+                    ),
+                    line=stmt.lineno,
+                    col=stmt.col_offset,
+                )
+            )
+    return result
+
+
 def validate_code(
     code: str,
     *,
@@ -388,6 +475,7 @@ def validate_code(
     1. Syntax check (always)
     2. Security scan (unless *skip_security*)
     3. Import availability (unless *skip_imports*)
+    4. Logic checks (P-292: unconditional parameter clobber)
     """
     combined = CodeValidation()
 
@@ -407,6 +495,10 @@ def validate_code(
     if not skip_imports:
         imp = validate_imports(code, available=available_packages)
         combined.issues.extend(imp.issues)
+
+    # 4. Logic
+    logic = validate_parameter_clobber(code)
+    combined.issues.extend(logic.issues)
 
     return combined
 

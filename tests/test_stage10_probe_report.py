@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from researchclaw.pipeline.integration_probe import (
+    ProbeResult,
     build_probe_diagnostics,
     run_probe,
     write_probe_diagnostics,
@@ -115,3 +116,30 @@ def test_wrapper_writes_protocol_profile_on_failed_result(
         (stage_dir / "protocol_profile.json").read_text(encoding="utf-8")
     )
     assert "test-model" in profile["models"]
+
+
+def test_probe_report_target_uses_current_probe() -> None:
+    probe = ProbeResult(
+        ok=False,
+        failed_step="monitor:HiddenStateTauKLMonitor",
+        files=["monitors.py"],
+    )
+
+    assert (
+        _code_generation._probe_report_target(probe, {"models.py": "", "monitors.py": ""})
+        == "monitors.py"
+    )
+
+
+def test_probe_report_target_prefers_module_on_disk() -> None:
+    probe = ProbeResult(
+        ok=False,
+        failed_step="train",
+        files=["models.py", "training.py"],
+    )
+
+    assert (
+        _code_generation._probe_report_target(probe, {"training.py": ""})
+        == "training.py"
+    )
+    assert _code_generation._probe_report_target(probe, {}) == "models.py"

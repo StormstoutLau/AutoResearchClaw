@@ -183,6 +183,43 @@ def test_validate_code_combines_security_and_import_issues_in_order():
     )
 
 
+def test_validate_code_flags_unconditional_parameter_clobber():
+    code = '''
+import numpy as np
+
+
+def _as_numpy(value, dtype=np.float64):
+    if value is None:
+        return np.asarray([], dtype=dtype)
+    value = None
+    if value is not None:
+        value = np.asarray(value, dtype=dtype)
+    return np.asarray(value, dtype=dtype)
+'''
+    result = validate_code(code, skip_imports=True)
+
+    assert result.ok is False
+    assert any(i.category == "logic" and "value" in i.message for i in result.errors)
+
+
+def test_validate_code_allows_conditional_reset_and_reassignment():
+    code = '''
+def normalise(value):
+    if value is None:
+        value = 0
+    return value
+
+
+def reuse(value):
+    value = value.astype(float)
+    return value
+'''
+    result = validate_code(code, skip_imports=True)
+
+    assert result.ok is True
+    assert result.errors == []
+
+
 def test_validate_code_short_circuits_after_syntax_error():
     result = validate_code("def bad(:\n    pass")
 
