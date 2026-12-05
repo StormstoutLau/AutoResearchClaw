@@ -296,6 +296,7 @@
 | P-292 | Stage 10 诊断目标重算与参数覆盖检查（P0）：二次失败按当前 probe 写目标；新增必填参数被常量覆盖的静态检查。 | T1：probe target；[spec/arc-stage10-probe-target-monitor-clobber/](../spec/arc-stage10-probe-target-monitor-clobber/) | done | P0 | 定向 155 passed（新增 4）；B 站重跑取证（monitors.py `value = None`）；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-293 | Stage 10 数据入口映射与探针修复预算（P0）：拦截返回本地非 Mapping 类的数据入口；探针修复改为最多 2 轮。 | T1：data entry；[spec/arc-stage10-data-entry-mapping-and-probe-rounds/](../spec/arc-stage10-data-entry-mapping-and-probe-rounds/) | done | P0 | 定向 175 passed（新增 4）；B 站重跑 Stage 10 通过（5960s）；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-294 | Stage 10 monitor 继承识别与声明必检（P0）：monitor 支持 `fit`/`fit_calibration` 与继承；蓝图声明 monitor 但不可测时判失败，不再静默 skip。 | T1：monitor probe；[spec/arc-stage10-monitor-inheritance-and-declared-monitors/](../spec/arc-stage10-monitor-inheritance-and-declared-monitors/) | done | P0 | 定向 178 passed（新增 3）；B 站证据 7 个 monitor 被跳过；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
+| P-295 | ACP 模式专项登记（P1）：落档 ACP 与 HTTP 的七条架构差异、五个风险缺口（会话固定、无用量、json_mode 失效、approve-all/cwd、独立性缺失）与 S-1..S-5 实施拆解；本批零代码。 | T1：ACP 专项；[spec/arc-acp-mode-hardening/](../spec/arc-acp-mode-hardening/) | pending | P1 | 四文档齐全且锚点真实；PROGRESS 登记 pending；五步决策流 5/5；后续实施按 S-1..S-5 分批 |
 
 ## 观察项
 
