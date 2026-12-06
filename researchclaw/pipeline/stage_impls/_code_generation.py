@@ -146,8 +146,10 @@ def _experiment_sources(exp_dir: Path, files: dict[str, str]) -> dict[str, str]:
 
 # P-293 (D-293-2): one repair round cannot see the failure exposed by its own
 # fix (B station 2026-12-05: data_entry broadcast fixed, dataset_shape
-# mapping surfaced).  Two repair attempts per stage run is the budget.
-PROBE_REPAIR_ROUNDS = 2
+# mapping surfaced).  P-298: monitor repairs surfaced one at a time
+# (methods_adjoint.py, then methods_base.py), so the second round still ran
+# out before the real failing monitor; the budget is three now.
+PROBE_REPAIR_ROUNDS = 3
 
 
 def _next_probe_repair_round(

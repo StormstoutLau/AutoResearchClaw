@@ -163,6 +163,10 @@ def test_probe_repair_round_budget_allows_second_round() -> None:
     )
     assert (
         _code_generation._next_probe_repair_round(2, probe, {"data.py": ""}, object())
+        == "data.py"
+    )
+    assert (
+        _code_generation._next_probe_repair_round(3, probe, {"data.py": ""}, object())
         is None
     )
 

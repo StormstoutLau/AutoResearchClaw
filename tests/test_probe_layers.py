@@ -79,6 +79,7 @@ class TestConstantRetry:
         )
         assert (layer, code) == ("soft_warn", "monitor_constant_first")
 
+
     def test_builder_mismatch_is_unknown(self) -> None:
         layer, code = ip._classify_failure(
             "monitor:M",
@@ -114,6 +115,36 @@ class TestConstantRetry:
         result = ip.run_probe(Path("exp"), layers="v1")
         assert result.layer == "hard_fail"
         assert len(calls) == 1
+
+
+class TestProbeRepairRoundsBudget:
+    """P-298: a third target can surface after two successful repairs."""
+
+    def _probe(self) -> ip.ProbeResult:
+        return ip.ProbeResult(
+            ok=False,
+            failed_step="monitor:M",
+            error="M.score() is constant (std=0)",
+            layer="hard_fail",
+            files=["methods_base.py"],
+        )
+
+    def test_third_round_is_allowed(self) -> None:
+        from researchclaw.pipeline.stage_impls import _code_generation as cg
+
+        assert cg.PROBE_REPAIR_ROUNDS == 3
+        target = cg._next_probe_repair_round(
+            2, self._probe(), {"methods_base.py": ""}, object(),
+        )
+        assert target == "methods_base.py"
+
+    def test_budget_still_is_bounded(self) -> None:
+        from researchclaw.pipeline.stage_impls import _code_generation as cg
+
+        target = cg._next_probe_repair_round(
+            3, self._probe(), {"methods_base.py": ""}, object(),
+        )
+        assert target is None
 
 
 def test_probe_report_includes_layer_and_code(tmp_path: Path) -> None:
