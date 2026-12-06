@@ -425,6 +425,91 @@ def _accept_ablation_repair(
 
 
 
+_CURATED_CONTRACT_RULES = (
+    "## Contract rules learned from previous runs (P-301)\n"
+    "- `get_dataset(config)` must return a plain dict with 'X' and 'y_next' "
+    "(never a dataclass or object); every module reads `dataset['X']`.\n"
+    "- Monitor `__init__` must accept `(config, model, dataset)` in that order "
+    "or a compatible subset; derive window/threshold from `config` inside it.\n"
+    "- Monitor `score()` must return a non-constant array: slice windows with "
+    "the absolute time index `t`, never the enumerate counter `i`.\n"
+    "- Never rename a delivered file; import declared modules by their "
+    "declared names (for example `from config import Config`).\n"
+    "- `main.py` must define every symbol the blueprint declares for it, end "
+    "with `if __name__ == \"__main__\": main()` and print the METRIC_DEF line.\n"
+)
+
+
+def _cross_run_contract_rules(run_dir: Path | None) -> str:
+    """P-301: contract rules injected before generation, not after the probe.
+
+    Lessons only reached the legacy single-shot prompt, and a fresh run copies
+    the baseline directory, so the CodeAgent path never saw the previous
+    runs' Stage 10 failures (B station 2026-12-06).
+    """
+    if run_dir is None:
+        return ""
+    recent: list[str] = []
+    seen: set[str] = set()
+    for path in sorted(Path(run_dir).parent.glob("*/evolution/lessons.jsonl")):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines[-20:]:
+            try:
+                entry = json.loads(line)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            if int(entry.get("stage_num", 0) or 0) != 10:
+                continue
+            text = str(entry.get("description") or "").strip()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            recent.append(text[:200])
+    if not recent:
+        return _CURATED_CONTRACT_RULES
+    failures = "\n".join(f"- {item}" for item in recent[-5:])
+    return (
+        _CURATED_CONTRACT_RULES
+        + "\n## Recent Stage 10 failures on this machine\n"
+        + failures
+        + "\n"
+    )
+
+
+def _entrypoint_skeleton(
+    blueprint: dict[str, Any] | None, metric: str,
+) -> str:
+    """P-301: deterministic skeleton every entrypoint reply must contain."""
+    names: list[str] = []
+    if blueprint:
+        for symbol in declared_symbols(blueprint, "main.py"):
+            if (
+                symbol.isidentifier()
+                and symbol != "__main__"
+                and symbol not in names
+            ):
+                names.append(symbol)
+    if not names:
+        names = ["main"]
+    stubs = "\n".join(
+        f"def {name}(...):\n    ...  # implement {name}\n" for name in names
+    )
+    return (
+        "\n## Required skeleton (keep every name and the guard)\n"
+        "```python\n"
+        f"{stubs}\n"
+        'if __name__ == "__main__":\n'
+        "    main()\n"
+        "```\n"
+        f"Before running, print one line starting with `METRIC_DEF: {metric}`.\n"
+    )
+
+
 def _request_repair_response(
     llm: LLMClient, system: str, user: str, *, max_tokens: int,
 ):
@@ -710,6 +795,9 @@ def _generate_entrypoint(
         symbol_contract_block(blueprint, files, limit_files={"main.py"})
         if blueprint else ""
     )
+    # P-301: the reply must contain the declared names and the guard; a
+    # deterministic skeleton keeps the model from dropping them again.
+    contract = (contract or "") + _entrypoint_skeleton(blueprint, metric)
     issues: list[str] | None = None
     for attempt in range(1, max_attempts + 1):
         budget = (
@@ -2354,7 +2442,10 @@ def _execute_code_generation_impl(
             topic=config.research.topic,
             exp_plan=exp_plan,
             metric=metric,
-            pkg_hint=pkg_hint + "\n" + compute_budget + "\n" + extra_guidance,
+            pkg_hint=(
+                pkg_hint + "\n" + compute_budget + "\n" + extra_guidance
+                + "\n" + _cross_run_contract_rules(run_dir)
+            ),
             max_tokens=_code_max_tokens,
         )
         files = _agent_result.files
