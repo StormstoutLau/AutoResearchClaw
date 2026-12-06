@@ -578,6 +578,39 @@ def test_repair_issues_missing_train_entry_requests_contract() -> None:
     assert "Do not modify main.py" in text
 
 
+def test_repair_issues_dataset_shape_mapping_hint() -> None:
+    """P-297: a dataclass dataset must be converted to a plain dict."""
+    result = ProbeResult(
+        ok=False,
+        failed_step="dataset_shape",
+        error=(
+            "AssertionError: dataset must be a mapping, got "
+            "YahooFinanceRegimeDataset"
+        ),
+        steps=[{"step": "dataset_shape", "ok": False}],
+    )
+
+    text = repair_issues(result, "data.py")
+
+    assert "plain dict" in text
+    assert "'y_next'" in text
+    assert "Dataclass" in text
+    assert 'return {"X": ds.X' in text
+
+
+def test_repair_issues_dataset_shape_other_errors_keep_plain_text() -> None:
+    result = ProbeResult(
+        ok=False,
+        failed_step="dataset_shape",
+        error="X must be 2-D, got shape ()",
+        steps=[{"step": "dataset_shape", "ok": False}],
+    )
+
+    text = repair_issues(result, "data.py")
+
+    assert "plain dict" not in text
+
+
 def test_repair_issues_data_entry_requests_dataset_contract() -> None:
     result = ProbeResult(
         ok=False,

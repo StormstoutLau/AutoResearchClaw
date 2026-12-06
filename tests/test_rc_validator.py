@@ -12,6 +12,7 @@ from researchclaw.experiment.validator import (
     auto_fix_unbound_locals,
     check_filename_collisions,
     check_variable_scoping,
+    deep_validate_files,
     extract_imports,
     format_issues_for_llm,
     validate_code,
@@ -494,6 +495,19 @@ def test_filename_collision_multiple_shadows():
     files = {"config.py": "", "logging.py": "", "main.py": ""}
     warnings = check_filename_collisions(files)
     assert len(warnings) == 2
+
+
+def test_filename_collision_declared_file_is_suppressed():
+    """P-297: blueprint-declared files cannot be renamed."""
+    files = {"config.py": "x = 1", "main.py": "print(1)"}
+    warnings = check_filename_collisions(files, declared_files={"config.py"})
+    assert warnings == []
+
+
+def test_deep_validate_skips_shadow_advice_for_declared_file():
+    code = "class Config:\n    seed = 0\n"
+    warnings = deep_validate_files({"config.py": code}, {"config.py"})
+    assert not any("shadows stdlib/pip" in warning for warning in warnings)
 
 
 def test_auto_fix_does_not_clobber_loop_assigned_var():

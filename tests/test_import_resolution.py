@@ -71,3 +71,32 @@ class TestSmokeMissingLocalModule:
         )
         assert failures == []
         assert warnings and "import smoke" in warnings[0]
+
+
+class TestLateWriteImportGuard:
+    """P-297: a late write must not introduce a stale local import."""
+
+    def test_merge_rejects_file_that_introduces_stale_import(self) -> None:
+        original = {
+            "config.py": CONFIG,
+            "main.py": "from config import Config\n\n\ndef main():\n    return 0\n",
+        }
+        merged = _code_generation._merge_repair_files(
+            original, {"main.py": MAIN_STALE},
+        )
+        assert merged == original
+
+    def test_merge_accepts_file_that_fixes_stale_import(self) -> None:
+        fixed = "from config import Config\n\n\ndef main():\n    return Config.seed\n"
+        original = {"config.py": CONFIG, "main.py": MAIN_STALE}
+        merged = _code_generation._merge_repair_files(original, {"main.py": fixed})
+        assert merged["main.py"] == fixed
+
+    def test_new_contract_issues_flags_introduced_import(self) -> None:
+        before = {
+            "config.py": CONFIG,
+            "main.py": "from config import Config\n\n\ndef main():\n    return 0\n",
+        }
+        after = {"config.py": CONFIG, "main.py": MAIN_STALE}
+        problems = _code_generation._new_contract_issues(before, after, None)
+        assert any(problem.startswith("[imports]") for problem in problems)

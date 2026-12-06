@@ -1377,12 +1377,19 @@ def check_undefined_calls(code: str, fname: str = "main.py") -> list[str]:
     return warnings
 
 
-def check_filename_collisions(files: dict[str, str]) -> list[str]:
+def check_filename_collisions(
+    files: dict[str, str], declared_files: set[str] | None = None,
+) -> list[str]:
     """BUG-202: Detect local .py filenames that shadow pip/stdlib packages.
 
     The LLM commonly generates ``config.py``, ``models.py``, etc. which get
     shadowed by pip-installed packages (e.g. ``pip install config``).  The
     result is an import crash at runtime.
+
+    P-297: a blueprint-declared filename cannot be renamed — the pipeline
+    rejects undeclared files and the other modules import the declared name,
+    so following the rename advice lands a half-applied import change.  Those
+    files are skipped here; only undeclared stragglers keep the warning.
     """
     # Filenames (without .py) that are known to collide with pip/stdlib packages.
     _SHADOW_RISK: set[str] = {
@@ -1395,8 +1402,11 @@ def check_filename_collisions(files: dict[str, str]) -> list[str]:
         "string", "tokenize", "token", "email", "calendar",
         "numbers", "operator", "queue", "code", "profile",
     }
+    declared = set(declared_files or ())
     warnings: list[str] = []
     for fname in files:
+        if fname in declared:
+            continue
         stem = fname.removesuffix(".py") if fname.endswith(".py") else None
         if stem and stem in _SHADOW_RISK:
             warnings.append(
@@ -1409,14 +1419,16 @@ def check_filename_collisions(files: dict[str, str]) -> list[str]:
 
 def deep_validate_files(
     files: dict[str, str],
+    declared_files: set[str] | None = None,
 ) -> list[str]:
     """Run all deep quality checks across all experiment files.
 
-    Returns a list of warning strings. Empty = no concerns.
+    ``declared_files`` are blueprint-mandated names; filename-collision advice
+    is suppressed for them (P-297).  Returns a list of warning strings.
     """
     warnings: list[str] = []
     warnings.extend(check_class_quality(files))
-    warnings.extend(check_filename_collisions(files))
+    warnings.extend(check_filename_collisions(files, declared_files))
     for fname, code in files.items():
         if not fname.endswith(".py"):
             continue
