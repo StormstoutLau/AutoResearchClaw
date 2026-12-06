@@ -76,6 +76,27 @@ def test_deterministic_fix_runs_before_model_repair() -> None:
     assert CodeAgent._parses(files["m.py"]) is True
 
 
+def test_deterministic_fix_handles_line_numbered_rows() -> None:
+    """P-304: scoping rows carry a line number (``[models.py:26]``)."""
+    agent = object.__new__(CodeAgent)
+    files = {
+        "models.py": (
+            "def f(c):\n"
+            "    if c:\n"
+            "        x = 1\n"
+            "    return x\n"
+        )
+    }
+
+    applied = agent._apply_deterministic_fixes(
+        files,
+        ["[models.py:26] Variable 'x' is assigned only inside an if-branch"],
+    )
+
+    assert applied >= 1
+    assert "x = None" in files["models.py"]
+
+
 def test_review_edit_cannot_drop_entrypoint_contract() -> None:
     agent = object.__new__(CodeAgent)
     agent._log_event = lambda *args, **kwargs: None
