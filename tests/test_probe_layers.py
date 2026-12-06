@@ -136,7 +136,7 @@ class TestProbeRepairRoundsBudget:
         target = cg._next_probe_repair_round(
             2, self._probe(), {"methods_base.py": ""}, object(),
         )
-        assert target == "methods_base.py"
+        assert target == ["methods_base.py"]
 
     def test_budget_still_is_bounded(self) -> None:
         from researchclaw.pipeline.stage_impls import _code_generation as cg
@@ -144,7 +144,7 @@ class TestProbeRepairRoundsBudget:
         target = cg._next_probe_repair_round(
             3, self._probe(), {"methods_base.py": ""}, object(),
         )
-        assert target is None
+        assert target == []
 
 
 def test_probe_report_includes_layer_and_code(tmp_path: Path) -> None:

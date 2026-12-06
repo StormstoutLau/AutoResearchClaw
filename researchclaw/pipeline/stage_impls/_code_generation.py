@@ -64,7 +64,7 @@ from researchclaw.pipeline.entrypoint_contract import (
 )
 from researchclaw.pipeline.integration_probe import (
     check_entry_completeness,
-    repair_issues as _probe_repair_issues,
+    repair_issues_for_target as _probe_repair_issues_for_target,
     run_probe,
     write_probe_diagnostics,
     write_probe_report,
@@ -155,16 +155,24 @@ PROBE_REPAIR_ROUNDS = 3
 
 def _next_probe_repair_round(
     rounds_done: int, probe: Any, sources: dict[str, str], llm: Any,
-) -> str | None:
-    """Return the next repair target, or ``None`` when no round may run."""
+) -> list[str]:
+    """P-300: every file this round must repair, or ``[]`` when none may run.
+
+    The probe now reports all monitor failures at once, so one round repairs
+    every failing file instead of discovering them one probe run at a time.
+    """
     if rounds_done >= PROBE_REPAIR_ROUNDS:
-        return None
+        return []
     if getattr(probe, "layer", "hard_fail") != "hard_fail":
-        return None
+        return []
     if llm is None:
-        return None
+        return []
     files = [str(name) for name in (getattr(probe, "files", None) or [])]
-    return next((name for name in files if name in sources), None)
+    targets: list[str] = []
+    for name in files:
+        if name in sources and name not in targets:
+            targets.append(name)
+    return targets
 
 
 def _probe_report_target(probe: Any, sources: dict[str, str]) -> str:
@@ -420,17 +428,72 @@ def _accept_ablation_repair(
 def _request_repair_response(
     llm: LLMClient, system: str, user: str, *, max_tokens: int,
 ):
-    """B-28: repair/fix calls retry once when the model output is truncated."""
+    """B-28: repair/fix calls continue a truncated reply.
+
+    P-300: resending the same prompt produced the same truncation (run S and
+    p297 both lost a round that way).  The continuation keeps the partial
+    reply and asks the model to finish it.
+    """
     resp = _chat_with_prompt(llm, system, user, max_tokens=max_tokens)
     truncated = bool(getattr(resp, "truncated", False)) or (
         getattr(resp, "finish_reason", "") == "length"
     )
     if truncated:
-        logger.warning("Stage 10 repair: response truncated — retrying with 32768")
-        resp = _chat_with_prompt(
-            llm, system, user, max_tokens=max(32768, int(max_tokens)),
+        logger.warning(
+            "Stage 10 repair: response truncated — continuing from %d chars",
+            len(str(getattr(resp, "content", "") or "")),
         )
+        resp, truncated = _continue_truncated(
+            llm, system, user, resp, max_tokens=max(32768, int(max_tokens)),
+        )
+        if truncated:
+            logger.warning("Stage 10 repair: continuation still truncated")
     return resp
+
+
+def _probe_block_edit_repair(
+    llm: LLMClient,
+    pm: PromptManager,
+    name: str,
+    source: str,
+    issues_text: str,
+) -> str | None:
+    """P-300: repair a large file with ``@@EDIT``/``@@INSERT`` blocks only.
+
+    Whole-file probe repairs of a 20 KB module truncated at 32 768 tokens and
+    burned the round (B station 2026-12-06).  A block reply is proportional
+    to the fix and leaves every untouched byte alone.
+    """
+    prompt = (
+        f"The file `{name}` is large. Do NOT rewrite it.\n\n"
+        f"## Issues to fix in `{name}`\n{issues_text}\n\n"
+        f"## Current `{name}`\n```filename:{name}\n{source}\n```\n\n"
+        "## Protocol\n"
+        "Emit only edit blocks, one per change:\n"
+        f"@@EDIT {name}\n---OLD---\n<exact existing lines>\n---NEW---\n"
+        "<replacement lines>\n@@END\n"
+        f"@@INSERT {name} after=<top-level definition name>\n---NEW---\n"
+        "<new definition lines>\n@@END\n"
+        "Copy the OLD block verbatim from the file above and keep every other "
+        "line unchanged. Output no prose and no whole-file block."
+    )
+    try:
+        resp = _chat_with_prompt(
+            llm, pm.system("code_generation"), prompt, max_tokens=8192,
+        )
+        specs = patch_edit.parse_edit_reply(resp.content)
+        result = patch_edit.apply_edits(source, specs, file_name=name)
+    except patch_edit.PatchError as exc:
+        logger.warning(
+            "Stage 10: block-edit probe repair for %s failed: %s", name, exc,
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001 - a protocol problem must not end the round
+        logger.warning(
+            "Stage 10: block-edit probe repair for %s errored: %s", name, exc,
+        )
+        return None
+    return result.text
 
 
 def _probe_repair_code(content: str, target: str) -> str:
@@ -3645,10 +3708,10 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             # P-262: repair targets come from disk as well as the in-memory map;
             # an entrypoint repair may have reduced ``files`` to main.py while the
             # probe failed in data.py on disk.
-            _probe_target = _next_probe_repair_round(
+            _probe_targets = _next_probe_repair_round(
                 _probe_rounds, _probe, _probe_sources, llm,
             )
-            if _probe_target is None:
+            if not _probe_targets:
                 if getattr(_probe, "layer", "hard_fail") != "hard_fail":
                     break
                 if _probe_rounds >= PROBE_REPAIR_ROUNDS:
@@ -3673,68 +3736,85 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             _probe_rounds += 1
             logger.info(
                 "Stage 10: probe repair round %d/%d for %s",
-                _probe_rounds, PROBE_REPAIR_ROUNDS, _probe_target,
+                _probe_rounds, PROBE_REPAIR_ROUNDS, ", ".join(_probe_targets),
             )
-            # P-243 (H-1): the train contract guidance is only added for a
-            # missing entry; a runtime exception keeps its own error text.
-            _probe_issues = _probe_repair_issues(_probe, _probe_target)
             _probe_ctx = "\n\n".join(
                 f"```filename:{_name}\n{_code}\n```"
                 for _name, _code in _probe_sources.items()
             )
-            _probe_prompt = _pm.sub_prompt(
-                "code_repair",
-                fname=_probe_target,
-                issues_text=_probe_issues,
-                all_files_ctx=_probe_ctx,
-            )
-            # P-243 (H-2): whole-file repairs can truncate; reuse the B-28
-            # retry (escalates to 32768) instead of a bare chat call.
-            _probe_resp = _request_repair_response(
-                llm, _probe_prompt.system, _probe_prompt.user,
-                max_tokens=_code_max_tokens,
-            )
-            # P-243 (H-4): never fall back to an arbitrary first fence — an
-            # ambiguous reply skips this repair round rather than corrupting
-            # the target file.
-            _probe_fixed = _probe_repair_code(
-                _probe_resp.content, _probe_target,
-            )
-            if not _probe_fixed:
-                logger.warning(
-                    "Stage 10: probe repair reply has no block for %s — "
-                    "skipping repair", _probe_target,
+            # P-300: one round repairs every failing file the probe reported.
+            _probe_repaired = 0
+            for _probe_target in _probe_targets:
+                # P-243 (H-1): the train contract guidance is only added for a
+                # missing entry; a runtime exception keeps its own error text.
+                _probe_issues = _probe_repair_issues_for_target(
+                    _probe, _probe_target,
                 )
-                break
-            try:
-                compile(_probe_fixed, _probe_target, "exec")
-            except SyntaxError as _probe_exc:
-                logger.warning(
-                    "Stage 10: probe repair for %s did not compile: %s",
-                    _probe_target, _probe_exc,
+                _probe_source = _probe_sources.get(_probe_target, "")
+                _probe_fixed = ""
+                if _is_large_file(_probe_source):
+                    # P-300 (S3): a large file is patched, never rewritten.
+                    _probe_fixed = _probe_block_edit_repair(
+                        llm, _pm, _probe_target, _probe_source, _probe_issues,
+                    ) or ""
+                if not _probe_fixed:
+                    _probe_prompt = _pm.sub_prompt(
+                        "code_repair",
+                        fname=_probe_target,
+                        issues_text=_probe_issues,
+                        all_files_ctx=_probe_ctx,
+                    )
+                    _probe_resp = _request_repair_response(
+                        llm, _probe_prompt.system, _probe_prompt.user,
+                        max_tokens=_code_max_tokens,
+                    )
+                    # P-243 (H-4): never fall back to an arbitrary first fence —
+                    # an ambiguous reply skips this file rather than corrupting
+                    # it.
+                    _probe_fixed = _probe_repair_code(
+                        _probe_resp.content, _probe_target,
+                    )
+                if not _probe_fixed:
+                    logger.warning(
+                        "Stage 10: probe repair produced no usable change for "
+                        "%s — skipping this file", _probe_target,
+                    )
+                    continue
+                try:
+                    compile(_probe_fixed, _probe_target, "exec")
+                except SyntaxError as _probe_exc:
+                    logger.warning(
+                        "Stage 10: probe repair for %s did not compile: %s",
+                        _probe_target, _probe_exc,
+                    )
+                    continue
+                # P-299: a probe repair must not introduce a contract
+                # regression (p296: the repaired data.py went back to returning
+                # a local dataclass, and the next probe failed at
+                # dataset_shape).
+                _probe_candidate = {
+                    **_probe_sources, _probe_target: _probe_fixed,
+                }
+                _probe_regressions = _introduced_import_issues(
+                    _probe_sources, _probe_candidate,
+                ) + _introduced_data_entry_issues(
+                    _probe_sources, _probe_candidate,
                 )
+                if _probe_regressions:
+                    logger.warning(
+                        "Stage 10: probe repair for %s rejected — introduced "
+                        "contract regression: %s", _probe_target,
+                        "; ".join(_probe_regressions[:2]),
+                    )
+                    continue
+                files[_probe_target] = _probe_fixed
+                _probe_sources[_probe_target] = _probe_fixed
+                _probe_path = exp_dir / _probe_target
+                _probe_path.parent.mkdir(parents=True, exist_ok=True)
+                _probe_path.write_text(_probe_fixed, encoding="utf-8")
+                _probe_repaired += 1
+            if not _probe_repaired:
                 break
-            # P-299: a probe repair must not introduce a contract regression
-            # (p296: the repaired data.py went back to returning a local
-            # dataclass, and the next probe failed at dataset_shape).
-            _probe_candidate = {**_probe_sources, _probe_target: _probe_fixed}
-            _probe_regressions = _introduced_import_issues(
-                _probe_sources, _probe_candidate,
-            ) + _introduced_data_entry_issues(
-                _probe_sources, _probe_candidate,
-            )
-            if _probe_regressions:
-                logger.warning(
-                    "Stage 10: probe repair for %s rejected — introduced "
-                    "contract regression: %s", _probe_target,
-                    "; ".join(_probe_regressions[:2]),
-                )
-                break
-            files[_probe_target] = _probe_fixed
-            _probe_sources[_probe_target] = _probe_fixed
-            _probe_path = exp_dir / _probe_target
-            _probe_path.parent.mkdir(parents=True, exist_ok=True)
-            _probe_path.write_text(_probe_fixed, encoding="utf-8")
             _probe = run_probe(
                 exp_dir,
                 timeout_sec=180,
