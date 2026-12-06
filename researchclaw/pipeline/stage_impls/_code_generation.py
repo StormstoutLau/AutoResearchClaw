@@ -627,6 +627,101 @@ def _probe_block_edit_repair(
     return result.text
 
 
+def _probe_symbols_for_target(probe: Any, target: str) -> list[str]:
+    """P-311: the symbol a probe failure names inside *target*, if any."""
+    files = [str(name) for name in (getattr(probe, "files", None) or [])]
+    if target not in files:
+        return []
+    failing_file = str(getattr(probe, "target", "") or "")
+    if failing_file and failing_file != target:
+        return []
+    code = str(getattr(probe, "code", "") or "")
+    _prefix, _, symbol = code.partition(":")
+    symbol = symbol.strip()
+    return [symbol] if symbol.isidentifier() else []
+
+
+def _replace_symbol(source: str, symbol: str, replacement: str) -> str | None:
+    """P-311: swap one top-level definition, leaving every other line intact."""
+    try:
+        tree = ast.parse(str(source or ""))
+        new_tree = ast.parse(str(replacement or ""))
+    except SyntaxError:
+        return None
+    defined = {
+        node.name
+        for node in new_tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    if symbol not in defined:
+        return None
+    target_node = next(
+        (
+            node
+            for node in tree.body
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == symbol
+        ),
+        None,
+    )
+    if target_node is None:
+        return None
+    start = min(
+        [target_node.lineno]
+        + [decorator.lineno for decorator in getattr(target_node, "decorator_list", [])]
+    )
+    lines = str(source).splitlines(keepends=True)
+    merged = (
+        "".join(lines[: start - 1])
+        + str(replacement).rstrip("\n")
+        + "\n"
+        + "".join(lines[target_node.end_lineno:])
+    )
+    if not _is_parseable(merged):
+        return None
+    return merged
+
+
+def _probe_symbol_repair(
+    llm: LLMClient,
+    pm: PromptManager,
+    name: str,
+    source: str,
+    symbol: str,
+    issues_text: str,
+) -> str | None:
+    """P-311: repair one definition of a large file instead of the whole file.
+
+    p304: a 600-line ``monitors.py`` exhausted all three probe rounds because
+    every whole-file reply truncated (3548→4113 chars).  One class fits one
+    reply, and the splice is validated by ``compile``.
+    """
+    _prompt = pm.sub_prompt(
+        "code_repair",
+        fname=name,
+        issues_text=issues_text,
+        all_files_ctx="",
+    )
+    user = (
+        f"Rewrite ONLY the top-level definition `{symbol}` in `{name}`.\n"
+        "Output exactly one ```python block containing the complete "
+        "definition (decorators included).\n"
+        "Do not output imports, other definitions, or prose.\n\n"
+        f"## Failure\n{issues_text}\n"
+    )
+    try:
+        resp = _request_repair_response(
+            llm, _prompt.system, user, max_tokens=16384,
+        )
+    except Exception:  # noqa: BLE001 - fall back to the whole-file path
+        logger.debug("probe symbol repair request failed", exc_info=True)
+        return None
+    block = _extract_code_block(resp.content)
+    if not block:
+        return None
+    return _replace_symbol(source, symbol, block)
+
+
 def _probe_repair_code(content: str, target: str) -> str:
     """P-243 (H-4): accept only the block named for *target*.
 
@@ -4124,6 +4219,22 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     _probe_fixed = _probe_block_edit_repair(
                         llm, _pm, _probe_target, _probe_source, _probe_issues,
                     ) or ""
+                if not _probe_fixed:
+                    # P-311: a single failing definition fits one reply even
+                    # when the file itself does not.
+                    for _probe_symbol in _probe_symbols_for_target(
+                        _probe, _probe_target,
+                    ):
+                        _probe_fixed = _probe_symbol_repair(
+                            llm, _pm, _probe_target, _probe_source,
+                            _probe_symbol, _probe_issues,
+                        ) or ""
+                        if _probe_fixed:
+                            logger.info(
+                                "Stage 10: probe repair for %s replaced "
+                                "`%s` only", _probe_target, _probe_symbol,
+                            )
+                            break
                 if not _probe_fixed:
                     _probe_issues_text = _probe_issues
                     _probe_lessons = _run_lessons_summary(run_dir)
