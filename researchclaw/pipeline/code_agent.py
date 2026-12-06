@@ -59,6 +59,7 @@ from researchclaw.pipeline.codegen_evidence import (
     symbol_contract_block,
 )
 from researchclaw.pipeline.repair_trace import record as _record_repair_trace
+from researchclaw.evolution import record_stage_lesson
 from researchclaw.pipeline.repair_budget import (
     DEFAULT_NO_PROGRESS_ROUNDS,
     RepairBudget,
@@ -2080,6 +2081,27 @@ class CodeAgent:
             )
             for c in critical:
                 self._log_event(f"  CRITICAL: {c}")
+
+            # P-306 (B-1/B-2): record the structured failure now; repair
+            # rounds read this summary instead of repeating the same defect.
+            _gate = ""
+            for _c in critical:
+                _gate_match = re.match(r"\[([a-z_]+)\]", str(_c))
+                if _gate_match:
+                    _gate = _gate_match.group(1)
+                    break
+            try:
+                record_stage_lesson(
+                    self._stage_dir.parent,
+                    stage_num=10,
+                    status="hard_validation_failed",
+                    error="; ".join(str(_c) for _c in critical)[:600],
+                    gate=_gate or "hard_validation",
+                    repair_action="deterministic_then_llm",
+                    source_files=sorted(self._critical_files(critical)),
+                )
+            except Exception:
+                logger.debug("stage-10 lesson recording failed", exc_info=True)
 
             # P-303 (M1): the deterministic fixer already exists; run it before
             # spending a model repair round on what a codemod can resolve.

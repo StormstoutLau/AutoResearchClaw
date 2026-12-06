@@ -13,7 +13,11 @@ from pathlib import Path
 
 from researchclaw.adapters import AdapterBundle
 from researchclaw.config import RCConfig
-from researchclaw.evolution import EvolutionStore, extract_lessons
+from researchclaw.evolution import (
+    EvolutionStore,
+    extract_lessons,
+    record_stage_lesson,
+)
 from researchclaw.knowledge.base import write_stage_to_kb
 from researchclaw.pipeline.executor import StageResult, execute_stage
 from researchclaw.pipeline.branches import (
@@ -1129,8 +1133,29 @@ def execute_pipeline(
                 prefix, stage.name, elapsed, err,
             )
             print(f"{prefix} {stage.name} — FAILED ({elapsed:.1f}s) — {err}")
+            # P-306 (B-1): a failed or aborted stage must still leave a lesson.
+            try:
+                record_stage_lesson(
+                    run_dir,
+                    stage_num=int(stage),
+                    status="failed",
+                    error=str(err),
+                    repair_action="stage_failed",
+                )
+            except Exception:  # never let bookkeeping fail the pipeline
+                logger.debug("lesson recording failed", exc_info=True)
         elif result.status == StageStatus.BLOCKED_APPROVAL:
             print(f"{prefix} {stage.name} — blocked (awaiting approval)")
+            try:
+                record_stage_lesson(
+                    run_dir,
+                    stage_num=int(stage),
+                    status="blocked",
+                    error=str(result.error or "blocked awaiting approval"),
+                    repair_action="await_approval",
+                )
+            except Exception:
+                logger.debug("lesson recording failed", exc_info=True)
         elif result.status == StageStatus.PAUSED:
             err = result.error or "paused"
             print(f"{prefix} {stage.name} -- PAUSED ({elapsed:.1f}s) -- {err}")

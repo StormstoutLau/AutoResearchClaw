@@ -482,6 +482,50 @@ def _cross_run_contract_rules(run_dir: Path | None) -> str:
     )
 
 
+def _run_lessons_summary(run_dir: Path | None) -> str:
+    """P-306 (B-3): this run's own Stage 10 lessons, for repair prompts.
+
+    ``_cross_run_contract_rules`` only sees sibling runs.  Once a run has
+    recorded a hard-validation failure, its repair rounds should see it too,
+    otherwise the same defect is rediscovered every round.
+    """
+    if run_dir is None:
+        return ""
+    path = Path(run_dir) / "evolution" / "lessons.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    entries: list[str] = []
+    seen: set[str] = set()
+    for line in lines[-20:]:
+        try:
+            entry = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if int(entry.get("stage_num", 0) or 0) != 10:
+            continue
+        text = str(entry.get("description") or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        gate = str(entry.get("gate") or "")
+        files = entry.get("files") or []
+        where = ", ".join(str(f) for f in files[:3]) if isinstance(files, list) else ""
+        label = f"[{gate}] " if gate else ""
+        suffix = f" ({where})" if where else ""
+        entries.append(f"- {label}{text[:160]}{suffix}")
+    if not entries:
+        return ""
+    return (
+        "## This run's recorded Stage 10 failures (avoid repeating them)\n"
+        + "\n".join(entries[-5:])
+        + "\n"
+    )
+
+
 def _entrypoint_skeleton(
     blueprint: dict[str, Any] | None, metric: str,
 ) -> str:
@@ -2645,6 +2689,9 @@ def _execute_code_generation_impl(
             all_files_ctx = "\n\n".join(
                 f"```filename:{f}\n{c}\n```" for f, c in files.items()
             )
+            _run_lessons = _run_lessons_summary(run_dir)
+            if _run_lessons:
+                issues_text = f"{issues_text}\n\n{_run_lessons}"
             rp = _pm.sub_prompt(
                 "code_repair",
                 fname=fname,
@@ -3855,10 +3902,16 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         llm, _pm, _probe_target, _probe_source, _probe_issues,
                     ) or ""
                 if not _probe_fixed:
+                    _probe_issues_text = _probe_issues
+                    _probe_lessons = _run_lessons_summary(run_dir)
+                    if _probe_lessons:
+                        _probe_issues_text = (
+                            f"{_probe_issues_text}\n\n{_probe_lessons}"
+                        )
                     _probe_prompt = _pm.sub_prompt(
                         "code_repair",
                         fname=_probe_target,
-                        issues_text=_probe_issues,
+                        issues_text=_probe_issues_text,
                         all_files_ctx=_probe_ctx,
                     )
                     _probe_resp = _request_repair_response(
