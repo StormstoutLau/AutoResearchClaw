@@ -313,6 +313,7 @@
 | P-309 | Stage 10 离线依赖证据（P1）：从 site-packages AST 抽取计划中已安装包的版本、Summary 与函数签名，注入 CodeAgent 提示（覆盖 A-5，A-6 的网络部分延后）。 | T1：依赖证据；[spec/arc-stage10-dependency-evidence/](../spec/arc-stage10-dependency-evidence/) | done | P1 | 定向 5 passed（新增 5）；相关回归 143 passed；不 import 被检查模块、无网络调用；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-310 | 工具调用与 MCP 入站基础设施（P0）：文本协议有界工具循环（轮数/调用数双上限、失败显式回灌）；`external_servers` 接线（连接、列工具、派发）；本批不接入流水线主路径（覆盖 A-1..A-4 的基础层）。 | T1：工具调用；[spec/arc-stage10-tool-calling-inbound-mcp/](../spec/arc-stage10-tool-calling-inbound-mcp/) | done | P0 | 定向 9 passed（新增 9）；相关回归 63 passed；不修改 `LLMClient` 签名、无新增依赖；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-311 | 探针修复按定义切片（P0）：从 `probe.code` 取失败符号，仅替换目标文件中的同名顶层定义（AST 行范围、含装饰器），块编辑失败后启用（覆盖 p304 的 600 行 `monitors.py` 三轮截断耗尽）。 | T1：探针修复；[spec/arc-stage10-probe-symbol-repair/](../spec/arc-stage10-probe-symbol-repair/) | done | P0 | 定向 3 passed（新增 3）；相关回归 173 passed；B 站证据为 p304 01:30–01:45 三轮 `response truncated` 后预算耗尽；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
+| P-312 | 调研证据契约与机械校验（P1）：新增 `research_evidence.json` 形态（claims/sources/degradations）与 `validate_evidence`；代码检索后落盘 T3 证据并记录降级；本批写盘+告警、不阻断（覆盖 A-7 的校验层）。 | T1：证据门禁；[spec/arc-stage10-research-evidence-gate/](../spec/arc-stage10-research-evidence-gate/) | done | P1 | 定向 8 passed（新增 8）；相关回归 199 passed；空证据 fail-closed、缺 T1/来源/日期可报；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 
 ## 观察项
 
