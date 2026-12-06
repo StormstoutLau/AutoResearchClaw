@@ -1170,3 +1170,96 @@ def write_evidence_report(stage_dir: Path, report: EvidenceReport) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+def call_site_issues(files: Mapping[str, str]) -> list[str]:
+    """P-303 (M3): calls that cannot bind to a local function definition.
+
+    ``signature_mismatches`` compares the blueprint's declared signature with
+    the implementation; it never looks at how another module *calls* that
+    function (p301: ``_inject_regime_shift`` was called with five positional
+    arguments while the definition accepted four).  This check is
+    intentionally high-precision: it reports only definite ``TypeError`` cases
+    — too many positional arguments, or a keyword name the definition cannot
+    accept — and skips anything involving ``*args`` / ``**kwargs``.
+    """
+    trees: dict[str, ast.Module] = {}
+    for name, code in files.items():
+        if not str(name).endswith(".py") or not str(code).strip():
+            continue
+        try:
+            trees[str(name)] = ast.parse(str(code))
+        except SyntaxError:
+            continue
+
+    definitions: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for name, tree in trees.items():
+        stem = name[:-3]
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                definitions[(stem, node.name)] = node
+
+    issues: list[str] = []
+    for name, tree in trees.items():
+        stem = name[:-3]
+        from_imports: dict[str, tuple[str, str]] = {}
+        module_aliases: dict[str, str] = {}
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                source = node.module.rsplit(".", 1)[-1]
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    from_imports[alias.asname or alias.name] = (source, alias.name)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    source = alias.name.rsplit(".", 1)[-1]
+                    module_aliases[alias.asname or alias.name] = source
+
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            target: tuple[str, str] | None = None
+            if isinstance(call.func, ast.Name):
+                target = from_imports.get(call.func.id)
+            elif isinstance(call.func, ast.Attribute) and isinstance(
+                call.func.value, ast.Name
+            ):
+                source = module_aliases.get(call.func.value.id)
+                if source:
+                    target = (source, call.func.attr)
+            if target is None or target not in definitions:
+                continue
+            definition = definitions[target]
+            args = definition.args
+            if args.vararg is not None:
+                continue
+            positional = list(args.posonlyargs) + list(args.args)
+            if any(isinstance(arg, ast.Starred) for arg in call.args):
+                continue
+            if any(keyword.arg is None for keyword in call.keywords):
+                continue
+            if len(call.args) > len(positional):
+                issues.append(
+                    f"[{name}] {target[1]}() called with {len(call.args)} "
+                    f"positional argument(s) but '{target[0]}.py' defines "
+                    f"{len(positional)}"
+                )
+                continue
+            if args.kwarg is None:
+                accepted = {arg.arg for arg in positional}
+                accepted |= {arg.arg for arg in args.kwonlyargs}
+                unknown = sorted(
+                    {
+                        keyword.arg
+                        for keyword in call.keywords
+                        if keyword.arg and keyword.arg not in accepted
+                    }
+                )
+                if unknown:
+                    issues.append(
+                        f"[{name}] {target[1]}() passes unknown keyword(s) "
+                        f"{', '.join(unknown)}; '{target[0]}.py' accepts "
+                        f"{', '.join(sorted(accepted)) or 'none'}"
+                    )
+    return issues

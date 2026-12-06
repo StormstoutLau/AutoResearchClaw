@@ -189,3 +189,47 @@ Claude Code 的检索 = `WebSearch`（服务端搜索）+ `WebFetch`（抓 URL �
 | P4 | GitHub token | 可选，仅提升限流与代码搜索 |
 
 结论：token 可以先不配；先修「查询生成为什么产出 0 结果」，再决定是否引入 web search。
+
+## 8. 追加分析（2026-12-06）：内部一致性失败的文献与社区证据
+
+### 8.1 核心判断
+
+p300 / p301 的四类失败不是「模型不会写代码」，而是三个机制缺口：
+
+1. 检测到了，但修复手段选错：`UnboundLocalError` 已有检测（`validator.py:1079`）和确定性修复（`validator.py:1122`），但自动修复在 `_code_generation.py:2840` 才执行，而 CodeAgent 在 `code_agent.py:2254` 就已把它判为 CRITICAL 交给 LLM。
+2. 编辑接口与模型能力不匹配：弱模型做 `@@EDIT` 块编辑失败率高，却用它修小函数。
+3. 契约检查只覆盖「声明 vs 实现」，不覆盖「调用点 vs 实现」；入口不变量在后期重写后没有重放。
+
+### 8.2 学术证据
+
+| 文献 | 结论 | 对应失败 |
+|---|---|---|
+| Huang et al., ICLR 2024, arXiv:2310.01798 | 无外部反馈时自我纠错无效甚至变差 | 修复引入新缺陷 |
+| Olausson et al., ICLR 2024, arXiv:2306.09896 | 计入成本后自修复收益小且不稳定 | 修复轮空转 |
+| Chen et al., ICLR 2024, arXiv:2304.05128 | 执行反馈带来最多 +12% | 需外部诊断 |
+| Chow et al., ICSE 2024, DOI:10.1145/3597503.3639184（PyTy） | 静态类型错误修复 85.4%，结果可由检查器验证 | UnboundLocal / 签名漂移 |
+| Spracklen et al., USENIX Security 2025, arXiv:2406.10279 | 开源模型 21.7% 包名不存在 | 必须机械校验 |
+| Xia et al., arXiv:2407.01489（Agentless） | 定位→修复→验证三段式优于复杂 agent | 修复流程设计 |
+| Ding et al., NeurIPS 2023, arXiv:2310.11248（CrossCodeEval） | 缺跨文件上下文时跨文件补全显著失败 | 跨模块签名漂移 |
+| Ugare et al., arXiv:2403.01632（SynCode） | 约束解码把语法错误减少 96% | 块编辑语法错误 |
+| Laban et al., arXiv:2505.06120 | 多轮对话平均性能下降 39% | 37 次调用后越修越坏 |
+
+空白：没有文献直接研究「多阶段流水线入口守卫丢失」；最接近 Lost in the Middle（TACL 2024, arXiv:2307.03172）。
+
+### 8.3 社区工程证据
+
+- Aider 基准：same model 下 whole file 首轮 46%，diff 30%（GPT-3.5）；udiff 61%、architect 85%（GPT-4 Turbo）。→ 块编辑不是普适更优，弱模型整文件更稳。
+- SWE-agent（arXiv:2405.15793）：编辑后立即 lint，失败不落盘并回灌。
+- Cline：checkpoint 可恢复到编辑前；OpenHands：`MAX_ITERATIONS` + `stuck_detection`。
+- pylint `E0601` 流敏感可查分支未赋值；pyright `reportPossiblyUnboundVariable` 正对「分支可能未赋值」；ruff `F821` 只查从未定义的名字，抓不到该场景。
+- mypy 对无注解函数体默认不检查（需 `--check-untyped-defs`），因此生成代码的签名漂移必须用 AST 调用点检查。
+
+### 8.4 解决方案（P-303）
+
+| 机制 | 内容 | 依据 |
+|---|---|---|
+| M1 确定性修复前置 | 检测到 scoping 问题后先跑 `auto_fix_unbound_locals` 再复检，仍失败才交给 LLM | PyTy、Chen 2023 |
+| M4 入口不变量重放 | Review/深修合并时，若旧 `main.py` 合法而新文件破坏契约，则保留旧文件并记录拒绝 | Agentless |
+| M3 调用点契约检查 | AST 扫描本模块 `from x import f` / `import x` 调用，只报确定性 TypeError（位置参数过多、未知关键字） | CrossCodeEval、PyTy |
+
+M2（编辑格式分级）与 M5（修复元规则）列为后续批次。
