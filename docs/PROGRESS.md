@@ -310,6 +310,7 @@
 | P-306 | Stage 10 失败即落结构化 lessons（P1）：failed/blocked 在失败点写盘；新增 files/symbol/gate/repair_action 字段；CodeAgent 修复提示注入本 run 摘要（覆盖 B-1..B-3）。 | T1：错误学习；[spec/arc-stage10-structured-lessons/](../spec/arc-stage10-structured-lessons/) | done | P1 | 定向 6 passed（新增 6）；相关回归 295 passed；旧 lessons 行保持可解析；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-307 | Stage 10 被拒修复的恢复路径（P0）：入口候选被拒后用补丁旧文件/合成驱动确定性恢复并复检契约；大文件符号修复失败后按符号切片重试（覆盖 C-3）。 | T1：修复恢复；[spec/arc-stage10-repair-recovery-paths/](../spec/arc-stage10-repair-recovery-paths/) | done | P0 | 定向 5 passed（新增 5）；相关回归 249 passed；B 站证据为 p304 入口候选被拒后保留无效 `main.py`、`data.py` 符号修复 `truncated_after_escalation`；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-308 | Stage 10 修复元规则与编辑格式分级（P1）：同一诊断不重复请求（`repair_stalled`）；修复后 error 增加则回滚（`repair_rolled_back`）；小文件（≤120 行）不切换块编辑（覆盖 C-1、C-2）。 | T1：修复元规则；[spec/arc-stage10-repair-meta-rules/](../spec/arc-stage10-repair-meta-rules/) | done | P1 | 定向 3 passed（新增 3）；相关回归 369 passed；B 站证据为 p301 `block_syntax` 连续拒绝、p303 同批 CRITICAL 多轮重复；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
+| P-309 | Stage 10 离线依赖证据（P1）：从 site-packages AST 抽取计划中已安装包的版本、Summary 与函数签名，注入 CodeAgent 提示（覆盖 A-5，A-6 的网络部分延后）。 | T1：依赖证据；[spec/arc-stage10-dependency-evidence/](../spec/arc-stage10-dependency-evidence/) | done | P1 | 定向 5 passed（新增 5）；相关回归 143 passed；不 import 被检查模块、无网络调用；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 
 ## 观察项
 

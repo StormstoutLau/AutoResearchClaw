@@ -70,6 +70,7 @@ from researchclaw.pipeline.integration_probe import (
     write_probe_diagnostics,
     write_probe_report,
 )
+from researchclaw.agents.dependency_evidence import build_dependency_evidence
 from researchclaw.llm import build_reviewer_llm
 from researchclaw.pipeline.metric_scan import (
     has_hard_findings as _metric_hard_findings,
@@ -2653,6 +2654,11 @@ def _execute_code_generation_impl(
             domain_profile=_domain_profile,
             code_search_result=_code_search_result,
         )
+        # P-309: signatures of installed packages named in the plan, so the
+        # generator cannot misremember an API that is already on disk.
+        _dep_evidence = build_dependency_evidence(
+            f"{config.research.topic}\n{exp_plan}"
+        )
         _agent_result = _agent.generate(
             topic=config.research.topic,
             exp_plan=exp_plan,
@@ -2660,6 +2666,7 @@ def _execute_code_generation_impl(
             pkg_hint=(
                 pkg_hint + "\n" + compute_budget + "\n" + extra_guidance
                 + "\n" + _cross_run_contract_rules(run_dir)
+                + ("\n" + _dep_evidence if _dep_evidence else "")
             ),
             max_tokens=_code_max_tokens,
         )
