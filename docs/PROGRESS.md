@@ -311,6 +311,7 @@
 | P-307 | Stage 10 被拒修复的恢复路径（P0）：入口候选被拒后用补丁旧文件/合成驱动确定性恢复并复检契约；大文件符号修复失败后按符号切片重试（覆盖 C-3）。 | T1：修复恢复；[spec/arc-stage10-repair-recovery-paths/](../spec/arc-stage10-repair-recovery-paths/) | done | P0 | 定向 5 passed（新增 5）；相关回归 249 passed；B 站证据为 p304 入口候选被拒后保留无效 `main.py`、`data.py` 符号修复 `truncated_after_escalation`；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-308 | Stage 10 修复元规则与编辑格式分级（P1）：同一诊断不重复请求（`repair_stalled`）；修复后 error 增加则回滚（`repair_rolled_back`）；小文件（≤120 行）不切换块编辑（覆盖 C-1、C-2）。 | T1：修复元规则；[spec/arc-stage10-repair-meta-rules/](../spec/arc-stage10-repair-meta-rules/) | done | P1 | 定向 3 passed（新增 3）；相关回归 369 passed；B 站证据为 p301 `block_syntax` 连续拒绝、p303 同批 CRITICAL 多轮重复；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-309 | Stage 10 离线依赖证据（P1）：从 site-packages AST 抽取计划中已安装包的版本、Summary 与函数签名，注入 CodeAgent 提示（覆盖 A-5，A-6 的网络部分延后）。 | T1：依赖证据；[spec/arc-stage10-dependency-evidence/](../spec/arc-stage10-dependency-evidence/) | done | P1 | 定向 5 passed（新增 5）；相关回归 143 passed；不 import 被检查模块、无网络调用；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
+| P-310 | 工具调用与 MCP 入站基础设施（P0）：文本协议有界工具循环（轮数/调用数双上限、失败显式回灌）；`external_servers` 接线（连接、列工具、派发）；本批不接入流水线主路径（覆盖 A-1..A-4 的基础层）。 | T1：工具调用；[spec/arc-stage10-tool-calling-inbound-mcp/](../spec/arc-stage10-tool-calling-inbound-mcp/) | done | P0 | 定向 9 passed（新增 9）；相关回归 63 passed；不修改 `LLMClient` 签名、无新增依赖；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 
 ## 观察项
 
