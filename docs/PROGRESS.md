@@ -300,6 +300,7 @@
 | P-296 | Stage 10 本地导入解析（P0）：`from X import Y` 中 X 缺失但 Y 在生成模块中时静态报错；import smoke 对“改名残留”判失败并点名引用文件，第三方缺包仍告警。 | T1：本地导入；[spec/arc-stage10-local-import-resolution/](../spec/arc-stage10-local-import-resolution/) | done | P0 | 定向 9 passed（新增 6）；相关回归 99 passed；B 站证据为 `experiment_config` 三处残留；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-297 | Stage 10 晚写导入守卫（P0）：蓝图文件禁止改名建议；晚写合并引入陈旧本地导入时逐文件拒绝，深度修复下一轮可见；`dataset_shape` 非 mapping 修复给出 dict 契约。 | T1：晚写导入；[spec/arc-stage10-late-write-import-guard/](../spec/arc-stage10-late-write-import-guard/) | done | P0 | 定向 154 passed（新增 7）；相关回归 408 passed；B 站证据为 p296-r2 `data.py` 半改名；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 | P-298 | Stage 10 monitor 常数分数修复（P0）：`score() is constant` 给出绝对时间下标修复指令；探针修复预算 2 → 3。 | T1：monitor 常数分；[spec/arc-stage10-monitor-constant-score-repair/](../spec/arc-stage10-monitor-constant-score-repair/) | done | P0 | 定向 66 passed（新增 3、更新 1）；相关回归 417 passed；B 站证据为 p297 `HiddenStateTauKLMonitor` std=0 且修复预算耗尽；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
+| P-299 | Stage 10 晚写契约门（P0）：数据入口返回契约接入合并门、探针修复写盘门、候选门与生成后修复轮，晚写不得重新破坏 `get_dataset -> dict`。 | T1：晚写契约；[spec/arc-stage10-late-write-contract-gate/](../spec/arc-stage10-late-write-contract-gate/) | done | P0 | 定向 117 passed（新增 5）；相关回归 442 passed；B 站证据为 p292/p296 两次 `dataset must be a mapping`（其中 p296 由探针修复写回）；dc/step-gate/verify-anchor/backflow/step_enforce/console/repo-stats/pre-commit 全绿 |
 
 ## 观察项
 

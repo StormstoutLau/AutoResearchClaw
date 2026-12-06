@@ -15,6 +15,7 @@ from researchclaw.experiment.validator import (
     CodeValidation,
     format_issues_for_llm,
     validate_code,
+    validate_data_entry_return,
 )
 from researchclaw.llm.client import LLMClient
 from researchclaw.pipeline._domain import _detect_domain
@@ -317,6 +318,33 @@ def _extract_valid_repair_files(
     return accepted
 
 
+def _data_entry_return_issues(files: dict[str, str]) -> list[str]:
+    """P-299: data entries that return a local non-mapping type.
+
+    ``validate_data_entry_return`` only needs the source, so this gate works
+    for every write — including probe repairs, which previously bypassed it
+    and re-introduced a dataclass dataset (B station 2026-12-06).
+    """
+    issues: list[str] = []
+    for name, code in sorted(files.items()):
+        if not name.endswith(".py") or not str(code).strip():
+            continue
+        for issue in validate_data_entry_return(code).issues:
+            issues.append(f"{name}: {issue.message}")
+    return issues
+
+
+def _introduced_data_entry_issues(
+    before: dict[str, str], after: dict[str, str],
+) -> list[str]:
+    """P-299: data-entry return problems that only exist in *after*."""
+    known = set(_data_entry_return_issues(before))
+    return [
+        issue for issue in _data_entry_return_issues(after)
+        if issue not in known
+    ]
+
+
 def _introduced_import_issues(
     before: dict[str, str], after: dict[str, str],
 ) -> list[str]:
@@ -341,15 +369,18 @@ def _merge_repair_files(
 
     P-297: a repaired file that introduces an unresolved local import is
     rejected individually, so one bad block cannot poison the project.
+    P-299: the same per-file rejection now covers a data entry that starts
+    returning a local non-mapping type.
     """
     merged = dict(original)
     for name, code in repaired.items():
         candidate = {**merged, name: code}
         introduced = _introduced_import_issues(merged, candidate)
+        introduced += _introduced_data_entry_issues(merged, candidate)
         if introduced:
             logger.warning(
-                "Stage 10 repair: rejected %s — introduced stale import: %s",
-                name, "; ".join(introduced[:2]),
+                "Stage 10 repair: rejected %s — introduced contract "
+                "regression: %s", name, "; ".join(introduced[:2]),
             )
             continue
         merged[name] = code
@@ -498,6 +529,10 @@ def _new_contract_issues(
     # P-297: reject a candidate write that introduces a stale local import.
     for issue in _introduced_import_issues(before, after):
         problems.append(f"[imports] {issue}")
+    # P-299: reject a candidate write that breaks the data-entry return
+    # contract (the probe would fail at dataset_shape hours later).
+    for issue in _introduced_data_entry_issues(before, after):
+        problems.append(f"[data_entry] {issue}")
     return problems
 
 
@@ -2701,6 +2736,10 @@ def _execute_code_generation_impl(
     # ``experiment_config`` while only ``config.py`` existed).
     for failure in import_resolution_issues(files):
         critical_deep.append(f"[imports] {failure}")
+    # P-299: a data entry returning a local dataclass only fails at the probe
+    # (dataset_shape); surface it here so a repair round runs first.
+    for failure in _data_entry_return_issues(files):
+        critical_deep.append(f"[data_entry] {failure}")
     if critical_deep and llm is not None:
         logger.info(
             "Stage 10: %d critical code issues found — triggering repair cycle",
@@ -2828,15 +2867,19 @@ def _execute_code_generation_impl(
                     _issues.append(f"[symbols] {failure.detail}")
                 # P-297: a late write can leave an unresolved local import.
                 # Re-check after the merge so the next round sees it instead
-                # of leaving it to the final smoke gate.
-                _import_issues = [
+                # of leaving it to the final smoke gate.  P-299 adds the
+                # data-entry return contract to the same re-check.
+                _late_issues = [
                     f"[imports] {failure}"
                     for failure in import_resolution_issues(files)
+                ] + [
+                    f"[data_entry] {failure}"
+                    for failure in _data_entry_return_issues(files)
                 ]
-                _issues.extend(_import_issues)
+                _issues.extend(_late_issues)
                 if not _issues:
                     break
-                if fixed == 0 and not _import_issues:
+                if fixed == 0 and not _late_issues:
                     break
             except Exception as exc:
                 logger.debug("Deep repair failed: %s", exc)
@@ -3669,6 +3712,22 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 logger.warning(
                     "Stage 10: probe repair for %s did not compile: %s",
                     _probe_target, _probe_exc,
+                )
+                break
+            # P-299: a probe repair must not introduce a contract regression
+            # (p296: the repaired data.py went back to returning a local
+            # dataclass, and the next probe failed at dataset_shape).
+            _probe_candidate = {**_probe_sources, _probe_target: _probe_fixed}
+            _probe_regressions = _introduced_import_issues(
+                _probe_sources, _probe_candidate,
+            ) + _introduced_data_entry_issues(
+                _probe_sources, _probe_candidate,
+            )
+            if _probe_regressions:
+                logger.warning(
+                    "Stage 10: probe repair for %s rejected — introduced "
+                    "contract regression: %s", _probe_target,
+                    "; ".join(_probe_regressions[:2]),
                 )
                 break
             files[_probe_target] = _probe_fixed
