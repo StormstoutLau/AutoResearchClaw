@@ -315,12 +315,42 @@ def _extract_valid_repair_files(
     return accepted
 
 
+def _introduced_import_issues(
+    before: dict[str, str], after: dict[str, str],
+) -> list[str]:
+    """P-297: stale imports that only exist in *after*.
+
+    A late write must not add ``from X import Y`` while ``X`` is missing and
+    ``Y`` lives in another generated module: the pipeline only accepts declared
+    files, so the model cannot deliver the renamed module and a later round
+    would see a half-applied rename (B station 2026-12-06).
+    """
+    known = set(import_resolution_issues(before))
+    return [
+        issue for issue in import_resolution_issues(after)
+        if issue not in known
+    ]
+
+
 def _merge_repair_files(
     original: dict[str, str], repaired: dict[str, str],
 ) -> dict[str, str]:
-    """B-28: merge repaired files; never drop files the model did not return."""
+    """B-28: merge repaired files; never drop files the model did not return.
+
+    P-297: a repaired file that introduces an unresolved local import is
+    rejected individually, so one bad block cannot poison the project.
+    """
     merged = dict(original)
-    merged.update(repaired)
+    for name, code in repaired.items():
+        candidate = {**merged, name: code}
+        introduced = _introduced_import_issues(merged, candidate)
+        if introduced:
+            logger.warning(
+                "Stage 10 repair: rejected %s — introduced stale import: %s",
+                name, "; ".join(introduced[:2]),
+            )
+            continue
+        merged[name] = code
     return merged
 
 
@@ -463,6 +493,9 @@ def _new_contract_issues(
                 problems.append(
                     f"symbol contract: {name} loses {', '.join(lost[:6])}"
                 )
+    # P-297: reject a candidate write that introduces a stale local import.
+    for issue in _introduced_import_issues(before, after):
+        problems.append(f"[imports] {issue}")
     return problems
 
 
@@ -2640,7 +2673,13 @@ def _execute_code_generation_impl(
                 logger.warning("Stage 10 code quality: [%s] %s", fname, w)
 
     # --- P1.1+P1.2: Deep quality analysis (class quality, scoping, API) ---
-    deep_warnings = deep_validate_files(files)
+    # P-297: declared filenames are a blueprint contract; they must never be
+    # advised to rename (the pipeline rejects undeclared files).
+    blueprint_for_symbols = load_blueprint(stage_dir) or {}
+    deep_warnings = deep_validate_files(
+        files,
+        declared_files=_blueprint_file_names(blueprint_for_symbols),
+    )
     # P-262: a syntactically valid data module can still be truncated before
     # its return; make that a critical deep issue so the repair cycle rewrites
     # the file instead of letting the probe report an opaque dataset_none.
@@ -2654,7 +2693,6 @@ def _execute_code_generation_impl(
     # P-227 (F-2): check the symbol contract here instead of waiting for the
     # exit gate.  Run L attempt 2 lost 7 of 9 data.py symbols during repair
     # and only failed 153 minutes later at blueprint_symbols_missing.
-    blueprint_for_symbols = load_blueprint(stage_dir) or {}
     for failure in check_symbol_contract(blueprint_for_symbols, files):
         critical_deep.append(f"[symbols] {failure.detail}")
     # P-296: a renamed module leaves stale imports behind (b/p294 imported
@@ -2709,9 +2747,10 @@ def _execute_code_generation_impl(
                 f"attention weights, halve hidden dimensions, remove a loss term)\n"
                 f"- KD: teacher must be frozen, add projection layers if teacher_dim != "
                 f"student_dim, use temperature T=4 for soft targets\n"
-                f"- FILENAME COLLISIONS: If a file like config.py shadows a pip/stdlib "
-                f"package, rename it (e.g., config.py → experiment_config.py) and update "
-                f"ALL imports referencing it\n\n"
+                f"- FILENAME COLLISIONS: never rename a delivered file; the "
+                f"filenames are part of the blueprint contract and new files "
+                f"are rejected. Keep the declared name and fix the import "
+                f"(e.g. `from config import Config`), never a half-rename\n\n"
                 f"Current code:\n{all_code_ctx}\n"
             )
             try:
@@ -2760,7 +2799,10 @@ def _execute_code_generation_impl(
                     len(repaired), len(files) - len(repaired),
                 )
                 # Re-check after repair
-                deep_warnings_after = deep_validate_files(files)
+                deep_warnings_after = deep_validate_files(
+                    files,
+                    declared_files=_blueprint_file_names(blueprint_for_symbols),
+                )
                 deep_warnings_after.extend(check_entry_completeness(files))
                 fixed, remaining = _deep_repair_counts(
                     _baseline, deep_warnings_after,
@@ -2782,7 +2824,17 @@ def _execute_code_generation_impl(
                     blueprint_for_symbols, files,
                 ):
                     _issues.append(f"[symbols] {failure.detail}")
-                if not _issues or fixed == 0:
+                # P-297: a late write can leave an unresolved local import.
+                # Re-check after the merge so the next round sees it instead
+                # of leaving it to the final smoke gate.
+                _import_issues = [
+                    f"[imports] {failure}"
+                    for failure in import_resolution_issues(files)
+                ]
+                _issues.extend(_import_issues)
+                if not _issues:
+                    break
+                if fixed == 0 and not _import_issues:
                     break
             except Exception as exc:
                 logger.debug("Deep repair failed: %s", exc)

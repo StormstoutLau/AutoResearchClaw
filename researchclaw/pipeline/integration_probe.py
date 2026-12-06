@@ -241,6 +241,24 @@ def repair_issues(result: ProbeResult, target: str) -> str:
             "returns the dataset mapping."
         )
     elif (
+        result.failed_step == "dataset_shape"
+        and "must be a mapping" in result.error
+    ):
+        # P-297: generated data modules sometimes return a dataclass instance.
+        # The blueprint declares ``get_dataset(config) -> dict`` and every
+        # caller indexes ``dataset["X"]``, so the repair must return a plain
+        # mapping instead of an object with the same attributes.
+        issues += (
+            "\n\nThe white-listed data entry returned a non-mapping object. "
+            "`get_dataset(config)` must return a plain dict with `'X'` "
+            "(2-D, T>=64 rows), `'y_next'` (length T) and optional boolean "
+            "`'cal_mask'`/`'test_mask'`. Dataclass/namedtuple instances are "
+            "rejected even when they carry those attributes, and downstream "
+            "modules read `dataset[\"X\"]`/`dataset[\"y_next\"]`. Keep an "
+            "internal dataclass if useful, but convert at the boundary: "
+            "`return {\"X\": ds.X, \"y_next\": ds.y_next, ...}`."
+        )
+    elif (
         result.failed_step == "train"
         and result.error.startswith(MISSING_TRAIN_ENTRY)
     ):
