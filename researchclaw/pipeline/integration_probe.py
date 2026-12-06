@@ -309,6 +309,24 @@ def repair_issues(result: ProbeResult, target: str) -> str:
             "instead of filling it with zeros; a constant zero series is also "
             "rejected."
         )
+    elif (
+        str(result.failed_step or "").startswith("monitor:")
+        and "is constant" in result.error
+    ):
+        # P-298: a monitor that walks the test split with
+        # ``for i, t in enumerate(test_idx)`` and slices with ``i`` reads the
+        # calibration region instead of the test window, so every score is the
+        # baseline and the array has std=0 (B station 2026-12-06,
+        # HiddenStateTauKLMonitor).  Name the index confusion explicitly.
+        issues += (
+            "\n\nMonitor score() is constant (std=0) on the test split. Check "
+            "any window slice inside the test loop: slicing with the enumerate "
+            "counter (`delta_test[i - w + 1 : i + 1]`) reads the calibration "
+            "region when `i` restarts at 0, so every KL equals the baseline. "
+            "Slice with the absolute time index instead "
+            "(`delta_test[t - w + 1 : t + 1]`). Fill 0.0 only for the warm-up "
+            "steps and make sure the post-warm-up scores vary."
+        )
     if "cannot reshape array of size 1 into shape" in result.error:
         # P-291 / D-291-2: `np.log(np.expm1(2.0)).reshape(hidden_dim)` treats a
         # scalar as if it were a vector.  Name the broadcast form explicitly so

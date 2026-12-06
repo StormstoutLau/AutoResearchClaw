@@ -611,6 +611,25 @@ def test_repair_issues_dataset_shape_other_errors_keep_plain_text() -> None:
     assert "plain dict" not in text
 
 
+def test_repair_issues_monitor_constant_score_hint() -> None:
+    """P-298: name the enumerate-index slice bug behind std=0."""
+    result = ProbeResult(
+        ok=False,
+        failed_step="monitor:HiddenStateTauKLMonitor",
+        error=(
+            "AssertionError: HiddenStateTauKLMonitor.score() is constant "
+            "(std=0)"
+        ),
+        steps=[{"step": "monitor:HiddenStateTauKLMonitor", "ok": False}],
+    )
+
+    text = repair_issues(result, "methods_base.py")
+
+    assert "absolute time index" in text
+    assert "delta_test[t - w + 1 : t + 1]" in text
+    assert "calibration region" in text
+
+
 def test_repair_issues_data_entry_requests_dataset_contract() -> None:
     result = ProbeResult(
         ok=False,
