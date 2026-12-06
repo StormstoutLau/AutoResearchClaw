@@ -2739,6 +2739,33 @@ def _execute_code_generation_impl(
         except Exception:  # noqa: BLE001
             logger.debug("Domain detection unavailable", exc_info=True)
 
+        # P-312: record and mechanically check the evidence behind the search.
+        if _code_search_result is not None:
+            try:
+                from datetime import date as _date
+
+                from researchclaw.pipeline.research_evidence import (
+                    evidence_from_code_search,
+                    write_evidence,
+                )
+
+                _evidence = evidence_from_code_search(
+                    _code_search_result, today=_date.today().isoformat(),
+                )
+                _evidence_issues = write_evidence(
+                    stage_dir / "research_evidence.json", _evidence,
+                )
+                if _evidence_issues:
+                    logger.warning(
+                        "Stage 10: research evidence has %d issue(s): %s",
+                        len(_evidence_issues),
+                        "; ".join(_evidence_issues[:3]),
+                    )
+                else:
+                    logger.info("Stage 10: research evidence written")
+            except Exception:  # noqa: BLE001 - evidence must not break generation
+                logger.debug("Research evidence write failed", exc_info=True)
+
         _agent = _CodeAgent(
             llm=llm,
             prompts=_pm,
