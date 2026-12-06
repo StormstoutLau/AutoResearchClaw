@@ -244,23 +244,33 @@ class TestRepairMerge:
         )
         assert accepted == {}
 
-    def test_truncated_repair_retries_with_32768(self, monkeypatch) -> None:
+    def test_truncated_repair_continues_instead_of_resending(
+        self, monkeypatch,
+    ) -> None:
+        """P-300: a truncated reply is continued, not re-requested."""
         calls: list[int] = []
 
         def fake_chat(llm, system, user, **kwargs):  # noqa: ANN001, ANN002, ANN003
             calls.append(int(kwargs["max_tokens"]))
-            if len(calls) == 1:
-                return _resp(
-                    "```filename:main.py\nprint(1)\n", truncated=True,
-                )
-            return _resp("```filename:main.py\nprint(1)\n```\n")
+            return _resp(
+                "```filename:main.py\nprint(1)\n", truncated=True,
+            )
+
+        def fake_continuation(llm, system, prompt, partial, **kwargs):  # noqa: ANN001, ANN002, ANN003
+            calls.append(int(kwargs["max_tokens"]))
+            assert "print(1)" in partial
+            return _resp("```\n")
 
         monkeypatch.setattr(_code_generation, "_chat_with_prompt", fake_chat)
+        monkeypatch.setattr(
+            _code_generation, "_chat_continuation", fake_continuation,
+        )
         resp = _request_repair_response(
             object(), "", "", max_tokens=8192,
         )
         assert calls == [8192, 32768]
         assert not resp.truncated
+        assert "print(1)" in resp.content
 
 
 class TestBlockedReportCounts:

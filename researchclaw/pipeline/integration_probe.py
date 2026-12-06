@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -48,6 +48,9 @@ class ProbeResult:
     # that enable ``layers="v2"`` gate on ``layer == "hard_fail"`` instead.
     layer: str = "unknown"  # hard_fail / soft_warn / unknown / ok
     code: str = ""
+    # P-300: every contract failure found in one probe run.  ``failed_step`` /
+    # ``error`` stay the first failure so existing callers keep working.
+    failures: list[dict] = field(default_factory=list)
 
 
 # P-250 (W4): optional dependencies that may be absent on a worker.  A
@@ -352,6 +355,42 @@ def repair_issues(result: ProbeResult, target: str) -> str:
     return issues
 
 
+def repair_issues_for_target(result: ProbeResult, target: str) -> str:
+    """P-300: issue text for one target when the probe reported many failures.
+
+    The probe now collects every monitor failure in one run; each repair
+    request still targets one file, so the issue text must describe that
+    file's failure (step, error, traceback) instead of the first one.
+    """
+    matches = [
+        item for item in (result.failures or [])
+        if target in (item.get("files") or [])
+    ]
+    if not matches:
+        return repair_issues(result, target)
+    first = matches[0]
+    step = str(first.get("step") or result.failed_step or "")
+    sub = replace(
+        result,
+        failed_step=step,
+        error=str(first.get("error") or ""),
+        files=[target],
+        steps=[
+            item for item in result.steps
+            if str(item.get("step")) == step
+        ],
+    )
+    return repair_issues(sub, target)
+
+
+def repair_issues_all(result: ProbeResult, targets: list[str]) -> str:
+    """P-300: issue text for every target, joined for logs and diagnostics."""
+    return "\n\n".join(
+        f"### {name}\n{repair_issues_for_target(result, name)}"
+        for name in targets
+    )
+
+
 
 _PROBE_CONTRACT_HEADER = (
     "# P-284: generated from researchclaw.pipeline.contract_registry\n"
@@ -395,13 +434,14 @@ def _elapsed(started):
     return round(time.time() - started, 4)
 
 
-def _result(ok, failed_step, steps, error, files, started):
+def _result(ok, failed_step, steps, error, files, started, failures=None):
     return {
         "ok": ok,
         "failed_step": failed_step,
         "error": error or "",
         "steps": steps,
         "files": files or [],
+        "failures": failures or [],
         "elapsed_sec": round(time.time() - started, 3),
     }
 
@@ -1155,6 +1195,7 @@ def run(project, min_samples, layers="v1", expected_monitors=None):
         })
         return _result(True, None, steps, "", [], started_all)
 
+    monitor_failures = []
     for cls_name, cls in monitors.items():
         started = time.time()
         try:
@@ -1162,19 +1203,23 @@ def run(project, min_samples, layers="v1", expected_monitors=None):
         except _ConstructorMismatch as exc:
             _fail(steps, "monitor:" + cls_name, started, exc)
             files = [f for f in (_module_file(cls),) if f]
-            return _result(
-                False, "monitor:" + cls_name, steps, str(exc),
-                files, started_all,
-            )
+            monitor_failures.append({
+                "step": "monitor:" + cls_name,
+                "error": str(exc),
+                "files": files,
+            })
+            continue
         except Exception as exc:
             # The documented shape bound but the constructor raised: keep its
             # own error text (P-244 H-8).
             _fail(steps, "monitor:" + cls_name, started, exc)
             files = [f for f in (_module_file(cls),) if f]
-            return _result(
-                False, "monitor:" + cls_name, steps,
-                f"{type(exc).__name__}: {exc}", files, started_all,
-            )
+            monitor_failures.append({
+                "step": "monitor:" + cls_name,
+                "error": f"{type(exc).__name__}: {exc}",
+                "files": files,
+            })
+            continue
         try:
             _inputs = _monitor_inputs(modules, config, ds, model, cls)
             _call_hook(_fit_hook(monitor), _inputs, model, ds, history)
@@ -1211,28 +1256,51 @@ def run(project, min_samples, layers="v1", expected_monitors=None):
                 except Exception as repeat_error:
                     _fail(steps, "monitor:" + cls_name, started, repeat_error)
                     files = [f for f in (_module_file(cls),) if f]
-                    return _result(
-                        False, "monitor:" + cls_name, steps,
-                        f"{type(repeat_error).__name__}: {repeat_error}",
-                        files, started_all,
-                    )
+                    monitor_failures.append({
+                        "step": "monitor:" + cls_name,
+                        "error": (
+                            f"{type(repeat_error).__name__}: {repeat_error}"
+                        ),
+                        "files": files,
+                    })
+                    continue
             else:
                 _fail(steps, "monitor:" + cls_name, started, first_error)
                 files = [f for f in (_module_file(cls),) if f]
-                return _result(
-                    False, "monitor:" + cls_name, steps,
-                    f"{type(first_error).__name__}: {first_error}",
-                    files, started_all,
-                )
+                monitor_failures.append({
+                    "step": "monitor:" + cls_name,
+                    "error": f"{type(first_error).__name__}: {first_error}",
+                    "files": files,
+                })
+                continue
         except Exception as exc:
             _fail(steps, "monitor:" + cls_name, started, exc)
             files = [f for f in (_module_file(cls),) if f]
-            return _result(
-                False, "monitor:" + cls_name, steps,
-                f"{type(exc).__name__}: {exc}", files, started_all,
-            )
+            monitor_failures.append({
+                "step": "monitor:" + cls_name,
+                "error": f"{type(exc).__name__}: {exc}",
+                "files": files,
+            })
+            continue
         _step(steps, "monitor:" + cls_name, started)
         steps[-1]["stats"] = stats
+
+    # P-300: report every monitor failure at once so one repair round can fix
+    # them all instead of discovering them one probe run at a time.
+    if monitor_failures:
+        failed_files = []
+        for failure in monitor_failures:
+            for name in failure["files"]:
+                if name not in failed_files:
+                    failed_files.append(name)
+        message = "; ".join(
+            f"{item['step']}: {item['error']}"
+            for item in monitor_failures[:3]
+        )
+        return _result(
+            False, monitor_failures[0]["step"], steps, message,
+            failed_files, started_all, failures=monitor_failures,
+        )
 
     ok, entry_error = _run_entrypoint(project, steps)
     if not ok:
@@ -1418,6 +1486,15 @@ def _run_probe_once(
             raw=payload,
             layer=layer,
             code=code,
+            failures=[
+                {
+                    "step": str(item.get("step") or ""),
+                    "error": str(item.get("error") or ""),
+                    "files": [str(name) for name in (item.get("files") or [])],
+                }
+                for item in (payload.get("failures") or [])
+                if isinstance(item, dict)
+            ],
         )
     except Exception as exc:  # noqa: BLE001 - probe must never raise
         elapsed = round(time.monotonic() - wall_start, 3)
@@ -1498,6 +1575,7 @@ def write_probe_report(stage_dir: Path, result: ProbeResult) -> Path:
         "error": result.error,
         "elapsed_sec": result.elapsed_sec,
         "files": list(result.files),
+        "failures": [dict(item) for item in result.failures],
         "steps": list(result.steps),
         "raw": result.raw,
     }
