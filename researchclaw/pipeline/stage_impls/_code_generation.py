@@ -979,6 +979,26 @@ def _ensure_entrypoint(
             "keeping the previous main.py",
             "; ".join(problems[:4]),
         )
+        # P-307 (C-3): the rejected candidate must not leave an entrypoint the
+        # contract already rejects.  Recover deterministically before giving up.
+        for _label, _fallback in _entrypoint_recovery_candidates(files, metric):
+            _recovered = dict(files)
+            _recovered["main.py"] = _fallback
+            if _new_contract_issues(files, _recovered, blueprint):
+                continue
+            files["main.py"] = _fallback
+            try:
+                exp_dir.mkdir(parents=True, exist_ok=True)
+                (exp_dir / "main.py").write_text(_fallback, encoding="utf-8")
+            except OSError as exc:
+                logger.warning(
+                    "Stage 10: could not write recovered main.py: %s", exc,
+                )
+            logger.warning(
+                "Stage 10: entrypoint recovered with a %s (%d chars)",
+                _label, len(_fallback),
+            )
+            return files
         return files
 
     files["main.py"] = code
@@ -1063,6 +1083,27 @@ def _continue_truncated(
     return merged, still
 
 
+def _entrypoint_recovery_candidates(
+    files: dict[str, str], metric: str,
+) -> list[tuple[str, str]]:
+    """P-307 (C-3): deterministic replacements for a rejected entrypoint.
+
+    Order matters: patching the previous file keeps its code; synthesis is a
+    fresh thin driver over the existing modules.  Both are validated by the
+    caller against the same contract that rejected the candidate.
+    """
+    candidates: list[tuple[str, str]] = []
+    previous = str(files.get("main.py") or "")
+    if previous:
+        patched = patch_entrypoint_guard(previous, metric)
+        if patched and patched != previous:
+            candidates.append(("patched previous", patched))
+    synthesized = synthesize_entrypoint(files, metric)
+    if synthesized and synthesized != previous:
+        candidates.append(("synthesized driver", synthesized))
+    return candidates
+
+
 class _ResponseView:
     """Minimal stand-in for an LLM response after continuation splicing."""
 
@@ -1102,6 +1143,93 @@ def _top_level_defs(code: str) -> list[tuple[str, int, int]]:
         for node in tree.body
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
     ]
+
+
+_FENCED_PYTHON_RE = re.compile(
+    r"```(?:python|py)?[ \t]*\n(.*?)```", re.DOTALL,
+)
+
+
+_SYMBOL_ENTRY_RE = re.compile(r"missing symbol\s+`?([A-Za-z_]\w*)`?")
+
+
+def _symbol_names(entries: list[str]) -> list[str]:
+    """P-307: turn ``missing symbol Foo`` rows into plain identifiers."""
+    names: list[str] = []
+    for entry in entries:
+        text = str(entry)
+        match = _SYMBOL_ENTRY_RE.search(text) or re.search(
+            r"`([A-Za-z_]\w*)`", text,
+        )
+        if match is None:
+            continue
+        name = match.group(1)
+        if name.isidentifier():
+            names.append(name)
+    return list(dict.fromkeys(names))
+
+
+def _symbol_slice_repair(
+    name: str,
+    source: str,
+    symbols: list[str],
+    *,
+    llm: LLMClient,
+    pm: PromptManager,
+    max_symbols: int = 4,
+) -> str | None:
+    """P-307 (C-3): recover a large-file symbol repair one symbol at a time.
+
+    A truncated or protocol-violating block edit used to end the attempt.  A
+    reply sized for a single definition rarely truncates, so ask per symbol
+    and append only blocks that parse and define the requested name.
+    """
+    if not symbols:
+        return None
+    system = pm.system("code_generation")
+    blocks: list[str] = []
+    for symbol in symbols[:max_symbols]:
+        prompt = (
+            f"The file `{name}` is missing the top-level definition "
+            f"`{symbol}`.\n"
+            "Output ONLY that definition inside one ```python block.\n\n"
+            "## Rules\n"
+            "1. No imports, no other definitions, no explanatory prose\n"
+            "2. The definition must be complete and syntactically valid\n"
+            "3. Keep it self-contained (no references to undefined names)\n"
+        )
+        try:
+            resp = _chat_with_prompt(llm, system, prompt, max_tokens=8192)
+        except Exception:  # noqa: BLE001 - one bad slice must not end repair
+            logger.debug("symbol slice request failed for %s", symbol, exc_info=True)
+            continue
+        for body in _FENCED_PYTHON_RE.findall(str(resp.content or "")):
+            body = body.strip("\n")
+            try:
+                tree = ast.parse(body)
+            except SyntaxError:
+                continue
+            defined = {
+                node.name
+                for node in tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            }
+            defined |= {
+                target.id
+                for node in tree.body
+                if isinstance(node, ast.Assign)
+                for target in node.targets
+                if isinstance(target, ast.Name)
+            }
+            if symbol in defined:
+                blocks.append(body)
+                break
+    if not blocks:
+        return None
+    merged = source.rstrip() + "\n\n\n" + "\n\n".join(blocks) + "\n"
+    if not _is_parseable(merged, name):
+        return None
+    return merged
 
 
 def _repair_large_file_for_symbols(
@@ -1208,6 +1336,17 @@ def _repair_large_file_for_symbols(
             "Stage 10: large symbol repair for %s produced no usable edit (%s)",
             name, reason,
         )
+        # P-307 (C-3): fall back to per-symbol slices before ending the attempt.
+        _sliced = _symbol_slice_repair(
+            name, source, _symbol_names(symbols), llm=llm, pm=pm,
+        )
+        if _sliced and _valid_single_file(name, _sliced):
+            code = _sliced
+            reason = "repaired_by_symbol_slices"
+            logger.warning(
+                "Stage 10: %s recovered with %d symbol slice(s)",
+                name, min(len(symbols), 4),
+            )
     return code
 
 
