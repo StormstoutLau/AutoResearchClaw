@@ -1153,6 +1153,22 @@ _FENCED_PYTHON_RE = re.compile(
 _SYMBOL_ENTRY_RE = re.compile(r"missing symbol\s+`?([A-Za-z_]\w*)`?")
 
 
+def _no_new_diagnosis(previous: str, current: str) -> bool:
+    """P-308 (M5): the round would start from the same diagnosis."""
+    return bool(previous) and previous == current
+
+
+def _repair_regressed(before_errors: int, after_errors: int) -> bool:
+    """P-308 (M5): a repair that adds errors must not be accepted."""
+    return after_errors > before_errors
+
+
+def _is_small_file(source: str, *, max_lines: int = 120) -> bool:
+    """P-308 (M2): small files are repaired whole, never via block edits."""
+    text = str(source or "")
+    return bool(text.strip()) and len(text.splitlines()) <= max_lines
+
+
 def _symbol_names(entries: list[str]) -> list[str]:
     """P-307: turn ``missing symbol Foo`` rows into plain identifiers."""
     names: list[str] = []
@@ -1421,15 +1437,25 @@ def _repair_one_file_for_symbols(
         except Exception:  # noqa: BLE001 - selection is advisory
             _selection = {"action": "keep"}
         if _selection.get("action") == "switch":
-            logger.warning(
-                "P-286: whole-file repair failed previously; switching to "
-                "block_edit for %s",
-                name,
-            )
-            return _repair_large_file_for_symbols(
-                name, files, symbols, contract_block,
-                stage_dir=stage_dir, llm=llm, pm=pm,
-            )
+            # P-308 (M2): block edits are reserved for large files.  On a small
+            # file a whole-file reply is the more reliable format (Aider
+            # benchmark: 46% vs 30% for the weaker model), so a previous
+            # whole-file failure is not a reason to switch here.
+            if _is_small_file(files[name]):
+                logger.warning(
+                    "P-308: keeping whole-file repair for small file %s "
+                    "(block_edit is reserved for large files)", name,
+                )
+            else:
+                logger.warning(
+                    "P-286: whole-file repair failed previously; switching to "
+                    "block_edit for %s",
+                    name,
+                )
+                return _repair_large_file_for_symbols(
+                    name, files, symbols, contract_block,
+                    stage_dir=stage_dir, llm=llm, pm=pm,
+                )
         if _selection.get("action") == "abort":
             logger.error(
                 "P-286: aborting repair for %s after consecutive "
@@ -2787,6 +2813,8 @@ def _execute_code_generation_impl(
     # The report used to print the limit, so an early abort (2 unusable
     # responses) was reported as "after 5 repairs".
     repair_counts: dict[str, int] = {}
+    # P-308 (M5): stop a repair loop that keeps receiving the same diagnosis.
+    _last_issue_digest: dict[str, str] = {}
     for fname, code in list(files.items()):
         # Skip non-Python files (requirements.txt, setup.py, etc.)
         if not fname.endswith(".py"):
@@ -2806,6 +2834,28 @@ def _execute_code_generation_impl(
                 issues=[i for i in validation.issues if i.severity == "error"]
             )
             issues_text = format_issues_for_llm(errors_only)
+            # P-308 (M5): a round that starts from the same diagnosis the last
+            # round already saw cannot produce new information.  Stop instead of
+            # spending the remaining budget on it.
+            _diagnosis = _repair_digest(issues_text)
+            if _no_new_diagnosis(_last_issue_digest.get(fname, ""), _diagnosis):
+                logger.warning(
+                    "Repair for %s: no new diagnosis since the last round — "
+                    "stopping repair for this file", fname,
+                )
+                _record_repair_trace(
+                    stage_dir,
+                    phase="repair_stalled",
+                    file=fname,
+                    attempt=repair_attempt,
+                    max_attempts=max_repair,
+                    reason="no_new_diagnosis",
+                )
+                break
+            _last_issue_digest[fname] = _diagnosis
+            _before_errors = sum(
+                1 for issue in validation.issues if issue.severity == "error"
+            )
             validation_log.append(
                 f"File {fname} attempt {repair_attempt}: {validation.summary()}"
             )
@@ -2855,6 +2905,33 @@ def _execute_code_generation_impl(
                 },
             )
             if _repaired.strip() and _is_parseable(_repaired):
+                # P-308 (M5): a repair that adds errors is a regression; keep
+                # the original file instead of shipping a worse one.
+                _after_errors = sum(
+                    1
+                    for issue in validate_code(_repaired).issues
+                    if issue.severity == "error"
+                )
+                if _repair_regressed(_before_errors, _after_errors):
+                    logger.warning(
+                        "Repair attempt for %s increased errors (%d -> %d) — "
+                        "rolling back to the previous version",
+                        fname, _before_errors, _after_errors,
+                    )
+                    _record_repair_trace(
+                        stage_dir,
+                        phase="repair_rolled_back",
+                        file=fname,
+                        attempt=repair_attempt,
+                        max_attempts=max_repair,
+                        reason="regressed",
+                        extra={
+                            "before_errors": _before_errors,
+                            "after_errors": _after_errors,
+                        },
+                    )
+                    invalid_returns += 1
+                    continue
                 files[fname] = _repaired
                 invalid_returns = 0
                 _record_repair_trace(
