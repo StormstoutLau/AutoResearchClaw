@@ -187,12 +187,16 @@ class TestRepairGuardrailFixture:
         assert out["data.py"] == GOOD_DATA
         _report("unknown_file", len(llm.calls), "helpers.py" not in out, False)
 
-    def test_06_same_reason_stops_at_two(self, tmp_path: Path) -> None:
+    def test_06_same_reason_stops_at_two(self, tmp_path: Path, monkeypatch) -> None:
         """D-1 (P-226): the same file+reason twice stops the loop.
 
         The pre-D-1 baseline (P-224 C-7) was 5 validation rows / 4 calls;
         the stop-loss must keep the original file while halving the rounds.
         """
+        monkeypatch.setattr(
+            "researchclaw.experiment.validator.auto_fix_unbound_locals",
+            lambda code: (code, 0),
+        )
         bad = _named("main.py", MAIN_OK) + _named("data.py", "def broken(:\n")
         llm = _FakeLLM([bad])
         agent = _agent(tmp_path, llm)
@@ -224,7 +228,11 @@ class TestRepairGuardrailFixture:
         assert out["data.py"] == SCOPING_BAD
         _report("repeat_rejection", len(llm.calls), out["data.py"] == SCOPING_BAD, False)
 
-    def test_07_stop_loss_can_be_disabled(self, tmp_path: Path) -> None:
+    def test_07_stop_loss_can_be_disabled(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(
+            "researchclaw.experiment.validator.auto_fix_unbound_locals",
+            lambda code: (code, 0),
+        )
         bad = _named("main.py", MAIN_OK) + _named("data.py", "def broken(:\n")
         llm = _FakeLLM([bad])
         agent = _agent(tmp_path, llm, repair_stop_after_rejections=0)
@@ -240,7 +248,9 @@ class TestRepairGuardrailFixture:
         ]
         assert len(rounds) == 5
 
-    def test_08_alternating_reasons_keep_the_budget(self, tmp_path: Path) -> None:
+    def test_08_alternating_reasons_keep_the_budget(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
         """A different reason is not a repeated rejection.
 
         P-236 (D-8): the fixture no longer returns an unchanged ``main.py``
@@ -248,6 +258,10 @@ class TestRepairGuardrailFixture:
         the validation loop alive, so the rejections still alternate with
         acceptances and the stop-loss must not fire.
         """
+        monkeypatch.setattr(
+            "researchclaw.experiment.validator.auto_fix_unbound_locals",
+            lambda code: (code, 0),
+        )
         syntax = _named("data.py", "def broken(:\n")
         variant = _named(
             "data.py",

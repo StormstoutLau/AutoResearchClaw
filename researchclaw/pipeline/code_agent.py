@@ -2186,7 +2186,14 @@ class CodeAgent:
         from researchclaw.experiment.validator import auto_fix_unbound_locals
 
         applied = 0
-        for name in sorted(set(self._critical_files(critical))):
+        targets = set(self._critical_files(critical))
+        if not targets:
+            # P-304: scoping rows are ``[models.py:26]``; the strict
+            # ``[file.py]`` extractor returns nothing for them, so the fixer
+            # used to skip every file.  Fall back to all delivered modules,
+            # matching ``_repair_critical_issues``.
+            targets = {name for name in files if name.endswith(".py")}
+        for name in sorted(targets):
             code = files.get(name)
             if not code or not name.endswith(".py"):
                 continue
