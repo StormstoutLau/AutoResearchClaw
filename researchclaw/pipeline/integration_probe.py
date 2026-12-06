@@ -192,6 +192,26 @@ def check_entry_completeness(files: dict[str, str]) -> list[str]:
     return warnings
 
 
+def _monitor_ctor_failure(result: ProbeResult) -> bool:
+    """P-301: the probe bound ``(config, model, dataset)`` to other parameters.
+
+    B station g7-baseline-p298 (2026-12-06): ``HiddenStateTauKLMonitor`` took
+    ``(window, detect_z)``, so the probe passed the model into ``window`` and
+    ``int(max(2, window))`` raised ``TypeError``.
+    """
+    if not str(result.failed_step or "").startswith("monitor:"):
+        return False
+    trace = next(
+        (
+            str(step.get("traceback") or "")
+            for step in reversed(result.steps)
+            if not step.get("ok", True)
+        ),
+        "",
+    )
+    return "_construct_monitor" in trace and "__init__" in trace
+
+
 def repair_issues(result: ProbeResult, target: str) -> str:
     """Build the ``code_repair`` issue text for one probe failure.
 
@@ -329,6 +349,16 @@ def repair_issues(result: ProbeResult, target: str) -> str:
             "Slice with the absolute time index instead "
             "(`delta_test[t - w + 1 : t + 1]`). Fill 0.0 only for the warm-up "
             "steps and make sure the post-warm-up scores vary."
+        )
+    elif _monitor_ctor_failure(result):
+        # P-301: the monitor's own signature, not its body, broke the probe.
+        issues += (
+            "\n\nThe monitor constructor received the probe's arguments in the "
+            "wrong order. The probe calls `cls(config, model, dataset)` "
+            "positionally (or a compatible subset such as `cls(config)`), so "
+            "`__init__` must accept that order. Parameters such as `window` or "
+            "`detect_z` must be derived from `config` inside `__init__`, never "
+            "taken as leading positional arguments."
         )
     if "cannot reshape array of size 1 into shape" in result.error:
         # P-291 / D-291-2: `np.log(np.expm1(2.0)).reshape(hidden_dim)` treats a
