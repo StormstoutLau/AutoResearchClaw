@@ -2766,6 +2766,64 @@ def _execute_code_generation_impl(
             except Exception:  # noqa: BLE001 - evidence must not break generation
                 logger.debug("Research evidence write failed", exc_info=True)
 
+        # P-313: keyless T1/T2 tools produce claims; malformed claims now block.
+        try:
+            from researchclaw.agents.research_tools import collect_research_evidence
+            from researchclaw.pipeline.research_evidence import (
+                build_evidence,
+                load_evidence,
+                validate_evidence,
+                write_evidence,
+            )
+
+            _existing = load_evidence(stage_dir / "research_evidence.json") or {}
+            _research = collect_research_evidence(
+                llm,
+                system=(
+                    "You are a research assistant. Use the provided tools to "
+                    "ground claims in authoritative sources."
+                ),
+                topic=config.research.topic,
+            )
+            _merged = build_evidence({
+                "claims": (
+                    list(_existing.get("claims") or [])
+                    + list(_research.get("claims") or [])
+                ),
+                "degradations": (
+                    list(_existing.get("degradations") or [])
+                    + list(_research.get("degradations") or [])
+                ),
+                "generated_at": _research.get("generated_at", ""),
+            })
+            _issues = validate_evidence(_merged)
+            write_evidence(stage_dir / "research_evidence.json", _merged)
+            # P-313: only the claims these tools produced are fail-closed.  The
+            # P-312 code-search claim is T3-only by construction, so validating
+            # the merged payload would reject every run that has repo hits.
+            _new_claims = list(_research.get("claims") or [])
+            if _new_claims:
+                _new_issues = validate_evidence(build_evidence({
+                    "claims": _new_claims,
+                    "degradations": list(_research.get("degradations") or []),
+                    "generated_at": _research.get("generated_at", ""),
+                }))
+                if _new_issues:
+                    raise RuntimeError(
+                        "research evidence rejected: " + "; ".join(_new_issues[:3])
+                    )
+            logger.info(
+                "Stage 10: research evidence — %d claim(s), %d source(s), "
+                "%d issue(s)",
+                len(_merged["claims"]),
+                sum(len(claim.get("sources") or []) for claim in _merged["claims"]),
+                len(_issues),
+            )
+        except RuntimeError:
+            raise
+        except Exception:  # noqa: BLE001 - unavailable tools degrade, not crash
+            logger.debug("Research tools unavailable", exc_info=True)
+
         _agent = _CodeAgent(
             llm=llm,
             prompts=_pm,
