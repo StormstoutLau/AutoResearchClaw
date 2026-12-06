@@ -50,6 +50,7 @@ from researchclaw.llm.limits import (
 from researchclaw.pipeline import attempt_ledger
 from researchclaw.pipeline.codegen_evidence import (
     blueprint_metric,
+    call_site_issues,
     declared_symbols,
     ensure_data_entry_contract,
     ensure_train_entry_contract,
@@ -2080,6 +2081,16 @@ class CodeAgent:
             for c in critical:
                 self._log_event(f"  CRITICAL: {c}")
 
+            # P-303 (M1): the deterministic fixer already exists; run it before
+            # spending a model repair round on what a codemod can resolve.
+            _auto_fixed = self._apply_deterministic_fixes(files, critical)
+            if _auto_fixed:
+                self._log_event(
+                    f"  Deterministic repair applied ({_auto_fixed} fix(es)) "
+                    "— re-validating"
+                )
+                continue
+
             _budget_reason = budget.observe(
                 len(critical), signatures=critical, attempt=attempt,
             )
@@ -2159,6 +2170,65 @@ class CodeAgent:
                 return files
 
         return files
+
+    def _apply_deterministic_fixes(
+        self, files: dict[str, str], critical: list[str],
+    ) -> int:
+        """P-303 (M1): apply existing codemods before asking the model.
+
+        ``auto_fix_unbound_locals`` inserts a default assignment before the
+        branch that owns the only write.  It runs at stage level today, hours
+        after the same finding is reported here as CRITICAL, so the model is
+        asked to patch code a deterministic fixer can repair.  Only files
+        named by the critical rows are touched, and the result must still
+        parse.
+        """
+        from researchclaw.experiment.validator import auto_fix_unbound_locals
+
+        applied = 0
+        for name in sorted(set(self._critical_files(critical))):
+            code = files.get(name)
+            if not code or not name.endswith(".py"):
+                continue
+            fixed, count = auto_fix_unbound_locals(code)
+            if not count or fixed == code or not self._parses(fixed):
+                continue
+            files[name] = fixed
+            applied += count
+        return applied
+
+    @staticmethod
+    def _parses(code: str) -> bool:
+        try:
+            ast.parse(code)
+            compile(code, "<generated>", "exec")
+        except SyntaxError:
+            return False
+        return True
+
+    def _protect_entrypoint(
+        self, before: dict[str, str], after: dict[str, str],
+    ) -> dict[str, str]:
+        """P-303 (M4): a review edit must not drop a valid entrypoint contract.
+
+        p301 lost the ``__main__`` guard and ``METRIC_DEF`` at the review merge
+        (``files.update(fixed)``), after the entrypoint had already passed its
+        own gate.  When the previous ``main.py`` was valid and the new one is
+        not, keep the previous file and record the rejection.
+        """
+        new_main = after.get("main.py")
+        old_main = before.get("main.py")
+        if not new_main or not old_main:
+            return after
+        if entrypoint_issues(new_main) and not entrypoint_issues(old_main):
+            self._log_event(
+                "  Review edit rejected for main.py: entrypoint contract "
+                "regression"
+            )
+            protected = dict(after)
+            protected["main.py"] = old_main
+            return protected
+        return after
 
     @staticmethod
     def _critical_files(issues: list[str]) -> list[str]:
@@ -2262,7 +2332,12 @@ class CodeAgent:
                 else:
                     warnings.append(w)
 
-        # 6. Cross-file import consistency — check local imports resolve
+        # 6. Cross-module call sites — definite TypeError cases are critical
+        # (P-303 M3: declared-vs-implemented checks never see the call site).
+        for issue in call_site_issues(files):
+            critical.append(issue)
+
+        # 7. Cross-file import consistency — check local imports resolve
         known_modules = {
             fname.replace(".py", "")
             for fname in files
@@ -3577,8 +3652,10 @@ class CodeAgent:
 
             fixed = self._extract_files(fix_resp.content)
             if fixed:
+                before_files = files
                 files = dict(files)
                 files.update(fixed)
+                files = self._protect_entrypoint(before_files, files)
 
         return files, rounds
 

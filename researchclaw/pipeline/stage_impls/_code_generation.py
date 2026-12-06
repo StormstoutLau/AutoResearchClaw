@@ -20,6 +20,7 @@ from researchclaw.experiment.validator import (
 from researchclaw.llm.client import LLMClient
 from researchclaw.pipeline._domain import _detect_domain
 from researchclaw.pipeline.codegen_evidence import (
+    call_site_issues,
     check_symbol_contract,
     declared_symbols,
     evaluate_stage10_evidence,
@@ -681,6 +682,11 @@ def _new_contract_issues(
     # contract (the probe would fail at dataset_shape hours later).
     for issue in _introduced_data_entry_issues(before, after):
         problems.append(f"[data_entry] {issue}")
+    # P-303 (M3): reject a write that introduces a call-site arity mismatch.
+    before_calls = set(call_site_issues(before))
+    for issue in call_site_issues(after):
+        if issue not in before_calls:
+            problems.append(f"[call_site] {issue}")
     return problems
 
 
