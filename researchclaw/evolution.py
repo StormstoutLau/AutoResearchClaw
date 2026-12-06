@@ -29,7 +29,8 @@ from __future__ import annotations
 import json
 import logging
 import math
-from dataclasses import asdict, dataclass
+import re
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -96,12 +97,18 @@ class LessonEntry:
     description: str
     timestamp: str  # ISO 8601
     run_id: str = ""
+    # P-306 (B-2): structured evidence so a later run can act on the lesson.
+    files: list[str] = field(default_factory=list)
+    symbol: str = ""
+    gate: str = ""
+    repair_action: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> LessonEntry:
+        files = data.get("files")
         return cls(
             stage_name=str(data.get("stage_name", "")),
             stage_num=int(data.get("stage_num", 0)),
@@ -110,6 +117,10 @@ class LessonEntry:
             description=str(data.get("description", "")),
             timestamp=str(data.get("timestamp", "")),
             run_id=str(data.get("run_id", "")),
+            files=[str(item) for item in files] if isinstance(files, list) else [],
+            symbol=str(data.get("symbol", "")),
+            gate=str(data.get("gate", "")),
+            repair_action=str(data.get("repair_action", "")),
         )
 
 
@@ -242,6 +253,83 @@ def extract_lessons(
         lessons.extend(_extract_runtime_lessons(run_dir, now, run_id))
 
     return lessons
+
+
+_GATE_NAMES: tuple[str, ...] = (
+    "entrypoint_contract",
+    "hard_validation",
+    "integration_probe",
+    "symbol_contract",
+    "data_entry",
+    "imports",
+    "call_site",
+    "probe",
+    "exec_fix",
+)
+
+
+def record_stage_lesson(
+    run_dir: Path | str | None,
+    *,
+    stage_num: int,
+    status: str,
+    error: str,
+    gate: str = "",
+    repair_action: str = "",
+    source_files: list[str] | None = None,
+) -> LessonEntry | None:
+    """P-306 (B-1/B-2): persist one structured lesson mid-run.
+
+    ``extract_lessons`` only runs when a pipeline finishes, so an aborted or
+    single-stage run never records what it learned.  Callers invoke this at
+    the failure point; the entry carries file/symbol/gate/repair_action so a
+    later run can act on it instead of re-reading a 300-char error blob.
+    """
+    if run_dir is None:
+        return None
+    text = str(error or "").strip()
+    status_l = str(status or "").lower()
+    if not text or not any(key in status_l for key in ("failed", "blocked", "error")):
+        return None
+
+    files = [
+        str(name).replace("\\", "/").rsplit("/", 1)[-1]
+        for name in (source_files or [])
+        if str(name).strip()
+    ]
+    if not files:
+        files = sorted({
+            match.rsplit("/", 1)[-1]
+            for match in re.findall(r"[\w./-]+\.py", text)
+        })[:5]
+
+    if not gate:
+        lowered = text.lower()
+        for name in _GATE_NAMES:
+            if name in lowered or name.replace("_", " ") in lowered:
+                gate = name
+                break
+
+    symbol_match = re.search(r"\b([A-Za-z_]\w*)\(\)", text)
+    stage_name = _STAGE_NAMES.get(int(stage_num), f"stage_{stage_num}")
+    entry = LessonEntry(
+        stage_name=stage_name,
+        stage_num=int(stage_num),
+        category=_classify_error(stage_name, text),
+        severity="error" if "failed" in status_l else "warning",
+        description=f"Stage {stage_name} {status_l}: {text[:300]}",
+        timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        files=files,
+        symbol=symbol_match.group(1) if symbol_match else "",
+        gate=gate,
+        repair_action=repair_action or "auto_repair",
+    )
+    try:
+        EvolutionStore(Path(run_dir) / "evolution").append(entry)
+    except OSError:
+        logger.warning("Failed to persist lesson for stage %s", stage_num)
+        return None
+    return entry
 
 
 def _extract_decision_rationale(run_dir: Path) -> str:
