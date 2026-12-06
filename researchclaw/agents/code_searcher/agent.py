@@ -12,6 +12,8 @@ This is the main entry point for code search. It:
 from __future__ import annotations
 
 import logging
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,6 +30,23 @@ from researchclaw.domains.detector import DomainProfile
 
 logger = logging.getLogger(__name__)
 
+# P-302: GitHub repository search ANDs every term and matches diacritics
+# literally, so ``fréchet`` never finds ``frechet`` and a five-word query is a
+# five-way AND.  These bounds keep one bad query from zeroing the result.
+_MAX_REPO_QUERY_ATTEMPTS = 3
+_MIN_REPO_STARS = 3
+
+
+def _normalize_query(query: str) -> str:
+    """ASCII-fold and collapse a GitHub search query (P-302).
+
+    Returns an empty string when the query has no ASCII content; the caller
+    drops such queries instead of sending them to the API.
+    """
+    text = unicodedata.normalize("NFKD", str(query or ""))
+    text = text.encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"\s+", " ", text).strip()
+
 
 @dataclass
 class CodeSearchResult:
@@ -37,6 +56,8 @@ class CodeSearchResult:
     snippets_found: list[CodeSnippet] = field(default_factory=list)
     repo_analyses: list[RepoAnalysis] = field(default_factory=list)
     queries_used: list[str] = field(default_factory=list)
+    query_attempts: list[str] = field(default_factory=list)
+    degradation: list[str] = field(default_factory=list)
     from_cache: bool = False
     github_requests: int = 0
 
@@ -157,7 +178,7 @@ class CodeSearchAgent:
             return CodeSearchResult.from_cache_dict(cached)
 
         # 2. Generate search queries
-        queries = generate_search_queries(
+        raw_queries = generate_search_queries(
             topic=topic,
             domain_name=domain.display_name,
             core_libraries=domain.core_libraries,
@@ -168,27 +189,49 @@ class CodeSearchAgent:
         # Add domain-specific search terms from profile
         if domain.github_search_terms:
             for term in domain.github_search_terms[:2]:
-                if term not in queries:
-                    queries.append(term)
+                if term not in raw_queries:
+                    raw_queries.append(term)
+
+        # P-302: fold accents and drop duplicates before touching the API.
+        queries: list[str] = []
+        seen: set[str] = set()
+        for query in raw_queries:
+            normalized = _normalize_query(query)
+            if not normalized or normalized.lower() in seen:
+                continue
+            if normalized != query:
+                logger.info("Query normalized for GitHub: %r -> %r", query, normalized)
+            seen.add(normalized.lower())
+            queries.append(normalized)
 
         result = CodeSearchResult(queries_used=queries)
 
-        # 3. Search GitHub repos (use first query)
-        if queries:
+        # 3. Search GitHub repos: try a few queries before giving up (P-302).
+        for query in queries[:_MAX_REPO_QUERY_ATTEMPTS]:
             try:
-                repos = self._github.search_repos(queries[0], max_results=10)
-                # Filter: recent, well-starred
-                repos = [
-                    r for r in repos
-                    if r.stars >= 10  # minimum quality threshold
-                ]
-                result.repos_found = repos[:self._max_repos * 2]
+                repos = self._github.search_repos(query, max_results=10)
             except Exception:
-                logger.warning("Repo search failed, continuing", exc_info=True)
+                logger.warning("Repo search failed for query: %s", query, exc_info=True)
+                result.degradation.append(f"repo_search_failed:{query}")
+                continue
+            result.query_attempts.append(query)
+            keep = [r for r in repos if r.stars >= _MIN_REPO_STARS]
+            if not keep and repos:
+                # P-302: a small project can still be the right reference; keep
+                # the result and record the relaxed threshold instead of
+                # silently reporting "found nothing".
+                keep = repos
+                result.degradation.append(f"repos_below_star_threshold:{query}")
+            if keep:
+                result.repos_found = keep[:self._max_repos * 2]
+                break
+        if queries and not result.repos_found:
+            result.degradation.append("no_repositories_found")
 
         # 4. Search GitHub code (use remaining queries)
         code_snippets: list[str] = []
         if not self._github.has_token:
+            result.degradation.append("code_search_skipped_no_token")
             logger.info(
                 "Skipping GitHub code search: GITHUB_TOKEN is not set "
                 "(code search requires authentication)."
@@ -235,6 +278,9 @@ class CodeSearchAgent:
                 domain_name=domain.display_name,
                 llm=self._llm,
             )
+        else:
+            # P-302: an empty context block is a silent failure; record it.
+            result.degradation.append("no_reference_code")
 
         result.github_requests = self._github.request_count
 
@@ -243,11 +289,13 @@ class CodeSearchAgent:
             self._cache.put(domain.domain_id, topic, result.to_cache_dict())
 
         logger.info(
-            "Code search complete: %d repos, %d snippets, %d patterns, %d API calls",
+            "Code search complete: %d repos, %d snippets, %d patterns, %d API "
+            "calls, degradation=%s",
             len(result.repos_found),
             len(result.snippets_found),
             len(result.patterns.api_patterns),
             result.github_requests,
+            result.degradation or "none",
         )
 
         return result
