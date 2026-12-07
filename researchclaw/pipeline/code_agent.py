@@ -169,6 +169,10 @@ _BLUEPRINT_DETAIL_SUFFIX = (
 
 BLUEPRINT_DETAIL_BATCH = 2
 
+# P-316: when no critical row names a file, the repair used to rewrite every
+# module.  A scoped defect must never spend the whole project's output budget.
+MAX_UNSCOPED_REPAIR_FILES = 3
+
 _BLUEPRINT_SIZE_SUFFIX = (
 
 
@@ -1476,14 +1480,22 @@ class CodeAgent:
                 sanitized_lines.append(line)
         sanitized = "\n".join(sanitized_lines)
 
+        errors: list[str] = []
         for attempt_text in (sanitized, yaml_text):
             try:
                 data = yaml.safe_load(attempt_text)
                 if isinstance(data, dict) and "files" in data:
                     return data
             except Exception as exc:
-                self._last_blueprint_error = f"{type(exc).__name__}: {exc}"
-                self._log_event(f"  Blueprint YAML parse error: {exc}")
+                errors.append(f"{type(exc).__name__}: {exc}")
+        if errors:
+            self._last_blueprint_error = errors[-1]
+            # P-316: the sanitized pass often fails while the raw pass parses;
+            # logging that intermediate failure looked like a real error on
+            # every repair prompt.  Only report when both passes failed.
+            self._log_event(
+                f"  Blueprint YAML parse error: {errors[-1]}"
+            )
         return None
 
     @staticmethod
@@ -2521,10 +2533,15 @@ class CodeAgent:
 
     @staticmethod
     def _critical_files(issues: list[str]) -> list[str]:
-        """File names named by ``[file.py]`` critical-issue rows."""
+        """File names named by ``[file.py]`` or ``[file.py:LINE]`` rows.
+
+        P-316: the old regex required ``.py]`` and therefore missed every
+        scoping row, which carries a line suffix (``[data.py:48]``).  The
+        miss escalated repairs from two files to the whole project.
+        """
         names: set[str] = set()
         for issue in issues:
-            match = re.match(r"\[([^\]]+\.py)\]", str(issue))
+            match = re.match(r"\[([^\]\s:]+\.py)(?::\d+)?\]", str(issue))
             if match:
                 names.add(match.group(1))
         return sorted(names)
@@ -2709,6 +2726,23 @@ class CodeAgent:
 
         return critical, warnings
 
+    def _load_repair_blueprint(self, arch_spec: str) -> dict[str, Any] | None:
+        """P-316: canonical blueprint first, raw transport YAML second.
+
+        The raw reply can be a 48k-char YAML whose sanitized form is invalid;
+        the canonical file on disk is already parsed and compact.  Falling
+        back keeps behaviour for runs that have no persisted blueprint.
+        """
+        try:
+            from researchclaw.pipeline.codegen_evidence import load_blueprint
+
+            blueprint = load_blueprint(self._stage_dir)
+        except Exception:  # noqa: BLE001 - repair must not fail on this
+            blueprint = None
+        if blueprint is None and arch_spec:
+            blueprint = self._parse_blueprint(arch_spec)
+        return blueprint
+
     def _repair_critical_issues(
         self,
         files: dict[str, str],
@@ -2733,27 +2767,19 @@ class CodeAgent:
         )
 
         # Identify which files need repair
-        affected_files: set[str] = set()
-        for issue in critical_issues:
-            # Extract filename from issue string: [filename.py] ...
-            m = re.match(r"\[([^\]]+\.py)\]", issue)
-            if m:
-                affected_files.add(m.group(1))
-            else:
-                # If no filename found, assume all files affected
-                affected_files.update(
-                    f for f in files if f.endswith(".py")
-                )
-
-        if not affected_files:
-            affected_files.update(f for f in files if f.endswith(".py"))
+        affected_files: set[str] = set(self._critical_files(critical_issues))
         # P-236 (D-8): an issue may name a module the project does not have
-        # (renamed or flattened by the blueprint).  Treat that as "all files"
-        # rather than allowing no file at all.
+        # (renamed or flattened by the blueprint).  Treat that as project-wide
+        # rather than allowing no file at all — but cap the fallback (P-316),
+        # so one unscoped row cannot rewrite every module.
         if not {name for name in affected_files if name in files}:
-            affected_files = {
-                name for name in files if name.endswith(".py")
-            } or set(files)
+            _all = {name for name in files if name.endswith(".py")} or set(files)
+            affected_files = set(sorted(_all)[:MAX_UNSCOPED_REPAIR_FILES])
+            if len(_all) > MAX_UNSCOPED_REPAIR_FILES:
+                self._log_event(
+                    f"  Unscoped critical issue — repairing "
+                    f"{MAX_UNSCOPED_REPAIR_FILES}/{len(_all)} file(s)"
+                )
 
         # P-228 (G-1): touched files stay complete; the rest become CodeMem
         # summaries once the raw context exceeds the budget.  P-240 (W-3):
@@ -2777,7 +2803,7 @@ class CodeAgent:
         # which only covered the first module — the model was told to preserve
         # names it could not see.  A parsed symbol contract is both smaller and
         # complete.
-        blueprint = self._parse_blueprint(arch_spec) if arch_spec else None
+        blueprint = self._load_repair_blueprint(arch_spec)
         contract_ctx = (
             symbol_contract_block(blueprint, files, limit_files=affected_files)
             if blueprint else ""
