@@ -24,11 +24,13 @@ from researchclaw.pipeline.codegen_evidence import (
     call_site_issues,
     check_symbol_contract,
     declared_symbols,
+    entrypoint_metric_name,
     evaluate_stage10_evidence,
     file_contract_violations,
     import_resolution_issues,
     load_blueprint,
     missing_symbols,
+    normalize_metric,
     resolve_metric,
     symbol_contract_block,
     write_evidence_report,
@@ -821,10 +823,32 @@ def _parses(code: str) -> bool:
     return True
 
 
+def _entrypoint_contract_issues(code: str, metric: str) -> list[str]:
+    """P-328: entrypoint issues plus the ``METRIC_DEF`` name check.
+
+    The evidence gate compares ``METRIC_DEF`` with the blueprint metric only
+    after the whole stage has run (p327: the driver printed
+    ``METRIC_DEF: condition monitor seed ...`` and failed with
+    ``metric_mismatch``).  Folding the same comparison into the write gate
+    lets P-326's rejection feedback reach the model before it is too late.
+    """
+    issues = list(_entrypoint_issues(code))
+    if not metric:
+        return issues
+    actual = entrypoint_metric_name(code)
+    if actual and normalize_metric(actual) != normalize_metric(metric):
+        issues.append(
+            f"METRIC_DEF names {actual!r} but the blueprint metric is "
+            f"{metric!r}"
+        )
+    return issues
+
+
 def _new_contract_issues(
     before: dict[str, str],
     after: dict[str, str],
     blueprint: dict[str, Any] | None,
+    metric: str = "",
 ) -> list[str]:
     """P-234: contract problems *introduced* by a change.
 
@@ -846,8 +870,10 @@ def _new_contract_issues(
             problems.append(
                 f"{name}: syntax error ({exc.msg}, line {exc.lineno})"
             )
-    before_entry = set(_entrypoint_issues(before.get("main.py", "")))
-    for issue in _entrypoint_issues(after.get("main.py", "")):
+    before_entry = set(_entrypoint_contract_issues(
+        before.get("main.py", ""), metric,
+    ))
+    for issue in _entrypoint_contract_issues(after.get("main.py", ""), metric):
         if issue not in before_entry:
             problems.append(f"main.py: {issue}")
     if blueprint:
@@ -999,7 +1025,7 @@ def _generate_entrypoint(
     # P-321: the first attempt must know why the current main.py is rejected;
     # otherwise a correct rewrite cannot target the actual contract gap.
     prompt_issues: list[str] | None = [
-        *_entrypoint_issues(files.get("main.py", "")),
+        *_entrypoint_contract_issues(files.get("main.py", ""), metric),
         *(extra_issues or []),
     ] or None
     for attempt in range(1, max_attempts + 1):
@@ -1034,7 +1060,7 @@ def _generate_entrypoint(
         code = _extract_named_block(resp.content, "main.py") or _extract_code_block(
             resp.content
         )
-        issues = _entrypoint_issues(code)
+        issues = _entrypoint_contract_issues(code, metric)
         if issues and any("syntax error" in issue for issue in issues):
             # P-321: a leading ``main.py:`` marker is not valid Python but
             # survives the filename-line stripper; retry without it before
@@ -1042,7 +1068,7 @@ def _generate_entrypoint(
             cleaned = strip_entrypoint_marker(code)
             if cleaned != code:
                 code = cleaned
-                issues = _entrypoint_issues(code)
+                issues = _entrypoint_contract_issues(code, metric)
         if blueprint:
             # P-231 (D-2/D-4): a candidate that drops the file's own declared
             # symbols is rejected here instead of being written and repaired.
@@ -1093,7 +1119,7 @@ def _ensure_entrypoint(
     replaced a 362-line, symbol-complete ``main.py`` with a 101-line stub,
     turning one contract failure into a different one.
     """
-    issues = _entrypoint_issues(files.get("main.py", ""))
+    issues = _entrypoint_contract_issues(files.get("main.py", ""), metric)
     if not issues:
         return files
 
@@ -1106,7 +1132,7 @@ def _ensure_entrypoint(
     except OSError:
         disk_code = ""
     if disk_code and disk_code != files.get("main.py", ""):
-        disk_issues = _entrypoint_issues(disk_code)
+        disk_issues = _entrypoint_contract_issues(disk_code, metric)
         adoptable = (
             not any("syntax error" in issue for issue in disk_issues)
             and len(disk_issues) <= len(issues)
@@ -1139,12 +1165,12 @@ def _ensure_entrypoint(
     # round.  p318's disk main.py had exactly two such handlers.
     annotated = annotate_silent_handlers(files.get("main.py", ""))
     base_src = annotated if annotated is not None else files.get("main.py", "")
-    if annotated is not None and not _entrypoint_issues(annotated):
+    if annotated is not None and not _entrypoint_contract_issues(annotated, metric):
         code = annotated
         logger.info("Stage 10: annotated silent exception handlers in main.py")
     if not code:
         patched = patch_entrypoint_guard(base_src, metric)
-        if patched is not None and not _entrypoint_issues(patched):
+        if patched is not None and not _entrypoint_contract_issues(patched, metric):
             code = patched
             logger.info(
                 "Stage 10: entrypoint patched in place (%d -> %d chars)%s",
@@ -1169,7 +1195,9 @@ def _ensure_entrypoint(
             logger.error(
                 "Stage 10: dedicated entrypoint generation failed and no "
                 "module exposes an entry function (%s)",
-                "; ".join(_entrypoint_issues(files.get("main.py", ""))),
+                "; ".join(_entrypoint_contract_issues(
+                    files.get("main.py", ""), metric,
+                )),
             )
             return files
 
@@ -1179,7 +1207,7 @@ def _ensure_entrypoint(
     # broken, which cost 5 h 21 min.
     candidate = dict(files)
     candidate["main.py"] = code
-    problems = _new_contract_issues(files, candidate, blueprint)
+    problems = _new_contract_issues(files, candidate, blueprint, metric)
     if problems:
         logger.error(
             "Stage 10: entrypoint candidate rejected before write (%s) — "
@@ -1199,7 +1227,7 @@ def _ensure_entrypoint(
             retry_candidate = dict(files)
             retry_candidate["main.py"] = retry_code
             retry_problems = (
-                _new_contract_issues(files, retry_candidate, blueprint)
+                _new_contract_issues(files, retry_candidate, blueprint, metric)
                 if retry_code.strip() else problems
             )
             if retry_code.strip() and not retry_problems:
@@ -1217,7 +1245,7 @@ def _ensure_entrypoint(
             for _label, _fallback in _entrypoint_recovery_candidates(files, metric):
                 _recovered = dict(files)
                 _recovered["main.py"] = _fallback
-                if _new_contract_issues(files, _recovered, blueprint):
+                if _new_contract_issues(files, _recovered, blueprint, metric):
                     continue
                 files["main.py"] = _fallback
                 try:
@@ -3966,7 +3994,9 @@ def _execute_code_generation_impl(
                         pm=_pm,
                         topic=config.research.topic,
                     )
-                    _regen_problems = _new_contract_issues(_before, files, _bp)
+                    _regen_problems = _new_contract_issues(
+                        _before, files, _bp, metric,
+                    )
                     if _regen_problems:
                         logger.error(
                             "Stage 10: regen attempt %d rejected (%s) — "
