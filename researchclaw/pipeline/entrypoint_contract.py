@@ -14,6 +14,7 @@ import between the two.
 from __future__ import annotations
 
 import ast
+import re
 from typing import Mapping
 
 from researchclaw.pipeline.metric_scan import scan_source as _scan_metric_source
@@ -109,6 +110,97 @@ def entrypoint_issues(main_code: str) -> list[str]:
             "stderr; silent handlers are rejected."
         )
     return issues
+
+
+_ENTRYPOINT_MARKER_RE = re.compile(
+    r"^(?:(?:#\s*)?(?:file\s*name|filename|file)\s*:\s*)?"
+    r"(?:\./)?main(?:\.py)?\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+
+def strip_entrypoint_marker(code: str) -> str:
+    """Drop a leading ``main.py`` / ``main.py:`` marker line from a reply.
+
+    ``_strip_leading_filename_line`` already removes a bare ``main.py``; a
+    trailing colon survived and became ``invalid syntax (line 1)`` in p318.
+    Only leading lines that match the marker form are removed.
+    """
+    text = str(code or "")
+    lines = text.splitlines()
+    removed = False
+    while lines and _ENTRYPOINT_MARKER_RE.match(lines[0].strip()):
+        lines.pop(0)
+        removed = True
+    if not removed:
+        return text
+    return "\n".join(lines).lstrip("\n")
+
+
+def annotate_silent_handlers(code: str) -> str | None:
+    """Insert a ``WARN:`` line into handlers that only pass or return a constant.
+
+    P-263 rejects silent handlers because they hide metric failures.  Rewriting
+    the body keeps the original control flow but makes the failure visible;
+    the scan only flags handlers whose body is a single statement.  Returns
+    ``None`` when there is nothing to annotate or the rewrite would not parse.
+    """
+    source = str(code or "")
+    if not source.strip():
+        return None
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    findings = [
+        finding
+        for finding in _scan_metric_source(source)
+        if finding.severity == "fail"
+    ]
+    if not findings:
+        return None
+    handlers = {
+        getattr(node, "lineno", 0): node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ExceptHandler)
+    }
+    lines = source.splitlines(keepends=True)
+    replacements: dict[int, str] = {}
+    inserts: dict[int, str] = {}
+    warn = (
+        'print("WARN: suppressed exception in main.py", '
+        'file=__import__("sys").stderr)'
+    )
+    for finding in findings:
+        handler = handlers.get(finding.line)
+        if handler is None or not handler.body:
+            continue
+        stmt = handler.body[0]
+        if stmt.lineno == handler.lineno:
+            # Inline body (``except Exception: pass``) — split the line.
+            line = lines[handler.lineno - 1]
+            head = line[: stmt.col_offset].rstrip()
+            body = line[stmt.col_offset:].strip()
+            indent = " " * (handler.col_offset + 4)
+            replacements[handler.lineno] = (
+                f"{head}\n{indent}{warn}\n{indent}{body}\n"
+            )
+        else:
+            indent = " " * stmt.col_offset
+            inserts[stmt.lineno] = f"{indent}{warn}\n"
+    if not replacements and not inserts:
+        return None
+    out: list[str] = []
+    for number, line in enumerate(lines, 1):
+        out.append(replacements.get(number, line))
+        if number in inserts:
+            out.append(inserts[number])
+    rewritten = "".join(out)
+    try:
+        ast.parse(rewritten)
+    except SyntaxError:
+        return None
+    return rewritten
 
 
 def patch_entrypoint_guard(code: str, metric: str) -> str | None:
