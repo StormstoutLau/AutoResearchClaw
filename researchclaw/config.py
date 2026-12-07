@@ -265,6 +265,8 @@ class AcpConfig:
     session_name: str = "researchclaw"
     timeout_sec: int = 1800
     max_turns: int = 1
+    # P-322: acpx global option. "skip" or "fail"; empty = acpx default.
+    auth_policy: str = ""
 
 
 @dataclass(frozen=True)
@@ -1420,6 +1422,15 @@ def validate_config(
     if not _is_blank(gq_policy) and gq_policy not in ("warn", "block"):
         errors.append(f"Invalid knowledge_base.grounded_qa_policy: {gq_policy}")
 
+    # P-322: acpx only understands skip/fail; anything else is a config error.
+    acp_policy = _get_by_path(data, "llm.acp.auth_policy")
+    if not _is_blank(acp_policy) and str(acp_policy).strip().lower() not in (
+        "skip", "fail",
+    ):
+        errors.append(
+            f"Invalid llm.acp.auth_policy: {acp_policy} (expected 'skip' or 'fail')"
+        )
+
     for key, allowed in (
         ("claims.policy", ("required", "optional")),
         ("citation_verify.policy", ("block", "warn")),
@@ -1532,6 +1543,7 @@ def _parse_llm_config(data: dict[str, Any]) -> LlmConfig:
             session_name=acp_data.get("session_name", "researchclaw"),
             timeout_sec=int(acp_data.get("timeout_sec", 1800)),
             max_turns=_safe_int(acp_data.get("max_turns"), 1),
+            auth_policy=str(acp_data.get("auth_policy", "") or "").strip().lower(),
         ),
     )
 

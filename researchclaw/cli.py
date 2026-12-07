@@ -815,7 +815,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     config_path = resolved
     output = cast(str | None, args.output)
 
-    report = run_doctor(config_path)
+    report = run_doctor(config_path, acp_probe=bool(args.acp_probe))
     print_doctor_report(report)
     if output:
         write_doctor_report(report, Path(output))
@@ -2128,6 +2128,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Config file (default: auto-detect config.arc.yaml or config.yaml)",
     )
     _ = doc_p.add_argument("--output", "-o", help="Write JSON report to file")
+    _ = doc_p.add_argument(
+        "--acp-probe", action="store_true",
+        help="ACP only: run one live round-trip to verify authentication",
+    )
 
     init_p = sub.add_parser("init", help="Create config.arc.yaml from example template")
     _ = init_p.add_argument(

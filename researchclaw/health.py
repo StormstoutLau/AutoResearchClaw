@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Callable as AbcCallable
@@ -682,6 +683,86 @@ def check_acp_agent(agent_command: str) -> CheckResult:
     )
 
 
+def check_acp_auth(
+    agent_command: str,
+    *,
+    acpx_command: str = "",
+    auth_policy: str = "",
+    timeout_sec: int = 90,
+) -> CheckResult:
+    """P-322: live ACP round-trip that distinguishes missing credentials.
+
+    Opt-in via ``doctor --acp-probe`` because it spends one real agent turn.
+    The binary check alone cannot see ``RUNTIME: Authentication required``.
+    """
+    resolved = shutil.which(agent_command)
+    if not resolved:
+        return CheckResult(
+            name="acp_auth",
+            status="fail",
+            detail=f"ACP agent '{agent_command}' not found on PATH",
+            fix=f"Install {agent_command} or update llm.acp.agent in config",
+        )
+    client = None
+    try:
+        from researchclaw.llm.acp_client import ACPClient, ACPConfig
+
+        client = ACPClient(ACPConfig(
+            agent=agent_command,
+            cwd=tempfile.gettempdir(),
+            acpx_command=acpx_command,
+            session_name=f"researchclaw-probe-{os.getpid()}",
+            timeout_sec=timeout_sec,
+            max_turns=1,
+            auth_policy=auth_policy,
+        ))
+        response = client.chat([
+            {"role": "user", "content": "Reply with exactly: ARC_ACP_OK"},
+        ])
+        text = str(getattr(response, "content", "") or "")
+        if "ARC_ACP_OK" in text:
+            return CheckResult(
+                name="acp_auth",
+                status="pass",
+                detail=(
+                    f"ACP round-trip ok ({agent_command}, "
+                    f"auth_policy={auth_policy or 'default'})"
+                ),
+            )
+        return CheckResult(
+            name="acp_auth",
+            status="warn",
+            detail=f"ACP round-trip returned unexpected output: {text[:80]!r}",
+            fix="Check the ACP agent/model configuration",
+        )
+    except Exception as exc:  # noqa: BLE001 - doctor must never raise
+        message = str(exc)
+        if "auth" in message.lower():
+            return CheckResult(
+                name="acp_auth",
+                status="fail",
+                detail=f"ACP authentication required: {message[:200]}",
+                fix=(
+                    "Provide ACP credentials (e.g. ANTHROPIC_API_KEY or "
+                    "CLAUDE_CODE_OAUTH_TOKEN) or complete the agent's auth "
+                    "flow; llm.acp.auth_policy selects skip/fail but does "
+                    "not supply credentials"
+                ),
+            )
+        return CheckResult(
+            name="acp_auth",
+            status="warn",
+            detail=f"ACP probe failed: {message[:200]}",
+            fix="Check acpx/agent installation and llm.acp settings",
+        )
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def check_cli_agent(provider: str, binary_path: str = "") -> CheckResult:
     """Check that an explicitly selected CLI code agent is installed."""
     provider = (provider or "llm").strip().lower()
@@ -738,8 +819,14 @@ def check_docker_runtime(config: RCConfig) -> CheckResult:
     return CheckResult(name="docker_runtime", status="pass", detail=detail)
 
 
-def run_doctor(config_path: str | Path) -> DoctorReport:
-    """Run all health checks and return report."""
+def run_doctor(
+    config_path: str | Path, *, acp_probe: bool = False,
+) -> DoctorReport:
+    """Run all health checks and return report.
+
+    ``acp_probe`` (P-322) adds a live ACP round-trip; it is opt-in because it
+    spends one real agent turn.
+    """
     checks: list[CheckResult] = []
     path = Path(config_path)
 
@@ -755,6 +842,8 @@ def run_doctor(config_path: str | Path) -> DoctorReport:
     experiment_mode = ""
     provider = ""
     acp_agent_command = "claude"
+    acp_acpx_command = ""
+    acp_auth_policy = ""
     cli_agent_provider = "llm"
     cli_agent_binary = ""
 
@@ -768,6 +857,8 @@ def run_doctor(config_path: str | Path) -> DoctorReport:
         sandbox_python_path = config.experiment.sandbox.python_path
         experiment_mode = config.experiment.mode
         acp_agent_command = config.llm.acp.agent
+        acp_acpx_command = getattr(config.llm.acp, "acpx_command", "")
+        acp_auth_policy = getattr(config.llm.acp, "auth_policy", "")
         cli_agent_provider = config.experiment.cli_agent.provider
         cli_agent_binary = config.experiment.cli_agent.binary_path
     except (FileNotFoundError, OSError, ValueError, yaml.YAMLError) as exc:
@@ -775,6 +866,12 @@ def run_doctor(config_path: str | Path) -> DoctorReport:
 
     if provider == "acp":
         checks.append(check_acp_agent(acp_agent_command))
+        if acp_probe:
+            checks.append(check_acp_auth(
+                acp_agent_command,
+                acpx_command=acp_acpx_command,
+                auth_policy=acp_auth_policy,
+            ))
     else:
         checks.append(check_llm_connectivity(base_url, api_key))
         checks.append(check_api_key_valid(base_url, api_key))
