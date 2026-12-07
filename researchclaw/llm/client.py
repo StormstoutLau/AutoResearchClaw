@@ -66,6 +66,10 @@ class LLMResponse:
     finish_reason: str = ""
     truncated: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
+    # P-319: providers without token accounting (ACP) report size and latency.
+    prompt_chars: int = 0
+    response_chars: int = 0
+    elapsed_sec: float = 0.0
 
 
 @dataclass

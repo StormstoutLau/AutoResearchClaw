@@ -710,7 +710,9 @@ def execute_stage(
     llm = None
     try:
         if config.llm.provider == "acp":
-            llm = create_llm_client(config)
+            # P-319: scope the agent session to this run and keep tool writes
+            # inside the run directory.
+            llm = create_llm_client(config, run_id=run_id, cwd=str(run_dir))
         else:
             candidate = LLMClient.from_rc_config(config)
             if candidate.config.base_url and candidate.config.api_key:

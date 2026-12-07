@@ -67,10 +67,17 @@ PROVIDER_PRESETS = {
 }
 
 
-def create_llm_client(config: RCConfig) -> LLMClient | ACPClient:
+def create_llm_client(
+    config: RCConfig, *, run_id: str = "", cwd: str | None = None,
+) -> LLMClient | ACPClient:
     """Factory: return the right LLM client based on ``config.llm.provider``.
 
     - ``"acp"`` → :class:`ACPClient` (spawns an ACP-compatible agent)
+
+    ``run_id`` and ``cwd`` are ACP-only: the session name is scoped to the
+    run and the agent's working directory defaults to the run directory
+    (P-319).  Other providers ignore both arguments.
+
     - providers with an ``"anthropic"`` adapter → :class:`LLMClient` with
       Anthropic Messages API support
     - ``"openrouter"`` → :class:`LLMClient` with OpenRouter base URL
@@ -87,7 +94,7 @@ def create_llm_client(config: RCConfig) -> LLMClient | ACPClient:
     """
     if config.llm.provider == "acp":
         from researchclaw.llm.acp_client import ACPClient as _ACP
-        return _ACP.from_rc_config(config)
+        return _ACP.from_rc_config(config, run_id=run_id, cwd=cwd)
 
     from researchclaw.llm.client import LLMClient as _LLM
 

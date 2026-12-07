@@ -669,7 +669,10 @@ def check_acp_agent(agent_command: str) -> CheckResult:
         return CheckResult(
             name="acp_agent",
             status="pass",
-            detail=f"ACP agent found: {resolved}",
+            detail=(
+                f"ACP agent found: {resolved} "
+                "(independent_reviewer=false: reviews reuse the generator session)"
+            ),
         )
     return CheckResult(
         name="acp_agent",
