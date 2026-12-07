@@ -59,9 +59,11 @@ from researchclaw.pipeline._helpers import (
 from researchclaw.pipeline.entrypoint_contract import (
     ENTRYPOINT_MAX_TOKENS,
     ENTRYPOINT_RETRY_MAX_TOKENS,
+    annotate_silent_handlers,
     build_entrypoint_prompt,
     entrypoint_issues as _entrypoint_issues,
     patch_entrypoint_guard,
+    strip_entrypoint_marker,
     synthesize_entrypoint,
 )
 from researchclaw.pipeline.integration_probe import (
@@ -974,7 +976,11 @@ def _generate_entrypoint(
     # P-301: the reply must contain the declared names and the guard; a
     # deterministic skeleton keeps the model from dropping them again.
     contract = (contract or "") + _entrypoint_skeleton(blueprint, metric)
-    issues: list[str] | None = None
+    # P-321: the first attempt must know why the current main.py is rejected;
+    # otherwise a correct rewrite cannot target the actual contract gap.
+    issues: list[str] | None = (
+        _entrypoint_issues(files.get("main.py", "")) or None
+    )
     for attempt in range(1, max_attempts + 1):
         budget = (
             ENTRYPOINT_MAX_TOKENS if attempt == 1
@@ -1008,6 +1014,14 @@ def _generate_entrypoint(
             resp.content
         )
         issues = _entrypoint_issues(code)
+        if issues and any("syntax error" in issue for issue in issues):
+            # P-321: a leading ``main.py:`` marker is not valid Python but
+            # survives the filename-line stripper; retry without it before
+            # rejecting an otherwise valid reply.
+            cleaned = strip_entrypoint_marker(code)
+            if cleaned != code:
+                code = cleaned
+                issues = _entrypoint_issues(code)
         if blueprint:
             # P-231 (D-2/D-4): a candidate that drops the file's own declared
             # symbols is rejected here instead of being written and repaired.
@@ -1024,8 +1038,13 @@ def _generate_entrypoint(
             )
             return code
         logger.warning(
-            "Stage 10: entrypoint attempt %d rejected: %s",
-            attempt, "; ".join(issues) or "empty output",
+            "Stage 10: entrypoint attempt %d rejected: %s%s",
+            attempt,
+            "; ".join(issues) or "empty output",
+            (
+                f" (first line: {code.splitlines()[0][:80]!r})"
+                if code.strip() else ""
+            ),
         )
     return ""
 
@@ -1056,20 +1075,60 @@ def _ensure_entrypoint(
     if not issues:
         return files
 
+    # P-321: experiment/main.py is what Stage 12 executes.  p318 kept a stale
+    # in-memory main.py (no guard) while the disk copy was contract-complete,
+    # so the repair never targeted the real gaps.  Adopt the disk copy when it
+    # is at least as complete and introduces no new contract violations.
+    try:
+        disk_code = (exp_dir / "main.py").read_text(encoding="utf-8")
+    except OSError:
+        disk_code = ""
+    if disk_code and disk_code != files.get("main.py", ""):
+        disk_issues = _entrypoint_issues(disk_code)
+        adoptable = (
+            not any("syntax error" in issue for issue in disk_issues)
+            and len(disk_issues) <= len(issues)
+        )
+        if adoptable and blueprint:
+            lost = (
+                set(missing_symbols(blueprint, "main.py", disk_code))
+                - set(missing_symbols(blueprint, "main.py", files.get("main.py", "")))
+            )
+            adoptable = not lost
+        if adoptable:
+            logger.warning(
+                "Stage 10: adopting experiment/main.py from disk "
+                "(%d -> %d contract issues)",
+                len(issues), len(disk_issues),
+            )
+            files["main.py"] = disk_code
+            issues = disk_issues
+            if not issues:
+                return files
+
     logger.warning(
         "Stage 10: entrypoint contract unmet (%s); repairing main.py",
         "; ".join(issues),
     )
 
     code = ""
-    patched = patch_entrypoint_guard(files.get("main.py", ""), metric)
-    if patched is not None and not _entrypoint_issues(patched):
-        code = patched
-        logger.info(
-            "Stage 10: entrypoint guard patched in place (%d -> %d chars) — "
-            "main.py was not regenerated",
-            len(files.get("main.py", "")), len(patched),
-        )
+    # P-321: silent handlers are a hard contract finding, but their remedy is
+    # deterministic (add a WARN line), so annotate them before spending an LLM
+    # round.  p318's disk main.py had exactly two such handlers.
+    annotated = annotate_silent_handlers(files.get("main.py", ""))
+    base_src = annotated if annotated is not None else files.get("main.py", "")
+    if annotated is not None and not _entrypoint_issues(annotated):
+        code = annotated
+        logger.info("Stage 10: annotated silent exception handlers in main.py")
+    if not code:
+        patched = patch_entrypoint_guard(base_src, metric)
+        if patched is not None and not _entrypoint_issues(patched):
+            code = patched
+            logger.info(
+                "Stage 10: entrypoint patched in place (%d -> %d chars)%s",
+                len(files.get("main.py", "")), len(patched),
+                " after annotating silent handlers" if annotated is not None else "",
+            )
 
     if not code and llm is not None:
         code = _generate_entrypoint(
@@ -4514,14 +4573,25 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
         _record_gate(stage_dir, "probe", "pass")
 
     # P-178: refuse to ship a non-runnable entrypoint (config-only main.py etc.)
-    _main_code = files.get("main.py", "") if isinstance(files, dict) else ""
-    if not _main_code:
-        _main_path = exp_dir / "main.py"
-        if _main_path.is_file():
-            try:
-                _main_code = _main_path.read_text(encoding="utf-8")
-            except OSError:
-                _main_code = ""
+    _mem_main = files.get("main.py", "") if isinstance(files, dict) else ""
+    _disk_main = ""
+    _main_path = exp_dir / "main.py"
+    if _main_path.is_file():
+        try:
+            _disk_main = _main_path.read_text(encoding="utf-8")
+        except OSError:
+            _disk_main = ""
+    # P-321: judge the best available copy, preferring experiment/main.py on a
+    # tie because that is the file Stage 12 executes.  p318 failed here while
+    # the disk copy was more complete than the stale in-memory mapping.
+    _main_code = _mem_main
+    if _disk_main and (
+        not _mem_main
+        or len(_entrypoint_issues(_disk_main)) <= len(_entrypoint_issues(_mem_main))
+    ):
+        _main_code = _disk_main
+        if _disk_main != _mem_main:
+            logger.info("Stage 10: entrypoint gate uses experiment/main.py from disk")
     _entry_issues = _entrypoint_issues(_main_code)
     if _entry_issues:
         _record_gate(

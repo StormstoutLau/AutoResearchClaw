@@ -169,7 +169,9 @@ class TestEntrypointIssues:
 
 
 class TestEnsureEntrypoint:
-    def test_regenerates_silent_handler_candidate(self, tmp_path: Path) -> None:
+    def test_annotates_silent_handler_without_llm(self, tmp_path: Path) -> None:
+        # P-321: the remedy is deterministic (add a WARN line), so no model
+        # round is spent on a handler that only hides the failure.
         llm = _FakeLLM([_fenced(SILENT_MAIN), _fenced(RUNNABLE_MAIN)])
         files = {"main.py": SILENT_MAIN}
         out = _ensure_entrypoint(
@@ -181,7 +183,8 @@ class TestEnsureEntrypoint:
             exp_dir=tmp_path / "experiment",
         )
         assert entrypoint_issues(out["main.py"]) == []
-        assert len(llm.calls) == 2
+        assert "WARN: suppressed exception" in out["main.py"]
+        assert llm.calls == []
 
     def test_generates_missing_main(self, tmp_path: Path) -> None:
         llm = _FakeLLM([_fenced(RUNNABLE_MAIN)])
