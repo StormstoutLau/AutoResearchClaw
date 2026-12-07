@@ -688,6 +688,7 @@ def check_acp_auth(
     *,
     acpx_command: str = "",
     auth_policy: str = "",
+    env: dict[str, str] | None = None,
     timeout_sec: int = 90,
 ) -> CheckResult:
     """P-322: live ACP round-trip that distinguishes missing credentials.
@@ -715,6 +716,7 @@ def check_acp_auth(
             timeout_sec=timeout_sec,
             max_turns=1,
             auth_policy=auth_policy,
+            env=dict(env or {}),
         ))
         response = client.chat([
             {"role": "user", "content": "Reply with exactly: ARC_ACP_OK"},
@@ -744,9 +746,11 @@ def check_acp_auth(
                 detail=f"ACP authentication required: {message[:200]}",
                 fix=(
                     "Provide ACP credentials (e.g. ANTHROPIC_API_KEY or "
-                    "CLAUDE_CODE_OAUTH_TOKEN) or complete the agent's auth "
-                    "flow; llm.acp.auth_policy selects skip/fail but does "
-                    "not supply credentials"
+                    "CLAUDE_CODE_OAUTH_TOKEN), complete the agent's auth flow, "
+                    "or set llm.acp.env (e.g. ANTHROPIC_BASE_URL / "
+                    "ANTHROPIC_AUTH_TOKEN) so the agent adapter inherits the "
+                    "same environment as the CLI; llm.acp.auth_policy selects "
+                    "skip/fail but does not supply credentials"
                 ),
             )
         return CheckResult(
@@ -844,6 +848,7 @@ def run_doctor(
     acp_agent_command = "claude"
     acp_acpx_command = ""
     acp_auth_policy = ""
+    acp_env: dict[str, str] = {}
     cli_agent_provider = "llm"
     cli_agent_binary = ""
 
@@ -859,6 +864,7 @@ def run_doctor(
         acp_agent_command = config.llm.acp.agent
         acp_acpx_command = getattr(config.llm.acp, "acpx_command", "")
         acp_auth_policy = getattr(config.llm.acp, "auth_policy", "")
+        acp_env = dict(getattr(config.llm.acp, "env", ()) or ())
         cli_agent_provider = config.experiment.cli_agent.provider
         cli_agent_binary = config.experiment.cli_agent.binary_path
     except (FileNotFoundError, OSError, ValueError, yaml.YAMLError) as exc:
@@ -871,6 +877,7 @@ def run_doctor(
                 acp_agent_command,
                 acpx_command=acp_acpx_command,
                 auth_policy=acp_auth_policy,
+                env=acp_env,
             ))
     else:
         checks.append(check_llm_connectivity(base_url, api_key))

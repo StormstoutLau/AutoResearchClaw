@@ -646,9 +646,11 @@ class TestThinkingLeakIssue312:
     directly without asking for it, so it never ran on their output.
     """
 
+    # P-324: acpx renders continuation lines indented 11 spaces; the answer
+    # follows the last continuation directly, without a blank-line separator.
     RAW = (
         "[thinking] Let me structure this. Chronological, or thematic?\n"
-        "Thematic reads better here.\n"
+        "           Thematic reads better here.\n"
         "## Related Work\n\n"
         "Prior work falls into two camps.\n"
     )
@@ -663,6 +665,7 @@ class TestThinkingLeakIssue312:
 
         content = client.chat([{"role": "user", "content": "write"}]).content
         assert "[thinking]" not in content
+        assert "Thematic reads better here." not in content
         assert "Prior work falls into two camps." in content
 
     def test_acp_chat_can_still_opt_out(

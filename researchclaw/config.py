@@ -267,6 +267,10 @@ class AcpConfig:
     max_turns: int = 1
     # P-322: acpx global option. "skip" or "fail"; empty = acpx default.
     auth_policy: str = ""
+    # P-324: extra environment variables for every acpx child process (the
+    # agent adapter does not read user-level Claude settings).  Hashable pairs
+    # keep the frozen dataclass immutable; values are applied over os.environ.
+    env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1431,6 +1435,14 @@ def validate_config(
             f"Invalid llm.acp.auth_policy: {acp_policy} (expected 'skip' or 'fail')"
         )
 
+    # P-324: per-agent environment overrides must be a mapping; a bare string
+    # would silently never reach the acpx child.
+    acp_env = _get_by_path(data, "llm.acp.env")
+    if acp_env is not None and not _is_acp_env_mapping(acp_env):
+        errors.append(
+            "Invalid llm.acp.env: expected a mapping of environment variables"
+        )
+
     for key, allowed in (
         ("claims.policy", ("required", "optional")),
         ("citation_verify.policy", ("block", "warn")),
@@ -1499,6 +1511,39 @@ def validate_config(
     )
 
 
+def _acp_env_pairs(raw: Any) -> tuple[tuple[str, str], ...]:
+    """P-324: ``llm.acp.env`` mapping → sorted hashable pairs.
+
+    ``RCConfig.to_dict()``/``asdict`` round-trips the pairs as a list of
+    two-item lists, so sequences are accepted alongside mappings.
+    """
+    if isinstance(raw, dict):
+        items: Any = raw.items()
+    elif isinstance(raw, (list, tuple)):
+        items = raw
+    else:
+        return ()
+    pairs: list[tuple[str, str]] = []
+    for item in items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        key, value = item
+        name = str(key or "").strip()
+        if not name or value is None:
+            continue
+        pairs.append((name, str(value)))
+    return tuple(sorted(pairs))
+
+
+def _is_acp_env_mapping(value: Any) -> bool:
+    """True for an env mapping or the pair sequence ``asdict`` emits."""
+    if isinstance(value, dict):
+        return True
+    return isinstance(value, (list, tuple)) and all(
+        isinstance(item, (list, tuple)) and len(item) == 2 for item in value
+    )
+
+
 def _limits_override_pairs(raw: Any) -> tuple[tuple[str, int], ...]:
     """P-240: ``llm.limits`` mapping → hashable pairs (positive ints only)."""
     if not isinstance(raw, dict):
@@ -1544,6 +1589,7 @@ def _parse_llm_config(data: dict[str, Any]) -> LlmConfig:
             timeout_sec=int(acp_data.get("timeout_sec", 1800)),
             max_turns=_safe_int(acp_data.get("max_turns"), 1),
             auth_policy=str(acp_data.get("auth_policy", "") or "").strip().lower(),
+            env=_acp_env_pairs(acp_data.get("env")),
         ),
     )
 
