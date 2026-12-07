@@ -2830,12 +2830,21 @@ class CodeAgent:
                             for tnode in ast.walk(target_tree):
                                 if isinstance(tnode, ast.ClassDef):
                                     exported.add(tnode.name)
-                                elif isinstance(tnode, ast.FunctionDef):
+                                elif isinstance(
+                                    tnode, (ast.FunctionDef, ast.AsyncFunctionDef),
+                                ):
                                     exported.add(tnode.name)
                                 elif isinstance(tnode, ast.Assign):
                                     for t in tnode.targets:
                                         if isinstance(t, ast.Name):
                                             exported.add(t.id)
+                                elif (
+                                    isinstance(tnode, ast.AnnAssign)
+                                    and isinstance(tnode.target, ast.Name)
+                                    and tnode.value is not None
+                                ):
+                                    # `X: T = ...` binds X; `X: T` alone does not.
+                                    exported.add(tnode.target.id)
                             for alias in node.names:
                                 name = alias.name
                                 if name != "*" and name not in exported:
