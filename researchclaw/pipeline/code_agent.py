@@ -937,21 +937,36 @@ class CodeAgent:
 
     def _symbol_only_repair(
         self, *, file_name: str, base: str, missing: list[str], system: str,
-        budget: int,
+        budget: int, violations: list[str] | None = None,
     ) -> str:
-        """P-314: ask only for the missing top-level definitions.
+        """P-314/P-318: repair the definitions the contract still rejects.
 
-        Returns the merged module when the appended snippet compiles, or ``""``
-        so the caller keeps the existing failure path.
+        P-314 only appended missing names, so a mixed violation (a missing
+        constant plus a wrong signature) could never be satisfied.  Names that
+        already exist are now replaced in place with the corrected definition;
+        missing names are appended.  Returns the merged module when it
+        compiles, or ``""`` so the caller keeps the existing failure path.
         """
-        if not missing:
+        names: list[str] = list(dict.fromkeys(missing))
+        for item in violations or []:
+            match = re.match(r"(\w+) signature ", str(item))
+            if match:
+                names.append(match.group(1))
+        names = list(dict.fromkeys(names))
+        if not names:
             return ""
+        issue_text = "\n".join(f"- {item}" for item in (violations or []))
         prompt = (
-            f"The module {file_name} is missing these top-level names that "
-            f"the blueprint declares: {', '.join(missing)}.\n"
-            "Reply with ONE python code block that defines ONLY those names "
-            "at module level. Do not repeat the rest of the module, do not "
-            "add prose, and do not use placeholders that raise."
+            f"The module {file_name} violates its declared contract.\n"
+            + (f"Violations:\n{issue_text}\n" if issue_text else "")
+            + f"Reply with ONE python code block that defines ONLY these "
+            f"top-level names: {', '.join(names)}.\n"
+            "For a function or class that already exists with the wrong "
+            "signature, re-emit its COMPLETE corrected definition with the "
+            "blueprint parameter list; keep the body logic unless the "
+            "violation requires a change. For a missing name, emit a real "
+            "module-level definition. Do not repeat the rest of the module, "
+            "do not add prose, and do not use placeholders that raise."
         )
         try:
             resp = self._chat(system, prompt, max_tokens=min(int(budget), 8192))
@@ -961,12 +976,83 @@ class CodeAgent:
         snippet = self._extract_single_file_code(resp.content, file_name)
         if not snippet:
             return ""
-        merged = base.rstrip() + "\n\n\n" + snippet.strip() + "\n"
+        merged = self._merge_symbol_definitions(base, snippet, names)
+        if not merged:
+            return ""
         try:
             compile(merged, file_name, "exec")
         except SyntaxError:
             return ""
         return merged
+
+    @staticmethod
+    def _merge_symbol_definitions(
+        base: str, snippet: str, names: list[str],
+    ) -> str:
+        """Replace existing top-level definitions and append the new ones.
+
+        Returns ``""`` when any requested name is absent from the snippet or
+        either source cannot be parsed.
+        """
+        def _top_level(source: str) -> dict[str, tuple[int, int, str]]:
+            tree = ast.parse(source)
+            lines = source.splitlines(keepends=True)
+            found: dict[str, tuple[int, int, str]] = {}
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                     ast.ClassDef)):
+                    node_names = [node.name]
+                elif isinstance(node, ast.Assign):
+                    node_names = [
+                        target.id for target in node.targets
+                        if isinstance(target, ast.Name)
+                    ]
+                elif isinstance(node, ast.AnnAssign) and isinstance(
+                    node.target, ast.Name,
+                ):
+                    node_names = [node.target.id]
+                else:
+                    continue
+                if not node_names:
+                    continue
+                start = node.lineno
+                if getattr(node, "decorator_list", None):
+                    start = min(
+                        start, min(d.lineno for d in node.decorator_list),
+                    )
+                end = getattr(node, "end_lineno", node.lineno)
+                text = "".join(lines[start - 1:end])
+                for name in node_names:
+                    found[name] = (start, end, text)
+            return found
+
+        try:
+            base_defs = _top_level(base)
+            snippet_defs = _top_level(snippet)
+        except SyntaxError:
+            return ""
+
+        if any(name not in snippet_defs for name in names):
+            return ""
+
+        base_lines = base.splitlines(keepends=True)
+        replacements: list[tuple[int, int, str]] = []
+        appends: list[str] = []
+        for name in names:
+            start, end, text = snippet_defs[name]
+            if not text.endswith("\n"):
+                text += "\n"
+            if name in base_defs:
+                base_start, base_end, _ = base_defs[name]
+                replacements.append((base_start, base_end, text))
+            else:
+                appends.append(text.rstrip("\n"))
+        for start, end, text in sorted(replacements, reverse=True):
+            base_lines[start - 1:end] = [text]
+        merged = "".join(base_lines).rstrip()
+        if appends:
+            merged += "\n\n\n" + "\n\n".join(appends)
+        return merged + "\n"
 
     def _repair_blueprint_yaml(
         self,
@@ -1987,6 +2073,7 @@ class CodeAgent:
                         missing=missing,
                         system=sp.system,
                         budget=budget,
+                        violations=violations,
                     )
                     if _merged and not file_contract_violations(
                         blueprint, file_name, _merged,
