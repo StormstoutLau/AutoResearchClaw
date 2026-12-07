@@ -131,6 +131,9 @@ class TestBlueprintWiring:
         monkeypatch.setattr(agent, "_chat", fake_chat)
         _spec, blueprint = agent._phase1_blueprint("topic", "plan", "auroc_delta")
 
-        assert seen == [8_192, 32_768, 65_536]
+        # P-314: after the ladder escalated, one compact-blueprint retry runs
+        # at the top budget.
+        assert seen == [8_192, 32_768, 65_536, 65_536]
+        assert agent._codegen_diag.get("blueprint_compact_retry") == "applied"
         assert blueprint is not None
         assert [f["name"] for f in blueprint["files"]] == ["config.py"]

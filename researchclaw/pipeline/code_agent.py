@@ -129,6 +129,18 @@ _YAML_REPAIR_SUFFIX = (
     "- Keep the same keys, file names and generation_order values.\n"
 )
 
+_BLUEPRINT_COMPACT_SUFFIX = (
+    "\n\n---\n"
+    "Your previous blueprint was truncated by the output limit. Re-emit a "
+    "COMPACT blueprint with the same schema.\n"
+    "Rules:\n"
+    "- Output exactly one ```yaml fenced block and nothing else.\n"
+    "- Keep every file name, generation_order, symbol and signature.\n"
+    "- Shorten prose: purpose/description at most 120 characters each, no "
+    "rationale, no examples, no implementation notes.\n"
+    "- Keep the whole answer under 20000 characters.\n"
+)
+
 _BLUEPRINT_SIZE_SUFFIX = (
     "\n\n---\n"
     "Your previous blueprint exceeds the single-file generation budget: one "
@@ -683,6 +695,23 @@ class CodeAgent:
 
         # Parse YAML into structured blueprint
         blueprint = self._parse_blueprint(arch_spec)
+        if _budget != _start and blueprint is not None:
+            # P-314: the ladder escalated because the answer was truncated.  A
+            # 46k-char blueprint is what the downstream contracts drift on, so
+            # one compact re-emission is attempted; it is adopted only when it
+            # still declares at least as many files.
+            compact_bp, compact_spec = self._compact_blueprint_retry(
+                sp.system, sp.user, budget=_budget,
+            )
+            if compact_bp is not None and len(compact_bp.get("files") or []) >= len(
+                blueprint.get("files") or [],
+            ):
+                blueprint = compact_bp
+                arch_spec = compact_spec
+                self._codegen_diag["blueprint_compact_retry"] = "applied"
+                self._log_event("  Compact blueprint adopted")
+            else:
+                self._codegen_diag["blueprint_compact_retry"] = "rejected"
         if blueprint is None:
             # B-32 M1 D-5: one narrow "YAML only" retry before giving up on
             # the sequential path (LangChain OutputFixingParser uses
@@ -733,6 +762,66 @@ class CodeAgent:
             self._log_event("  WARNING: Could not parse blueprint YAML")
 
         return arch_spec, blueprint
+
+    def _compact_blueprint_retry(
+        self, system: str, user: str, *, budget: int,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """P-314: ask for a compact blueprint after a truncation ladder.
+
+        Returns ``(blueprint, yaml_text)``; ``(None, "")`` when the reply is
+        truncated, unparseable or the call fails, so the caller keeps the
+        original blueprint.
+        """
+        self._log_event("  Blueprint truncated — requesting a compact blueprint")
+        try:
+            resp = self._chat(
+                system, user + _BLUEPRINT_COMPACT_SUFFIX, max_tokens=budget,
+            )
+        except Exception as exc:  # noqa: BLE001 - best effort
+            logger.warning("Compact blueprint retry failed: %s", exc)
+            return None, ""
+        if getattr(resp, "truncated", False):
+            return None, ""
+        text = str(getattr(resp, "content", "") or "")
+        match = re.search(r"```ya?ml\s*\n(.*?)(?:```|\Z)", text, re.DOTALL)
+        spec = match.group(1).strip() if match else text.strip()
+        blueprint = self._parse_blueprint(spec)
+        if blueprint is None:
+            return None, ""
+        return blueprint, spec
+
+    def _symbol_only_repair(
+        self, *, file_name: str, base: str, missing: list[str], system: str,
+        budget: int,
+    ) -> str:
+        """P-314: ask only for the missing top-level definitions.
+
+        Returns the merged module when the appended snippet compiles, or ``""``
+        so the caller keeps the existing failure path.
+        """
+        if not missing:
+            return ""
+        prompt = (
+            f"The module {file_name} is missing these top-level names that "
+            f"the blueprint declares: {', '.join(missing)}.\n"
+            "Reply with ONE python code block that defines ONLY those names "
+            "at module level. Do not repeat the rest of the module, do not "
+            "add prose, and do not use placeholders that raise."
+        )
+        try:
+            resp = self._chat(system, prompt, max_tokens=min(int(budget), 8192))
+        except Exception as exc:  # noqa: BLE001 - best effort
+            logger.warning("Symbol-only repair failed for %s: %s", file_name, exc)
+            return ""
+        snippet = self._extract_single_file_code(resp.content, file_name)
+        if not snippet:
+            return ""
+        merged = base.rstrip() + "\n\n\n" + snippet.strip() + "\n"
+        try:
+            compile(merged, file_name, "exec")
+        except SyntaxError:
+            return ""
+        return merged
 
     def _repair_blueprint_yaml(
         self,
@@ -1735,32 +1824,62 @@ class CodeAgent:
                         f"  {file_name}: contract satisfied after repair"
                     )
                 else:
-                    reason = "symbols_missing" if missing else "signature_mismatch"
-                    self._codegen_diag.setdefault("module_failures", []).append({
-                        "file": file_name,
-                        "reason": reason,
-                        "budget_tokens": budget,
-                        "missing_symbols": missing[:20],
-                        "contract_violations": violations[:20],
-                    })
-                    self._record_module_failure(
+                    # P-314: one symbol-only round before refusing the module.
+                    # Re-emitting the whole file is what just failed; asking
+                    # for only the missing top-level definitions is a far
+                    # smaller answer and cannot be truncated by file size.
+                    _merged = self._symbol_only_repair(
                         file_name=file_name,
-                        reason=reason,
-                        truncated=False,
-                        file_spec_str=file_spec_str,
-                        dep_code=dep_code,
-                        prompt_version=getattr(sp, "version", ""),
-                        model=str(getattr(resp2, "model", "") or ""),
+                        base=code2 or code,
+                        missing=missing,
+                        system=sp.system,
+                        budget=budget,
                     )
-                    message = (
-                        f"{file_name}: declared contract still violated after "
-                        f"repair ({'; '.join(violations[:3])})"
-                    )
-                    self._log_event(f"  ERROR: {message}")
-                    logger.error("Stage 10 module generation failed: %s", message)
-                    raise ModuleExtractionError(
-                        file_name=file_name, reason=reason,
-                    )
+                    if _merged and not file_contract_violations(
+                        blueprint, file_name, _merged,
+                    ):
+                        code = _merged
+                        self._codegen_diag.setdefault(
+                            "symbol_only_repairs", [],
+                        ).append(file_name)
+                        self._log_event(
+                            f"  {file_name}: contract satisfied after "
+                            "symbol-only repair"
+                        )
+                    else:
+                        reason = (
+                            "symbols_missing" if missing else "signature_mismatch"
+                        )
+                        self._codegen_diag.setdefault(
+                            "module_failures", [],
+                        ).append({
+                            "file": file_name,
+                            "reason": reason,
+                            "budget_tokens": budget,
+                            "missing_symbols": missing[:20],
+                            "contract_violations": violations[:20],
+                            "symbol_only_repair": bool(_merged),
+                        })
+                        self._record_module_failure(
+                            file_name=file_name,
+                            reason=reason,
+                            truncated=False,
+                            file_spec_str=file_spec_str,
+                            dep_code=dep_code,
+                            prompt_version=getattr(sp, "version", ""),
+                            model=str(getattr(resp2, "model", "") or ""),
+                        )
+                        message = (
+                            f"{file_name}: declared contract still violated "
+                            f"after repair ({'; '.join(violations[:3])})"
+                        )
+                        self._log_event(f"  ERROR: {message}")
+                        logger.error(
+                            "Stage 10 module generation failed: %s", message,
+                        )
+                        raise ModuleExtractionError(
+                            file_name=file_name, reason=reason,
+                        )
 
             # P-268: ast.parse accepts a misplaced ``from __future__``; only
             # compile() rejects it.  Check at the module boundary so the stage

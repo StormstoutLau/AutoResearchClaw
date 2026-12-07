@@ -663,6 +663,16 @@ subprocess_calls:
     owner: P-106
     expires: null
 
+  - id: S-066
+    relpath: researchclaw/pipeline/static_gate.py
+    qualname: run_static_gate
+    ordinal: 1
+    category: A
+    env: inherit
+    reason: "P-314 standard static analysis: runs pylint over generated modules in a temp dir; degrades when pylint is absent"
+    owner: P-106
+    expires: null
+
 write_sites:
   - id: W-001
     relpath: researchclaw/experiment/code_agent.py

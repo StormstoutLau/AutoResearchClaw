@@ -130,7 +130,9 @@ class TestBlueprintFence:
 
         agent._chat = fake_chat  # type: ignore[assignment]
         _arch, blueprint = agent._phase1_blueprint("topic", "plan", "accuracy")
-        assert calls == [8192, 32768]
+        # P-314: the escalation is followed by one compact-blueprint retry.
+        assert calls == [8192, 32768, 32768]
+        assert agent._codegen_diag.get("blueprint_compact_retry") == "applied"
         assert blueprint is not None
         assert len(blueprint["files"]) == 2
 
