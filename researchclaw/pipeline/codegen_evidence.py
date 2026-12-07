@@ -1180,8 +1180,9 @@ def call_site_issues(files: Mapping[str, str]) -> list[str]:
     function (p301: ``_inject_regime_shift`` was called with five positional
     arguments while the definition accepted four).  This check is
     intentionally high-precision: it reports only definite ``TypeError`` cases
-    — too many positional arguments, or a keyword name the definition cannot
-    accept — and skips anything involving ``*args`` / ``**kwargs``.
+    — too many positional arguments, a keyword name the definition cannot
+    accept, or a required positional argument the call never supplies — and
+    skips anything involving ``*args`` / ``**kwargs``.
     """
     trees: dict[str, ast.Module] = {}
     for name, code in files.items():
@@ -1262,4 +1263,22 @@ def call_site_issues(files: Mapping[str, str]) -> list[str]:
                         f"{', '.join(unknown)}; '{target[0]}.py' accepts "
                         f"{', '.join(sorted(accepted)) or 'none'}"
                     )
+            # P-327: a call that omits a required positional parameter is the
+            # mirror image of the too-many case (p323: ``build_monitor_inputs()``
+            # needed dataset/model/config and failed only at probe time).
+            required = max(0, len(positional) - len(args.defaults))
+            supplied = {arg.arg for arg in positional[: len(call.args)]}
+            supplied |= {
+                keyword.arg for keyword in call.keywords if keyword.arg
+            }
+            missing = [
+                arg.arg for arg in positional[:required]
+                if arg.arg not in supplied
+            ]
+            if missing:
+                issues.append(
+                    f"[{name}] {target[1]}() is missing required argument(s) "
+                    f"{', '.join(missing)}; '{target[0]}.py' defines "
+                    f"({', '.join(arg.arg for arg in positional)})"
+                )
     return issues
