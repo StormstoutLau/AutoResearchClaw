@@ -10,6 +10,7 @@ Key advantage: a single persistent session maintains context across all
 from __future__ import annotations
 
 import atexit
+import hashlib
 import logging
 import os
 import re
@@ -83,17 +84,35 @@ class ACPClient:
             ACPClient._atexit_registered = True
 
     @classmethod
-    def from_rc_config(cls, rc_config: Any) -> ACPClient:
-        """Build from a ResearchClaw ``RCConfig``."""
+    def from_rc_config(
+        cls, rc_config: Any, *, run_id: str = "", cwd: str | None = None,
+    ) -> ACPClient:
+        """Build from a ResearchClaw ``RCConfig``.
+
+        P-319: ``run_id`` scopes the session name so two runs on the same
+        machine never share agent context.  ``cwd`` overrides the configured
+        value; the executor passes the run directory.
+        """
         acp = rc_config.llm.acp
         return cls(ACPConfig(
             agent=acp.agent,
-            cwd=acp.cwd,
+            cwd=cwd if cwd is not None else acp.cwd,
             acpx_command=getattr(acp, "acpx_command", ""),
-            session_name=getattr(acp, "session_name", "researchclaw"),
+            session_name=cls._session_name(
+                getattr(acp, "session_name", "researchclaw"), run_id,
+            ),
             timeout_sec=getattr(acp, "timeout_sec", 1800),
             max_turns=getattr(acp, "max_turns", 1),
         ))
+
+    @staticmethod
+    def _session_name(base: str, run_id: str = "") -> str:
+        """Return the run-scoped session name (``<prefix>-<run hash>``)."""
+        prefix = str(base or "researchclaw").strip() or "researchclaw"
+        if not run_id:
+            return prefix
+        digest = hashlib.sha1(str(run_id).encode("utf-8")).hexdigest()[:8]
+        return f"{prefix}-{digest}"
 
     # ------------------------------------------------------------------
     # Public interface (matches LLMClient)
@@ -124,7 +143,12 @@ class ACPClient:
         when the reasoning trace itself is what you want.
         """
         prompt_text = self._messages_to_prompt(messages, system=system)
+        prompt_text += self._constraint_block(
+            max_tokens=max_tokens, json_mode=json_mode,
+        )
+        started = time.monotonic()
         content = self._send_prompt(prompt_text)
+        elapsed = time.monotonic() - started
         if strip_thinking:
             from researchclaw.utils.thinking_tags import strip_thinking_tags
             content = strip_thinking_tags(content)
@@ -132,7 +156,38 @@ class ACPClient:
             content=content,
             model=f"acp:{self.config.agent}",
             finish_reason="stop",
+            prompt_chars=len(prompt_text),
+            response_chars=len(content),
+            elapsed_sec=round(elapsed, 6),
         )
+
+    @staticmethod
+    def _constraint_block(
+        *, max_tokens: int | None = None, json_mode: bool = False,
+    ) -> str:
+        """P-319: text-only and size/format constraints for every prompt.
+
+        ``json_mode`` is not forwarded by acpx, so the format request has to
+        live in the prompt itself; the post-hoc tolerant parser stays.
+        """
+        lines = [
+            "",
+            "",
+            "[Output constraints]",
+            "Respond with text only. Do NOT use tools, read or write files, "
+            "or run terminal commands.",
+        ]
+        if json_mode:
+            lines.append(
+                "Return exactly one JSON object and nothing else — no prose, "
+                "no markdown fences."
+            )
+        if max_tokens:
+            lines.append(
+                f"Keep the response under about {max(int(max_tokens), 1) * 4} "
+                "characters."
+            )
+        return "\n".join(lines)
 
     def preflight(self) -> tuple[bool, str]:
         """Check that acpx and the agent are available."""
@@ -196,9 +251,13 @@ class ACPClient:
     # ------------------------------------------------------------------
 
     def _resolve_acpx(self) -> str | None:
-        """Resolve the acpx binary path (cached)."""
+        """Resolve the acpx binary path (cached).
+
+        A configured ``acpx_command`` may be a bare name; resolve it through
+        PATH so Windows npm wrappers (``acpx.cmd``) are found (P-319).
+        """
         if self._acpx:
-            return self._acpx
+            return shutil.which(self._acpx) or self._acpx
         self._acpx = _find_acpx()
         return self._acpx
 
@@ -225,7 +284,7 @@ class ACPClient:
              self.config.agent, "sessions", "ensure",
              "--name", self.config.session_name],
             capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=30,
+            errors="replace", timeout=self._SESSION_TIMEOUT_SEC,
         )
         if result.returncode != 0:
             # Fall back to 'new'
@@ -234,7 +293,7 @@ class ACPClient:
                  self.config.agent, "sessions", "new",
                  "--name", self.config.session_name],
                 capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=30,
+                errors="replace", timeout=self._SESSION_TIMEOUT_SEC,
             )
             if result.returncode != 0:
                 raise RuntimeError(
@@ -258,7 +317,7 @@ class ACPClient:
                  self.config.agent, "-s", self.config.session_name,
                  _warmup],
                 capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=60,
+                errors="replace", timeout=self._WARMUP_TIMEOUT_SEC,
             )
         except Exception:  # noqa: BLE001
             logger.debug("ACP warm-up prompt failed (non-fatal)")
@@ -271,6 +330,11 @@ class ACPClient:
     # several fixed arguments plus quoting overhead, so leave generous headroom
     # on Windows and switch to temp-file transport earlier.
     _MAX_CLI_PROMPT_BYTES = 20_000 if sys.platform == "win32" else 100_000
+    # P-319: Claude Code cold start took 24 s locally; the old 30 s session
+    # timeout made the first `sessions ensure` fail.  Warm-up needs its own
+    # (longer) budget because it is a real model turn.
+    _SESSION_TIMEOUT_SEC = 120
+    _WARMUP_TIMEOUT_SEC = 180
     # On Windows, npm-installed CLIs usually resolve to ``.cmd`` launchers,
     # which are routed through ``cmd.exe`` and hit a much smaller practical
     # command-line limit (~8 KB). Use file transport much earlier there.

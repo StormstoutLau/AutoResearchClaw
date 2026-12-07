@@ -53,7 +53,7 @@ class TracingLLM:
         digest = prompt_digest(messages, kwargs.get("system"))
         response = self._inner.chat(messages, **kwargs)
         try:
-            record_llm_call(self._stage_dir, {
+            row: dict[str, Any] = {
                 "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "model": getattr(response, "model", ""),
                 "prompt_sha256": digest,
@@ -61,7 +61,14 @@ class TracingLLM:
                     getattr(response, "content", "")
                 ),
                 "status": "ok",
-            })
+            }
+            # P-319: ACP has no token usage; record characters and latency so
+            # budget/audit checks have a measurable quantity.
+            for key in ("prompt_chars", "response_chars", "elapsed_sec"):
+                value = getattr(response, key, 0)
+                if value:
+                    row[key] = value
+            record_llm_call(self._stage_dir, row)
         except Exception:  # noqa: BLE001 - trace is advisory only
             pass
         return response
