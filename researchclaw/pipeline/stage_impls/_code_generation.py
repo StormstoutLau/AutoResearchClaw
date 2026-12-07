@@ -974,6 +974,7 @@ def _generate_entrypoint(
     exp_plan: str = "",
     max_attempts: int = 2,
     blueprint: dict[str, Any] | None = None,
+    extra_issues: list[str] | None = None,
 ) -> str:
     """B-29: ask for one complete ``main.py`` that satisfies the contract.
 
@@ -982,6 +983,10 @@ def _generate_entrypoint(
     (P-231 D-2) the names the blueprint assigns to ``main.py`` itself — a thin
     driver cannot satisfy those, so hiding them made every regeneration drop
     them.
+
+    P-326: ``extra_issues`` carries rejections that only the caller can see —
+    the cross-file call-site check runs after this function returns, so the
+    model used to retry without knowing why its candidate was refused.
     """
     system = pm.system("code_generation")
     contract = (
@@ -993,9 +998,10 @@ def _generate_entrypoint(
     contract = (contract or "") + _entrypoint_skeleton(blueprint, metric)
     # P-321: the first attempt must know why the current main.py is rejected;
     # otherwise a correct rewrite cannot target the actual contract gap.
-    issues: list[str] | None = (
-        _entrypoint_issues(files.get("main.py", "")) or None
-    )
+    prompt_issues: list[str] | None = [
+        *_entrypoint_issues(files.get("main.py", "")),
+        *(extra_issues or []),
+    ] or None
     for attempt in range(1, max_attempts + 1):
         budget = (
             ENTRYPOINT_MAX_TOKENS if attempt == 1
@@ -1006,7 +1012,7 @@ def _generate_entrypoint(
             metric=metric,
             files=files,
             exp_plan=exp_plan,
-            previous_issues=issues,
+            previous_issues=prompt_issues,
             symbol_contract=contract,
         )
         resp = _chat_with_prompt(llm, system, user, max_tokens=budget)
@@ -1061,6 +1067,7 @@ def _generate_entrypoint(
                 if code.strip() else ""
             ),
         )
+        prompt_issues = [*issues, *(extra_issues or [])] or None
     return ""
 
 
@@ -1179,27 +1186,53 @@ def _ensure_entrypoint(
             "keeping the previous main.py",
             "; ".join(problems[:4]),
         )
-        # P-307 (C-3): the rejected candidate must not leave an entrypoint the
-        # contract already rejects.  Recover deterministically before giving up.
-        for _label, _fallback in _entrypoint_recovery_candidates(files, metric):
-            _recovered = dict(files)
-            _recovered["main.py"] = _fallback
-            if _new_contract_issues(files, _recovered, blueprint):
-                continue
-            files["main.py"] = _fallback
-            try:
-                exp_dir.mkdir(parents=True, exist_ok=True)
-                (exp_dir / "main.py").write_text(_fallback, encoding="utf-8")
-            except OSError as exc:
-                logger.warning(
-                    "Stage 10: could not write recovered main.py: %s", exc,
-                )
-            logger.warning(
-                "Stage 10: entrypoint recovered with a %s (%d chars)",
-                _label, len(_fallback),
+        # P-326: the cross-file call-site check runs after generation, so the
+        # model never saw why its complete-looking candidate was refused
+        # (p323: ``run_evaluation(cfg=...)`` against a config-only signature).
+        # Feed the rejection back once before deterministic recovery.
+        if llm is not None:
+            retry_code = _generate_entrypoint(
+                llm, pm, topic=topic, metric=metric, files=files,
+                exp_plan=exp_plan, blueprint=blueprint,
+                max_attempts=1, extra_issues=problems,
             )
+            retry_candidate = dict(files)
+            retry_candidate["main.py"] = retry_code
+            retry_problems = (
+                _new_contract_issues(files, retry_candidate, blueprint)
+                if retry_code.strip() else problems
+            )
+            if retry_code.strip() and not retry_problems:
+                logger.warning(
+                    "Stage 10: entrypoint retry with rejection reasons "
+                    "accepted (%d chars)",
+                    len(retry_code),
+                )
+                code = retry_code
+                problems = []
+        if problems:
+            # P-307 (C-3): the rejected candidate must not leave an entrypoint
+            # the contract already rejects.  Recover deterministically before
+            # giving up.
+            for _label, _fallback in _entrypoint_recovery_candidates(files, metric):
+                _recovered = dict(files)
+                _recovered["main.py"] = _fallback
+                if _new_contract_issues(files, _recovered, blueprint):
+                    continue
+                files["main.py"] = _fallback
+                try:
+                    exp_dir.mkdir(parents=True, exist_ok=True)
+                    (exp_dir / "main.py").write_text(_fallback, encoding="utf-8")
+                except OSError as exc:
+                    logger.warning(
+                        "Stage 10: could not write recovered main.py: %s", exc,
+                    )
+                logger.warning(
+                    "Stage 10: entrypoint recovered with a %s (%d chars)",
+                    _label, len(_fallback),
+                )
+                return files
             return files
-        return files
 
     files["main.py"] = code
     try:
