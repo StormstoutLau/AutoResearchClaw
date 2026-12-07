@@ -44,6 +44,8 @@ class ACPConfig:
     session_name: str = "researchclaw"
     timeout_sec: int = 1800  # per-prompt timeout
     max_turns: int = 1  # turns allowed per prompt before acpx aborts the call
+    # P-322: acpx global option; "skip" or "fail"; empty keeps acpx default.
+    auth_policy: str = ""
 
 
 def _find_acpx() -> str | None:
@@ -103,6 +105,7 @@ class ACPClient:
             ),
             timeout_sec=getattr(acp, "timeout_sec", 1800),
             max_turns=getattr(acp, "max_turns", 1),
+            auth_policy=str(getattr(acp, "auth_policy", "") or ""),
         ))
 
     @staticmethod
@@ -217,7 +220,7 @@ class ACPClient:
             return
         try:
             subprocess.run(
-                [acpx, "--ttl", "0", "--cwd", self._abs_cwd(),
+                self._acpx_prefix(acpx) + ["--ttl", "0", "--cwd", self._abs_cwd(),
                  self.config.agent, "sessions", "close",
                  self.config.session_name],
                 capture_output=True, text=True, encoding="utf-8",
@@ -261,6 +264,17 @@ class ACPClient:
         self._acpx = _find_acpx()
         return self._acpx
 
+    def _acpx_prefix(self, acpx: str) -> list[str]:
+        """Return the acpx launcher plus global options (P-322).
+
+        ``--auth-policy`` is a global acpx flag and must precede the agent
+        command, so every session/prompt/close invocation goes through here.
+        """
+        args = [acpx]
+        if self.config.auth_policy:
+            args += ["--auth-policy", self.config.auth_policy]
+        return args
+
     def _abs_cwd(self) -> str:
         return os.path.abspath(self.config.cwd)
 
@@ -280,7 +294,7 @@ class ACPClient:
 
         # Use 'ensure' which finds existing or creates new
         result = subprocess.run(
-            [acpx, "--ttl", "0", "--cwd", self._abs_cwd(),
+            self._acpx_prefix(acpx) + ["--ttl", "0", "--cwd", self._abs_cwd(),
              self.config.agent, "sessions", "ensure",
              "--name", self.config.session_name],
             capture_output=True, text=True, encoding="utf-8",
@@ -289,7 +303,7 @@ class ACPClient:
         if result.returncode != 0:
             # Fall back to 'new'
             result = subprocess.run(
-                [acpx, "--ttl", "0", "--cwd", self._abs_cwd(),
+                self._acpx_prefix(acpx) + ["--ttl", "0", "--cwd", self._abs_cwd(),
                  self.config.agent, "sessions", "new",
                  "--name", self.config.session_name],
                 capture_output=True, text=True, encoding="utf-8",
@@ -312,7 +326,8 @@ class ACPClient:
         )
         try:
             subprocess.run(
-                [acpx, "--approve-all", "--max-turns", str(self.config.max_turns),
+                self._acpx_prefix(acpx) + [
+                 "--approve-all", "--max-turns", str(self.config.max_turns),
                  "--ttl", "0", "--cwd", self._abs_cwd(),
                  self.config.agent, "-s", self.config.session_name,
                  _warmup],
@@ -537,8 +552,8 @@ class ACPClient:
 
     def _send_prompt_cli(self, acpx: str, prompt: str) -> str:
         """Send prompt as a CLI argument (original path)."""
-        cmd = [
-            acpx, "--approve-all", "--max-turns", str(self.config.max_turns),
+        cmd = self._acpx_prefix(acpx) + [
+            "--approve-all", "--max-turns", str(self.config.max_turns),
             "--ttl", "0", "--cwd", self._abs_cwd(),
             self.config.agent, "-s", self.config.session_name, prompt,
         ]
@@ -557,8 +572,8 @@ class ACPClient:
 
     def _send_prompt_via_file(self, acpx: str, prompt: str) -> str:
         """Send prompt via stdin pipe (``-f -``) to avoid CLI arg limits."""
-        cmd = [
-            acpx, "--approve-all", "--max-turns", str(self.config.max_turns),
+        cmd = self._acpx_prefix(acpx) + [
+            "--approve-all", "--max-turns", str(self.config.max_turns),
             "--ttl", "0", "--cwd", self._abs_cwd(),
             self.config.agent, "-s", self.config.session_name,
             "-f", "-",
