@@ -614,6 +614,21 @@ def _request_repair_response(
     return resp
 
 
+# P-325: run p323's per-file static repair received a 3.3k-char truncated
+# data.py and rejected it, then burned the next two files on empty replies.
+# The symbol path (P-235) and the main repair cycle (P-300) already continue
+# truncated replies; per-file static repair must use the same policy.
+_FILE_REPAIR_MAX_TOKENS = 16384
+
+
+def _request_file_repair(llm: LLMClient, prompt: Any):
+    """P-325: per-file static repair with continuation and a real budget."""
+    return _request_repair_response(
+        llm, prompt.system, prompt.user,
+        max_tokens=_FILE_REPAIR_MAX_TOKENS,
+    )
+
+
 def _probe_block_edit_repair(
     llm: LLMClient,
     pm: PromptManager,
@@ -3194,7 +3209,7 @@ def _execute_code_generation_impl(
                 issues_text=issues_text,
                 all_files_ctx=all_files_ctx,
             )
-            resp = _chat_with_prompt(llm, rp.system, rp.user)
+            resp = _request_file_repair(llm, rp)
             _repaired = _extract_code_block(resp.content)
             _record_repair_trace(
                 stage_dir,
