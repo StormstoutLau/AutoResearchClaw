@@ -141,7 +141,37 @@ _BLUEPRINT_COMPACT_SUFFIX = (
     "- Keep the whole answer under 20000 characters.\n"
 )
 
+_BLUEPRINT_SKELETON_SUFFIX = (
+    "\n\n---\n"
+    "Your previous blueprint was truncated by the output limit. Instead of "
+    "re-emitting it, produce ONLY the file-list skeleton.\n"
+    "Rules:\n"
+    "- Output exactly one ```yaml fenced block and nothing else.\n"
+    "- For every file emit ONLY: name, generation_order, dependencies, "
+    "purpose (at most 80 characters), max_lines.\n"
+    "- Do NOT emit classes, functions, pseudocode, signatures or prose.\n"
+    "- Keep the same file set and generation_order as a full blueprint.\n"
+    "- Keep the whole answer under 4000 characters.\n"
+)
+
+_BLUEPRINT_DETAIL_SUFFIX = (
+    "\n\n---\n"
+    "Output ONLY the per-file contract for the files listed above.\n"
+    "Rules:\n"
+    "- Output exactly one ```yaml fenced block and nothing else.\n"
+    "- Use the same file names; no new files, no generation_order or "
+    "dependencies.\n"
+    "- For each file emit `classes` (name, methods with a one-line "
+    "signature) and `functions` (name, signature, pseudocode of at most 3 "
+    "lines) and `required_symbols` for module-level constants.\n"
+    "- Keep every declared name; keep the answer under 6000 characters.\n"
+)
+
+BLUEPRINT_DETAIL_BATCH = 2
+
 _BLUEPRINT_SIZE_SUFFIX = (
+
+
     "\n\n---\n"
     "Your previous blueprint exceeds the single-file generation budget: one "
     "answer must fit in one model response, and a file over {max_lines} lines "
@@ -695,23 +725,41 @@ class CodeAgent:
 
         # Parse YAML into structured blueprint
         blueprint = self._parse_blueprint(arch_spec)
-        if _budget != _start and blueprint is not None:
-            # P-314: the ladder escalated because the answer was truncated.  A
-            # 46k-char blueprint is what the downstream contracts drift on, so
-            # one compact re-emission is attempted; it is adopted only when it
-            # still declares at least as many files.
-            compact_bp, compact_spec = self._compact_blueprint_retry(
+        _segmentation_needed = False
+        if _budget != _start:
+            if blueprint is not None:
+                # P-314: the ladder escalated because the answer was truncated.
+                # A 46k-char blueprint is what the downstream contracts drift
+                # on, so one compact re-emission is attempted; it is adopted
+                # only when it still declares at least as many files.
+                compact_bp, compact_spec = self._compact_blueprint_retry(
+                    sp.system, sp.user, budget=_budget,
+                )
+                if compact_bp is not None and len(
+                    compact_bp.get("files") or [],
+                ) >= len(blueprint.get("files") or []):
+                    blueprint = compact_bp
+                    arch_spec = compact_spec
+                    self._codegen_diag["blueprint_compact_retry"] = "applied"
+                    self._log_event("  Compact blueprint adopted")
+                else:
+                    self._codegen_diag["blueprint_compact_retry"] = "rejected"
+                    _segmentation_needed = True
+            else:
+                _segmentation_needed = True
+        if _segmentation_needed:
+            # P-315: compacting still truncated or unparseable — build the
+            # blueprint from a skeleton plus one detail call per file batch.
+            segmented_bp, segmented_spec = self._segmented_blueprint(
                 sp.system, sp.user, budget=_budget,
             )
-            if compact_bp is not None and len(compact_bp.get("files") or []) >= len(
-                blueprint.get("files") or [],
-            ):
-                blueprint = compact_bp
-                arch_spec = compact_spec
-                self._codegen_diag["blueprint_compact_retry"] = "applied"
-                self._log_event("  Compact blueprint adopted")
+            if segmented_bp is not None:
+                blueprint = segmented_bp
+                arch_spec = segmented_spec
+                self._codegen_diag["blueprint_segmentation"] = "applied"
+                self._log_event("  Segmented blueprint adopted")
             else:
-                self._codegen_diag["blueprint_compact_retry"] = "rejected"
+                self._codegen_diag["blueprint_segmentation"] = "failed"
         if blueprint is None:
             # B-32 M1 D-5: one narrow "YAML only" retry before giving up on
             # the sequential path (LangChain OutputFixingParser uses
@@ -789,6 +837,99 @@ class CodeAgent:
         if blueprint is None:
             return None, ""
         return blueprint, spec
+
+    def _segmented_blueprint(
+        self, system: str, user: str, *, budget: int,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """P-315: build the blueprint as a skeleton plus per-file contracts.
+
+        A full blueprint that truncates cannot be repaired by asking for it
+        again.  The skeleton call is small enough to always fit; each detail
+        call then only elaborates one or two files, so no single answer
+        approaches the output limit.
+        """
+        self._log_event("  Blueprint truncated — switching to segmented generation")
+        skeleton = self._blueprint_contract_call(
+            system,
+            user + _BLUEPRINT_SKELETON_SUFFIX,
+            max_tokens=min(int(budget), 8192),
+        )
+        if skeleton is None:
+            return None, ""
+        files = [
+            entry for entry in (skeleton.get("files") or [])
+            if isinstance(entry, dict) and entry.get("name")
+        ]
+        if not files:
+            return None, ""
+        for start in range(0, len(files), BLUEPRINT_DETAIL_BATCH):
+            batch = files[start:start + BLUEPRINT_DETAIL_BATCH]
+            detail = self._blueprint_contract_call(
+                system,
+                self._blueprint_detail_prompt(batch) + _BLUEPRINT_DETAIL_SUFFIX,
+                max_tokens=8192,
+            )
+            if detail is not None:
+                self._merge_blueprint_details(skeleton, detail)
+        if not self._is_valid_blueprint(skeleton):
+            return None, ""
+        import yaml
+
+        return skeleton, yaml.safe_dump(skeleton, sort_keys=False, allow_unicode=True)
+
+    def _blueprint_contract_call(
+        self, system: str, user: str, *, max_tokens: int,
+    ) -> dict[str, Any] | None:
+        """One segmented blueprint call; ``None`` when it cannot be used."""
+        try:
+            resp = self._chat(system, user, max_tokens=max_tokens)
+        except Exception as exc:  # noqa: BLE001 - best effort
+            logger.warning("Segmented blueprint call failed: %s", exc)
+            return None
+        if getattr(resp, "truncated", False):
+            return None
+        text = str(getattr(resp, "content", "") or "")
+        match = re.search(r"```ya?ml\s*\n(.*?)(?:```|\Z)", text, re.DOTALL)
+        spec = match.group(1).strip() if match else text.strip()
+        return self._parse_blueprint(spec)
+
+    @staticmethod
+    def _blueprint_detail_prompt(batch: list[dict[str, Any]]) -> str:
+        lines = ["Elaborate ONLY the contract of these blueprint files:"]
+        for entry in batch:
+            lines.append(f"- name: {entry.get('name')}")
+            lines.append(f"  purpose: {entry.get('purpose') or ''}")
+            lines.append(f"  max_lines: {entry.get('max_lines') or ''}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _merge_blueprint_details(
+        skeleton: dict[str, Any], detail: dict[str, Any],
+    ) -> None:
+        """Copy per-file contracts into the skeleton without touching order.
+
+        ``generation_order`` and ``dependencies`` stay skeleton-owned: the
+        detail call is explicitly told not to emit them, and a stray value
+        must not reorder generation.
+        """
+        def _base(name: Any) -> str:
+            return str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+        targets = {
+            _base(entry.get("name")): entry
+            for entry in (skeleton.get("files") or [])
+            if isinstance(entry, dict)
+        }
+        for entry in detail.get("files") or []:
+            if not isinstance(entry, dict):
+                continue
+            target = targets.get(_base(entry.get("name")))
+            if target is None:
+                continue
+            for key in ("classes", "functions", "required_symbols", "symbols"):
+                value = entry.get(key)
+                if isinstance(value, list) and value:
+                    target[key] = value
 
     def _symbol_only_repair(
         self, *, file_name: str, base: str, missing: list[str], system: str,
