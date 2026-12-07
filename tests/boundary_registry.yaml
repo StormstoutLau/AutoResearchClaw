@@ -438,7 +438,7 @@ subprocess_calls:
     qualname: ACPClient.close
     ordinal: 1
     category: C
-    env: inherit
+    env: sourced:_subprocess_env
     reason: "ACP session teardown"
     owner: P-106
     expires: null
@@ -448,7 +448,7 @@ subprocess_calls:
     qualname: ACPClient._ensure_session
     ordinal: 1
     category: C
-    env: inherit
+    env: sourced:_subprocess_env
     reason: "ACP session lifecycle"
     owner: P-106
     expires: null
@@ -458,7 +458,7 @@ subprocess_calls:
     qualname: ACPClient._ensure_session
     ordinal: 2
     category: C
-    env: inherit
+    env: sourced:_subprocess_env
     reason: "ACP session lifecycle"
     owner: P-106
     expires: null
@@ -468,7 +468,7 @@ subprocess_calls:
     qualname: ACPClient._ensure_session
     ordinal: 3
     category: C
-    env: inherit
+    env: sourced:_subprocess_env
     reason: "ACP session lifecycle"
     owner: P-106
     expires: null
@@ -478,7 +478,7 @@ subprocess_calls:
     qualname: ACPClient._run_acp_with_heartbeat
     ordinal: 1
     category: A
-    env: inherit
+    env: sourced:_subprocess_env
     reason: "ACP client process (host tool)"
     owner: P-106
     expires: null

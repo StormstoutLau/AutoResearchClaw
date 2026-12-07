@@ -43,13 +43,34 @@ _THINK_STRAY_CLOSE_RE = re.compile(
 )
 
 # ---------------------------------------------------------------------------
-# Pattern 2: [thinking] blocks (Claude Code / ACP)
+# Pattern 2: [thinking] lines (Claude Code / ACP)
 # ---------------------------------------------------------------------------
+#
+# acpx buffers a thought and renders it as one ``[thinking] <first line>``
+# line followed by continuation lines indented 11 spaces (aligned with the
+# marker).  The answer starts on the next line that is not such a
+# continuation, without a blank-line separator.  Deleting "until the next
+# blank line" therefore erased one-line answers together with the thought
+# (P-324: ``[thinking] ...\nARC_ACP_OK\n\n[done]`` became ``''``).
 
-_BRACKET_THINKING_RE = re.compile(
-    r"\[thinking\].*?(?=\n\n(?!\[thinking\])|\n(?:#{1,3}\s)|\n```|\Z)",
-    re.DOTALL | re.IGNORECASE,
-)
+_BRACKET_THINKING_RE = re.compile(r"^[ \t]*\[thinking\]", re.IGNORECASE)
+_BRACKET_THINKING_CONT_PREFIX = " " * 11
+
+
+def _strip_bracket_thinking(text: str) -> str:
+    """Remove acpx ``[thinking]`` marker lines and their continuations."""
+    out: list[str] = []
+    in_thinking = False
+    for line in text.splitlines(keepends=True):
+        if _BRACKET_THINKING_RE.match(line):
+            in_thinking = True
+            continue
+        if in_thinking:
+            if line.startswith(_BRACKET_THINKING_CONT_PREFIX):
+                continue
+            in_thinking = False
+        out.append(line)
+    return "".join(out)
 
 # ---------------------------------------------------------------------------
 # Pattern 3: Insight blocks (Claude Code explanatory style)
@@ -102,13 +123,9 @@ def strip_thinking_tags(text: str) -> str:
         result = _THINK_UNCLOSED_RE.sub("", result)
         result = _THINK_STRAY_CLOSE_RE.sub("", result)
 
-    # Phase 2: [thinking] blocks (ACP/Claude Code)
+    # Phase 2: [thinking] lines (ACP/Claude Code)
     if "[thinking]" in result.lower():
-        result = _BRACKET_THINKING_RE.sub("", result)
-        result = re.sub(
-            r"^\[thinking\].*$", "", result,
-            flags=re.MULTILINE | re.IGNORECASE,
-        )
+        result = _strip_bracket_thinking(result)
 
     # Phase 3: Insight blocks
     result = _INSIGHT_BLOCK_RE.sub("", result)

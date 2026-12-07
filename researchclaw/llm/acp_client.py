@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from researchclaw.llm.client import LLMResponse
@@ -46,6 +46,8 @@ class ACPConfig:
     max_turns: int = 1  # turns allowed per prompt before acpx aborts the call
     # P-322: acpx global option; "skip" or "fail"; empty keeps acpx default.
     auth_policy: str = ""
+    # P-324: extra environment for every acpx child (merged over os.environ).
+    env: dict[str, str] = field(default_factory=dict)
 
 
 def _find_acpx() -> str | None:
@@ -96,6 +98,8 @@ class ACPClient:
         value; the executor passes the run directory.
         """
         acp = rc_config.llm.acp
+        raw_env = getattr(acp, "env", ())
+        env = dict(raw_env) if isinstance(raw_env, (dict, list, tuple)) else {}
         return cls(ACPConfig(
             agent=acp.agent,
             cwd=cwd if cwd is not None else acp.cwd,
@@ -106,6 +110,7 @@ class ACPClient:
             timeout_sec=getattr(acp, "timeout_sec", 1800),
             max_turns=getattr(acp, "max_turns", 1),
             auth_policy=str(getattr(acp, "auth_policy", "") or ""),
+            env=env,
         ))
 
     @staticmethod
@@ -225,6 +230,7 @@ class ACPClient:
                  self.config.session_name],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=15,
+                env=self._subprocess_env(),
             )
         except Exception:  # noqa: BLE001
             pass
@@ -278,6 +284,20 @@ class ACPClient:
     def _abs_cwd(self) -> str:
         return os.path.abspath(self.config.cwd)
 
+    def _subprocess_env(self) -> dict[str, str] | None:
+        """Return the environment for acpx children (P-324).
+
+        ``llm.acp.env`` is applied over the inherited environment so a local
+        proxy/auth token (e.g. ``ANTHROPIC_BASE_URL``) reaches the agent
+        adapter, which does not read user-level Claude settings.  ``None``
+        keeps plain inheritance when nothing is configured.
+        """
+        if not self.config.env:
+            return None
+        env = dict(os.environ)
+        env.update({str(key): str(value) for key, value in self.config.env.items()})
+        return env
+
     def _ensure_session(self) -> None:
         """Find or create the named acpx session.
 
@@ -299,6 +319,7 @@ class ACPClient:
              "--name", self.config.session_name],
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=self._SESSION_TIMEOUT_SEC,
+            env=self._subprocess_env(),
         )
         if result.returncode != 0:
             # Fall back to 'new'
@@ -308,6 +329,7 @@ class ACPClient:
                  "--name", self.config.session_name],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=self._SESSION_TIMEOUT_SEC,
+                env=self._subprocess_env(),
             )
             if result.returncode != 0:
                 raise RuntimeError(
@@ -333,6 +355,7 @@ class ACPClient:
                  _warmup],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=self._WARMUP_TIMEOUT_SEC,
+                env=self._subprocess_env(),
             )
         except Exception:  # noqa: BLE001
             logger.debug("ACP warm-up prompt failed (non-fatal)")
@@ -494,6 +517,7 @@ class ACPClient:
             stderr=subprocess.PIPE,
             encoding="utf-8",
             errors="replace",
+            env=self._subprocess_env(),
         )
 
         # Write stdin data and close immediately so the process can read it.
