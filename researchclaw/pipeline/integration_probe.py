@@ -724,7 +724,7 @@ def _construct_monitor(cls, config, ds, model):
                 continue
         raise _ConstructorMismatch(
             f"{cls.__name__} constructor must accept "
-            "(config, model, dataset) or a compatible subset"
+            "(config, model, dataset), a compatible subset, or no arguments"
         )
 
     kwargs = {}
@@ -744,7 +744,24 @@ def _construct_monitor(cls, config, ds, model):
         except TypeError:
             pass
         else:
-            return cls(**kwargs)
+            try:
+                return cls(**kwargs)
+            except TypeError:
+                pass
+
+    # P-323: a tuning-only constructor (``window``/``tau``/...) has no
+    # documented config/model/dataset parameter.  Positional guessing used to
+    # pass the probe config into the first slot (p321: ``int(_ProbeConfig)``),
+    # so try the no-argument form before falling back to positions.
+    try:
+        sig.bind()
+    except TypeError:
+        pass
+    else:
+        try:
+            return cls()
+        except TypeError:
+            pass
 
     candidates = (
         (config, model, ds),
@@ -755,15 +772,23 @@ def _construct_monitor(cls, config, ds, model):
         (config, ds),
         (config,),
     )
+    last_error: TypeError | None = None
     for args in candidates:
         try:
             sig.bind(*args)
         except TypeError:
             continue
-        return cls(*args)
+        try:
+            return cls(*args)
+        except TypeError as exc:
+            # A signature-compatible call can still fail inside __init__
+            # (p321: int(config)); try the next shorter candidate instead.
+            last_error = exc
+            continue
+    detail = f"; last constructor error: {last_error}" if last_error else ""
     raise _ConstructorMismatch(
-        f"{cls.__name__} constructor must accept (config, model, dataset) "
-        f"or a compatible subset; signature is {sig}"
+        f"{cls.__name__} constructor must accept (config, model, dataset), "
+        f"a compatible subset, or no arguments; signature is {sig}{detail}"
     )
 
 
