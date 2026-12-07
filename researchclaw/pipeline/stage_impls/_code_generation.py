@@ -13,6 +13,7 @@ from researchclaw.adapters import AdapterBundle
 from researchclaw.config import RCConfig
 from researchclaw.experiment.validator import (
     CodeValidation,
+    ValidationIssue,
     format_issues_for_llm,
     validate_code,
     validate_data_entry_return,
@@ -81,6 +82,10 @@ from researchclaw.pipeline.stage10_alignment import (
 )
 from researchclaw.pipeline.stage10_gates import record_gate as _gate_record
 from researchclaw.pipeline import patch_edit
+from researchclaw.pipeline.static_gate import (
+    StaticIssue as _StaticIssue,
+    run_static_gate as _run_static_gate,
+)
 from researchclaw.runtime.attempt import next_attempt_number as _next_attempt_number
 from researchclaw.runtime.grant import granted_write_files, verify_grant
 from researchclaw.pipeline.stages import Stage, StageStatus
@@ -237,6 +242,31 @@ def _is_parseable(code: str, name: str = "<generated>") -> bool:
     except SyntaxError:
         return False
     return True
+
+
+def _with_static_issues(
+    validation: CodeValidation, issues: list[_StaticIssue],
+) -> CodeValidation:
+    """P-314: fold pylint findings into a validation result.
+
+    Findings use ``category="static"``: they drive the existing repair loop but
+    never join the syntax/import CRITICAL class that blocks the stage, so a
+    linter false positive cannot kill a run.
+    """
+    if not issues:
+        return validation
+    return type(validation)(issues=[
+        *validation.issues,
+        *[
+            ValidationIssue(
+                severity="error",
+                category="static",
+                message=f"{issue.check} {issue.symbol}: {issue.message}",
+                line=issue.line or None,
+            )
+            for issue in issues
+        ],
+    ])
 
 
 def _blocked_validation_report(
@@ -3002,11 +3032,42 @@ def _execute_code_generation_impl(
     repair_counts: dict[str, int] = {}
     # P-308 (M5): stop a repair loop that keeps receiving the same diagnosis.
     _last_issue_digest: dict[str, str] = {}
+    # P-314: standard static analysis (pylint) feeds the repair loop.  A
+    # missing linter degrades; findings never join the blocking CRITICAL class.
+    _static_report = _run_static_gate(files)
+    if not _static_report.available:
+        logger.info(
+            "Stage 10: static gate unavailable (%s) — degrading",
+            _static_report.reason,
+        )
+        validation_log.append(
+            f"STATIC_GATE: unavailable ({_static_report.reason})"
+        )
+    elif _static_report.issues:
+        logger.info(
+            "Stage 10: static gate found %d issue(s) in %d file(s)",
+            len(_static_report.issues),
+            len({issue.file for issue in _static_report.issues}),
+        )
+        validation_log.append(
+            "STATIC_GATE: "
+            + "; ".join(issue.to_text() for issue in _static_report.issues[:5])
+        )
+    try:
+        (stage_dir / "static_gate.json").write_text(
+            json.dumps(_static_report.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        logger.debug("Could not write static_gate.json", exc_info=True)
+
     for fname, code in list(files.items()):
         # Skip non-Python files (requirements.txt, setup.py, etc.)
         if not fname.endswith(".py"):
             continue
-        validation = validate_code(code)
+        validation = _with_static_issues(
+            validate_code(code), _static_report.for_file(fname),
+        )
         repair_attempt = 0
         # B-30: give up early when the model keeps returning unparseable code
         # instead of burning every repair slot on the same failure.
@@ -3179,7 +3240,10 @@ def _execute_code_generation_impl(
                     "unusable responses"
                 )
                 break
-            validation = validate_code(files[fname])
+            validation = _with_static_issues(
+                validate_code(files[fname]),
+                _run_static_gate({fname: files[fname]}).for_file(fname),
+            )
         if not validation.ok:
             all_valid = False
             # BUG-14: Log remaining issues prominently.  Report the repairs

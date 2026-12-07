@@ -19,6 +19,7 @@ license = {text = "MIT"}
 anthropic = ["httpx>=0.24"]
 server = ["fastapi>=0.115,<1.0", "uvicorn[standard]>=0.30,<1.0"]
 mcp = ["mcp>=2.1,<3"]
+lint = ["pylint>=3.0"]
 voice = ["httpx>=0.24"]
 # scholarly 1.7.x imports bibtexparser.bibdatabase, which was removed in
 # bibtexparser 2.x and is not upper-bounded by scholarly's own metadata, so

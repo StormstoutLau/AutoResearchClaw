@@ -81,7 +81,8 @@ class TestBlueprintPersistence:
         agent._phase1_blueprint("topic", "plan", "accuracy")
         steps = [s for s in load_steps(tmp_path) if s["step_id"] == "blueprint"]
         assert [s["variant"] for s in steps] == ["retry"]
-        assert len(agent._llm.calls) == 2
+        # P-314: ladder call + one compact-blueprint retry.
+        assert len(agent._llm.calls) == 3
 
     def test_no_temp_file_left(self, tmp_path: Path) -> None:
         agent = _agent(tmp_path, [(BLUEPRINT, False)])
