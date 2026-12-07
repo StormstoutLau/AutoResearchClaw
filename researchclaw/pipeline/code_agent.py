@@ -2507,6 +2507,76 @@ class CodeAgent:
             return False
         return True
 
+    def _guard_rewrites(
+        self, before: dict[str, str], after: dict[str, str],
+    ) -> dict[str, str]:
+        """P-317: reject a late rewrite that regresses syntax or contract.
+
+        The review loop replaced ``data.py`` with code that did not parse and
+        no longer defined seven declared symbols; the stage then blocked after
+        exhausting its repairs.  ``_protect_entrypoint`` only covered
+        ``main.py``; this guard covers every rewritten module and keeps the
+        previous file whenever the new one is strictly worse.
+        """
+        try:
+            from researchclaw.pipeline.codegen_evidence import load_blueprint
+
+            blueprint = load_blueprint(self._stage_dir)
+        except Exception:  # noqa: BLE001 - guard is best-effort
+            blueprint = None
+
+        protected = dict(after)
+        rejected: dict[str, list[str]] = {}
+        for name, new_code in after.items():
+            old_code = before.get(name)
+            if old_code is None or new_code == old_code:
+                continue
+            reasons: list[str] = []
+            if self._parses(old_code) and not self._parses(new_code):
+                reasons.append("syntax_regression")
+            if blueprint is not None:
+                old_violations = file_contract_violations(
+                    blueprint, name, old_code,
+                )
+                new_violations = file_contract_violations(
+                    blueprint, name, new_code,
+                )
+                if not old_violations and new_violations:
+                    reasons.append("symbol_regression")
+            if reasons:
+                protected[name] = old_code
+                rejected[name] = reasons
+
+        if rejected:
+            self._log_event(
+                "  Late rewrite rejected: "
+                + ", ".join(
+                    f"{name} ({'/'.join(why)})"
+                    for name, why in sorted(rejected.items())
+                )
+            )
+            try:
+                (self._stage_dir / "late_rewrite_guard.json").write_text(
+                    json.dumps(
+                        {
+                            "rejected": {
+                                name: {
+                                    "reasons": why,
+                                    "bytes_before": len(before.get(name, "")),
+                                    "bytes_after": len(after.get(name, "")),
+                                }
+                                for name, why in sorted(rejected.items())
+                            },
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+            except OSError:
+                logger.debug("Could not write late_rewrite_guard.json", exc_info=True)
+        return protected
+
     def _protect_entrypoint(
         self, before: dict[str, str], after: dict[str, str],
     ) -> dict[str, str]:
@@ -3970,6 +4040,7 @@ class CodeAgent:
                 before_files = files
                 files = dict(files)
                 files.update(fixed)
+                files = self._guard_rewrites(before_files, files)
                 files = self._protect_entrypoint(before_files, files)
 
         return files, rounds
