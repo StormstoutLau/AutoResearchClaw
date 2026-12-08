@@ -13,9 +13,9 @@
 2. **Stage 9 的“内容缺失暂停”不覆盖 metrics**：schema-deficit guard 只要求 `baselines/proposed_methods/ablations`（[_experiment_design.py L412](../researchclaw/pipeline/stage_impls/_experiment_design.py#L412)），所以“没有指标”的 plan 可以继续进入 Stage 10。
 3. **蓝图格式没有 metric 字段的硬性要求**：架构提示只给 `PRIMARY METRIC: {metric}`（[shared.py L939](../researchclaw/prompts/shared.py#L939)），YAML 示例未声明 `metric`（[shared.py L969](../researchclaw/prompts/shared.py#L969)）；`blueprint_metric()` 递归找 `primary_metric|metric|metric_name`，找不到就由 `resolve_metric()` 回退到 config（[codegen_evidence.py L920](../researchclaw/pipeline/codegen_evidence.py#L920)、[L927](../researchclaw/pipeline/codegen_evidence.py#L927)）。
 4. **最终门禁只比较名称**：`check_metric_consistency()` 归一化后比较蓝图与 `METRIC_DEF` 名称（[codegen_evidence.py L942](../researchclaw/pipeline/codegen_evidence.py#L942)）。名称一致即可通过，语义为空不会被发现；M1 新增的 `entrypoint_metric_unparseable`（[stage10_preflight.py L53](../researchclaw/pipeline/stage10_preflight.py#L53)）只补“不可解析”，仍不判语义。
-5. **M2 的问题是策略选择，不是再加一条检查**：A 强制真实指标（缺则 fail-fast）；B 明示 `primary_metric` 为规范通用 key（仅精确骨架）；C 混合（默认 A，显式 opt-in 才走 B）。社区对“配置债/输入校验/指标定义卡/名称稳定标识”有强支撑，但“`primary_metric` 是否科研合格”无外部答案，必须由产品/科研语义裁决。
+5. **M2 的问题是策略选择，不是再加一条检查**：A 强制真实指标（缺则 fail-fast）；B 允许 `primary_metric` 作为规范 key；C 混合（默认 A，显式 opt-in 才走 B）。**逐方案外部支持审计**：A 有 5 条 T1 直接支撑；B 无直接支撑，且“指标必须有定义”类来源（metric card、MLPerf）反而要求真实指标；C 的默认分支继承 A，opt-in 分支仅有 fail-safe defaults / feature gate 类工程支撑，属于**工程折中**，没有“混合优于 A”的实证结论。“`primary_metric` 是否科研合格”仍须产品/科研裁决。
 
-**建议**：采用 **C 混合**——默认要求真实 metric，`primary_metric` 只在用户显式选择时作为规范 key 使用，并留下决策记录；彻底移除静默回退。
+**建议**：采用 **C 混合**——默认要求真实 metric；`primary_metric` 只作为**显式 opt-in 的降级逃生口**，必须固定计算方式并文档化（不接受“语义为空”），并留下 `metric_source` 决策记录；彻底移除静默回退。
 
 ---
 
@@ -58,7 +58,8 @@
 | 维度 | A 强制真实指标 | B 规范占位 key | C 混合（推荐） |
 |---|---|---|---|
 | 触发条件 | config/plan/蓝图任一缺失即 fail-fast | 允许 `primary_metric` 作为规范通用 key | 默认 A；显式 opt-in 才允许 B |
-| 科研语义 | 强：指标来自 plan 的真实 endpoint | 弱：名称稳定但语义为空 | 默认强，例外可审计 |
+| 科研语义 | 强：指标来自 plan 的真实 endpoint | 弱：仅作降级逃生口；必须固定计算方式并文档化，不能语义为空 | 默认强，例外可审计 |
+| 外部支持 | 强：5 条 T1 直接支撑（S-1/S-2/S-3/S-10/S-11） | 无直接支撑；S-4/S-5/S-6 要求真实指标 | 默认分支继承 A；opt-in 由 S-12/S-13 支撑，仅工程折中 |
 | 迁移成本 | 中：旧配置与不合格 plan 会被暂停 | 低：保持现状 | 中低：默认路径收紧，显式开关保留兼容 |
 | 误杀风险 | 中：某些探索型主题可能确实只有通用指标 | 低 | 可控：opt-in + 决策记录 |
 | 可观测性 | 需要 `metric_source` 记录 | 简单 | 统一 `metric_source` ∈ {config, plan, blueprint, placeholder} |
@@ -71,7 +72,7 @@
 1. **config 边界校验**：`metric_key` 必须非空、可归一化为标识符；空串/纯空白/自由文本在加载时拒绝，并给出字段路径。
 2. **Stage 9 内容 guard 纳入 metrics**：缺 `metrics` 时 PAUSED 并给出修复提示，不再静默回退；`derive` 的 `["primary_metric"]` 兜底删除或仅在显式 opt-in 时保留。
 3. **蓝图必须声明 metric（或记录回退）**：`architecture_planning` 的 YAML 契约增加 `metric`；`resolve_metric` 的回退需写 `metric_source=config|placeholder` 决策记录，禁止静默。
-4. **`primary_metric` 作为规范 key 需显式 opt-in**：配置项或 CLI 开关（例如 `allow_generic_metric`），并在 `experiment_spec.md`/日志中标注“通用指标，非领域 endpoint”。
+4. **`primary_metric` 作为降级逃生口需显式 opt-in**：配置项或 CLI 开关（例如 `allow_generic_metric`），要求其有固定计算方式与文档定义，并在 `experiment_spec.md`/日志中标注“通用指标，非领域 endpoint”；不接受语义为空。
 5. **入口可解析性沿用 M1**：`METRIC_DEF` 不可解析已在写盘前拦截，M2 不重复实现。
 
 ---
@@ -82,12 +83,22 @@
 |---|---|---|---|
 | 配置即契约，缺失/非法在启动期失败 | ML 配置债；Pydantic fail-fast | 强 | 配置项应有测试与显式默认，不能把占位符当合法值 |
 | 输入 schema 校验前移 | Data Validation for ML；ML Test Score 的配置/数据测试 | 强 | 校验越早，修复成本越低 |
-| 指标必须有定义与文档卡 | HuggingFace Evaluate metric card；MLPerf 每基准 quality metric 与规则 | 强 | 名称之外还要有范围、方向、计算方式 |
-| 名称映射到稳定标识 | Evaluation Cards 的稳定 ID / 别名解析 | 强 | 自由文本名称破坏可比性 |
+| 实验必须报告指标与设置 | NeurIPS Paper Checklist | 强 | 科研报告层要求，支撑 A 的“真实指标”默认 |
+| 指标必须有定义与文档卡 | HuggingFace Evaluate metric card；MLPerf 每基准 quality metric 与规则 | 强 | 这些来源要求真实指标有范围/方向/计算方式，**不支持语义为空的占位符** |
+| 名称映射到稳定标识 | Evaluation Cards 的稳定 ID / 别名解析 | 强 | 只支撑 B 的“命名稳定”部分，不等于占位语义合格 |
+| 默认关闭、显式开启 | Fail-safe defaults；Kubernetes feature gates | 中强 | 支撑 C 的 opt-in 形态，不证明“混合优于 A” |
 | 结构化校验只保证形状 | JSON Schema 结构校验规范 | 强 | 与 M1 一致：语法/名称通过 ≠ 语义合格 |
 | 指标报告标准化 | Model Cards / Evaluation Cards | 中强 | 面向模型报告，非生成流水线，但目标一致 |
 
-**支撑结论**：外部实践支持“上游 fail-fast + 指标定义/标识稳定”，但无法替 ARC 决定 `primary_metric` 是否可作为某主题的合格科研指标；该裁决必须显式记录。
+### 3.1 逐方案支持审计
+
+| 方案 | 直接支持（T1） | 间接 / 反证 | 判定 |
+|---|---|---|---|
+| A 强制真实指标 | S-1 配置债、S-2 ML Test Score、S-3 Data Validation、S-10 Pydantic fail-fast、S-11 NeurIPS Checklist | 无实质反证 | **充足**（5 条直接） |
+| B 规范占位 key | 0 条直接支持“占位指标可科研合格” | S-4/S-5/S-6 要求真实指标定义；S-7 只支持稳定命名 | **不充足**；只能作为显式 opt-in 的降级逃生口 |
+| C 混合 | 默认分支继承 A；opt-in 分支由 S-12 fail-safe defaults、S-13 feature gates 支撑 | 无“混合优于 A”的实证 | **部分充足**；属工程折中，非外部验证的最优解 |
+
+**支撑结论**：外部实践对 A 是强支撑；对 B 基本是反证（除“命名稳定”外）；对 C 只支撑“默认关闭 + 显式开启”的工程形态。`primary_metric` 是否可作为某主题的合格科研指标，仍须产品/科研语义裁决并记录。
 
 ---
 
@@ -133,5 +144,8 @@
 | S-8 | Mitchell et al., *Model Cards for Model Reporting* | T1 | arXiv 1810.03993 | https://arxiv.org/pdf/1810.03993 |
 | S-9 | *JSON Schema Validation: A Vocabulary for Structural Validation of JSON* | T1 | 2019-09 | https://json-schema.org/draft/2019-09/json-schema-validation |
 | S-10 | Pydantic Docs, *Configuration* / fail-fast validation | T1 | latest（访问 2026-12-08） | https://pydantic.dev/docs/validation/latest/api/pydantic/config/ |
+| S-11 | NeurIPS'24 Author Checklist（实验设置与指标报告；经 arXiv 2411.03417 复核） | T1 | NeurIPS 2024 | https://arxiv.org/pdf/2411.03417 |
+| S-12 | Saltzer & Schroeder, *The Protection of Information in Computer Systems*（Fail-safe defaults） | T1 | 1975 | https://cgi.cse.unsw.edu.au/~cs9242/15/papers/Saltzer_Schroeder_75.pdf |
+| S-13 | Kubernetes Docs, *Feature Gates*（Alpha 默认关闭、显式开启） | T1 | v1.35（访问 2026-12-08） | https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/ |
 
 补充：B-38 总体取证见 [Stage 10 契约预检调研](./arc-stage10-contract-preflight-20261208.md)。

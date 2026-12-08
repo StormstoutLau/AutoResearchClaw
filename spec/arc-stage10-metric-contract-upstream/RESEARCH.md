@@ -37,23 +37,26 @@ p327 在 entrypoint/probe/smoke 全过后，于 evidence 报 `metric_mismatch`�
 ## 3. 已核事实（外部）
 
 - **配置债与 fail-fast**：ML 系统的配置常被当作事后补充，配置错误是主要技术债来源（Sculley et al., NeurIPS 2015 §6）；ML Test Score 将配置/数据测试纳入生产就绪（Breck et al., 2017）；Data Validation for ML 主张在输入边界校验（Breck et al., SysML 2019）。
-- **指标必须有定义**：HuggingFace Evaluate 为每个 metric 附带 documentation card（描述、范围、限制）；MLPerf 为每个基准固定 quality metric 与规则。
+- **指标必须有定义**：HuggingFace Evaluate 为每个 metric 附带 documentation card（描述、范围、限制）；MLPerf 为每个基准固定 quality metric 与规则；NeurIPS Paper Checklist 要求实验说明指标与设置。
 - **名称必须稳定可映射**：Evaluation Cards 明确把名称变体映射到稳定标识；Model Cards 要求报告可比较的评测结果。
 - **结构校验 ≠ 语义校验**：JSON Schema 规范只断言结构；Pydantic 在启动期拒绝非法配置但不会判断业务语义。
+- **默认关闭、显式开启**：Saltzer & Schroeder 的 fail-safe defaults 主张默认拒绝、显式授权；Kubernetes feature gates 对 Alpha 特性默认关闭并要求显式开启。
 
-完整来源 10 条、均为 T1，见主文档 §6。
+完整来源 13 条、均为 T1，见主文档 §6。
 
-**档位**：S2（探索/方案比较）；外部来源 10 条且 ≥1 条 T1，满足 S2 门槛。
+**逐方案支持分布**：A 有 5 条 T1 直接支撑；B 无直接支撑，且指标定义类来源反而要求真实指标；C 的默认分支继承 A，opt-in 分支仅由 fail-safe defaults / feature gates 支撑，属工程折中。详见主文档 §3.1。
+
+**档位**：S2（探索/方案比较）；外部来源 13 条且 ≥1 条 T1，满足 S2 门槛。
 
 ## 4. 方案与推荐
 
 | 级别 | 内容 |
 |---|---|
 | A（严格） | 要求真实 metric：config 校验 + Stage 9 metrics 必填 + 蓝图声明 metric；缺失即 fail-fast/PAUSED |
-| B（兼容） | 明示 `primary_metric` 为规范通用 key，只允许精确骨架，禁止自由文本 |
-| C（推荐） | 默认 A；`primary_metric` 仅在显式 opt-in 时按 B 处理，并记录 `metric_source` 决策 |
+| B（兼容） | 仅作显式 opt-in 的降级逃生口：`primary_metric` 必须有固定计算方式与文档定义，禁止自由文本/语义为空 |
+| C（推荐） | 默认 A；`primary_metric` 仅在显式 opt-in 时按 B 处理，并记录 `metric_source` 决策；属工程折中 |
 
-**建议**：C 混合。入口可解析性沿用 M1，不重复实现。
+**建议**：C 混合。外部支持仅证明“默认关闭 + 显式开启”的工程形态，不证明 C 优于 A；入口可解析性沿用 M1，不重复实现。
 
 **非目标**：不做单个巨型门禁；不改 evidence 数值契约；不承诺指标科研质量；不并入 M3 修复事务化。
 
