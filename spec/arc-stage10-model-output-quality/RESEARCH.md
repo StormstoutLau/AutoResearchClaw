@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-model-output-quality-RESEARCH
 type: design
-version: 0.2
+version: 0.3
 status: draft
 date: 2026-12-08
 depends: [arc-stage10-contract-preflight, arc-stage10-repair-transaction]
@@ -36,7 +36,7 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 
 ### 2.3 调研档位
 
-**S2 探索型**（新失败模式 + 方法学选择）：外部来源 18 条（论文 8 + 开源方案 10）、均 T1。
+**S2 探索型**（新失败模式 + 方法学选择）：外部来源 23 条（论文 12 + 开源方案 10 + MCP 规范 1）、均 T1。
 
 ### 2.4 方案
 
@@ -62,6 +62,8 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 | OpenHands / SWE-agent / RepairAgent | 高：替换 CodeAgent 循环 | 可离线但运行时重 | 排除（范围/风险） |
 | CodeT / EvalPlus | 高：测试生成+执行 | 可离线但成本高 | 推迟（高风险文件可选） |
 | Ruff / Pyright | 低：额外静态反馈 | 可离线 | 可选（先离线评估，pylint 已有） |
+| GitHub code search | 低：已有客户端 | 需 token；B 站当前无 | 推迟（B-35 P0） |
+| MCP client / tool-calling loop | 高：需端点 tool calling + 循环治理 | 需网络/端点，可离线工具服务 | 推迟（B-35 P1/P3；B-39 M4 有界） |
 
 ## 3. 已核事实（外部）
 
@@ -77,12 +79,14 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 - **开源上下文**：Aider repo map 用 tree-sitter 生成符号/签名图；可借用模式，不引入依赖。
 - **开源修复/测试**：OpenHands / SWE-agent / RepairAgent 是全自主循环；CodeT / EvalPlus 需要测试生成与执行，成本高于现有 probe/evidence。
 - **开源静态检查**：Ruff / Pyright 可作为额外静态反馈，但现有 pylint 已覆盖，新增依赖需离线评估。
+- **工具调用**：ReAct 用行动获取外部信息降低幻觉；Toolformer 证明 API 调用可提升零样本；CodeAct 用可执行动作提升 agent 成功率（最高 +20%）；SWE-agent ACI / RepairAgent 依赖可验证动作；MCP 提供标准化工具接入。
+- **工具边界**：工具能补信息与验证，不能补截断/单次语法/跨模块设计；无外部反馈的自纠不可靠（Huang et al.），工具必须提供机械可验证反馈。
 
-完整来源 18 条、均 T1，见主文档 §7（S-1..S-18）。
+完整来源 23 条、均 T1，见主文档 §7（S-1..S-23）。
 
 ## 4. B-39 范围与推荐
 
-**推荐 B**：M0 端点能力 probe（grammar/structured output 是否暴露）+ M1 契约优先生成（符号/签名/导入白名单/入口模板，借用 Aider repo map 模式）+ M2 失败文件 best-of-N（N=2，机械判据选第一个通过者）+ M3 入口模板兜底。
+**推荐 B**：M0 端点能力 probe（grammar/structured output 是否暴露）+ M1 契约优先生成（符号/签名/导入白名单/入口模板，借用 Aider repo map 模式）+ M2 失败文件 best-of-N（N=2，机械判据选第一个通过者）+ M3 入口模板兜底 + M4 有界工具增强补偿（依赖 B-35，端点支持 tool calling 时启用）。
 
 | ID | 验收 |
 |---|---|
@@ -95,6 +99,7 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 | A-7 | 离线 corpus 覆盖契约缺失/截断/语法错误 |
 | A-8 | 成本读数：额外调用、wall-clock、通过率 |
 | A-9 | 开源方案判定表（采用/借用/推迟/拒绝）有接入面与许可证据；端点 probe 未完成前不引入语法约束解码 |
+| A-10 | 工具增强补偿有界：最大轮数、机械停止条件（M1/M3）、额外调用与 wall-clock 可计量；不以工具循环替代 M1/M2 |
 
 **非目标**：不改端点、不引入语法约束解码、不换模型、不承诺研究质量。
 
@@ -104,6 +109,7 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 - Q-1：N=2 还是 3（先离线校准，默认 2）。
 - Q-2：契约注入粒度（文件级 + 符号清单）。
 - Q-3：语法约束解码是否另立项（端点支持后）。
+- Q-4：工具增强的最大轮数与端点 tool calling 支持（M0 probe 一并确认）。
 
 ## 6. 立项验收
 
@@ -115,6 +121,8 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 | R-4 | A-1..A-8 可离线测量 |
 | R-5 | 非目标与 Q-1..Q-3 明确 |
 | R-6 | 开源方案有官方入口、接入面与许可/依赖判定（A-9） |
+| R-7 | 工具循环导致成本/延迟/死循环 | 有界轮数 + M1/M3 停止条件 + 成本读数（A-10） |
+| R-8 | B-35 工具链未就绪（GitHub token/skills/MCP client） | B-39 M4 依赖 B-35，未就绪时只做静态工具与沙箱 |
 
 ## 7. Review（调研，独立 pass）
 
@@ -127,3 +135,4 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 - [x] Q-1..Q-3 显式待定
 - [x] 开源方案 10 条均标官方入口/访问日期；采用/借用/推迟/拒绝均有接入面理由
 - [x] 未把客户端结构化库误判为可在 B 站直接使用；语法约束解码明确推迟到 M0 probe
+- [x] 工具调用结论区分“信息/验证补偿”与“生成形态”；有界循环、依赖 B-35、不得替代 M1/M2

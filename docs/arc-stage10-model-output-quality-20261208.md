@@ -145,6 +145,27 @@
 3. **CodeT/EvalPlus 的测试生成不进入默认路径**：Stage 10 已有 probe/evidence，额外测试生成成本高，留作高风险文件的可选策略。
 4. **全自主 repair agent 拒绝**：当前 CodeAgent + M1/M3 的事务边界更可控，替换核心循环风险大于收益。
 
+### 6.2 强化工具调用能否弥补输出质量（2026-12-08）
+
+**结论：工具调用能补“信息与验证”，不能补“单次生成形态”。** 它可以降低定位错误、补上下文、发现语法/运行错误并触发修复，但不能消除截断、单次响应语法错误或跨模块设计错误；工具循环只能提高“发现并重试”的概率，且成本/延迟/死循环风险上升。
+
+| 工具类别 | 能补什么 | 不能补什么 | 本地现状 | 判定 |
+|---|---|---|---|---|
+| 代码检索 / repo map | 定位相关文件、符号、签名，补跨模块上下文 | 截断、单次语法错误、设计错误 | GitHub code search 无 token（B 站 0 repos/401）；Aider repo map 模式未接 | **借用 repo map（M1）**；code search 待 token（B-35 P0） |
+| 静态分析（pylint/ruff/pyright/jedi） | 语法、类型、符号、调用点错误 | 不生成代码；不保证语义 | pylint 已接；ruff/pyright 未接 | **现有 pylint 复用**；ruff/pyright 可选 |
+| 沙箱执行 / probe | 运行时错误、导入/调用/形状错误 | 静态语法、截断、跨模块设计 | CodeAgent sandbox + probe 已接 | **复用**（M1/M3 反馈源） |
+| 测试生成 / 执行（CodeT/EvalPlus） | 功能错误、边界行为 | 成本高；不保证覆盖语义 | 未接；probe/evidence 已有 | **推迟**（高风险文件可选） |
+| 文档 / 知识检索 | 领域知识、API 用法 | 代码契约、语法、截断 | GitHub 检索降级；无 MCP 检索 | **推迟**（B-35 P2） |
+| 有界 tool-calling loop（ReAct/CodeAct/MCP） | 多步定位、修复、验证 | 不能替代生成质量；成本/延迟/循环风险 | `mcp/` server 有、client 未接；`LLMClient.chat` 无 `tools=` | **推迟到 B-35 P3**；B-39 只做有界、可停的工具增强 |
+
+**对 B-39 的影响**：
+1. **不把工具调用作为 B-39 的主方案**；主方案仍是契约注入（M1）+ 失败文件 best-of-2（M2）。
+2. **新增 M4“有界工具增强补偿”**：仅在端点支持 tool/function calling 时启用；最大轮数封顶；以 M1 preflight / M3 no-progress 为停止条件；必须记录额外调用与 wall-clock。
+3. **前置依赖 B-35**：GitHub token（P0）、skills 接入 CodeAgent（P1）、MCP client（P3）未完成前，工具增强只能停留在“静态工具 + 沙箱”层。
+4. **禁止**用工具循环替代 M1/M2，禁止 LLM-as-judge 作为选择器。
+
+**外部支撑**：ReAct 用行动获取外部信息降低幻觉；Toolformer 证明 API 调用可提升零样本；CodeAct 用可执行动作提升 agent 成功率（最高 +20%）；SWE-agent 的 ACI 与 RepairAgent 的工具化修复均依赖“可验证动作”；MCP 提供标准化工具接入。反例：Huang et al. 表明无外部反馈的自纠不可靠——工具必须提供**机械可验证**的反馈，而不是再让模型自评。
+
 ---
 
 ## 7. 来源
@@ -169,5 +190,10 @@
 | S-16 | evalplus, *EvalPlus* | T1 | 官方仓库，访问 2026-12-08 | https://github.com/evalplus/evalplus |
 | S-17 | Astral, *Ruff* | T1 | 官方文档，访问 2026-12-08 | https://docs.astral.sh/ruff/ |
 | S-18 | Microsoft, *Pyright* | T1 | 官方文档，访问 2026-12-08 | https://microsoft.github.io/pyright/ |
+| S-19 | Yao et al., *ReAct: Synergizing Reasoning and Acting in Language Models* | T1 | arXiv 2210.03629 | https://arxiv.org/abs/2210.03629 |
+| S-20 | Schick et al., *Toolformer: Language Models Can Teach Themselves to Use Tools* | T1 | arXiv 2302.04761 | https://arxiv.org/abs/2302.04761 |
+| S-21 | Wang et al., *Executable Code Actions Elicit Better LLM Agents (CodeAct)* | T1 | arXiv 2402.01030 | https://arxiv.org/abs/2402.01030 |
+| S-22 | Model Context Protocol, *Specification* | T1 | 官方规范，访问 2026-12-08 | https://modelcontextprotocol.io/specification/latest |
+| S-23 | Yang et al., *SWE-agent: Agent-Computer Interfaces Enable Automated Software Engineering* | T1 | arXiv 2405.15793 | https://arxiv.org/abs/2405.15793 |
 
 补充：B-38 M1/M3/M4 取证见 [契约预检](./arc-stage10-contract-preflight-20261208.md)、[修复事务化](./arc-stage10-repair-transaction-20261208.md)、[修复回放](./arc-stage10-repair-replay-20261208.md)。
