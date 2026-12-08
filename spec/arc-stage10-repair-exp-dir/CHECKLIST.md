@@ -15,7 +15,7 @@ upstream: arc-stage10-repair-exp-dir-IMPLEMENTATION
 | ID | 判据 | 证据 |
 |---|---|---|
 | A-1 | `exp_dir` 赋值先于 per-file 预检使用 | `test_exp_dir_is_bound_before_per_file_preflight` |
-| A-2 | B 站原路径不再 `UnboundLocalError` | B 站重跑待回填 |
+| A-2 | B 站原路径不再 `UnboundLocalError` | ✅ `g7-baseline-p338`：models.py / methods.py `repair_accepted`，per-file 事务预检正常执行；Stage 10 因 data.py 语法问题进入重试（模型输出，非本缺陷） |
 | A-3 | 相关回归全绿；全量无新增失败 | 55 passed；全量 5021 passed / 111 skipped / 6 既有环境失败 |
 
 ## 2. 文档一致性

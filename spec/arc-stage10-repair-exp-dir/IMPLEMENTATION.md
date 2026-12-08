@@ -24,6 +24,7 @@ upstream: arc-stage10-repair-exp-dir-DESIGN
 | 红 | B 站 Stage 10 3416.7 s `UnboundLocalError: exp_dir`（E1 现场） |
 | 绿 | 定向 `p338 + p334 + p330 + codegen_truncation`：**55 passed** |
 | 全量 | `pytest tests -q`：**5021 passed / 111 skipped / 6 failed**（6 项本机既有环境失败；较 P-337 的 5020 +1 条守卫测试） |
+| B 站 | `g7-baseline-p338`：models.py / methods.py `repair_accepted`（`issue_digest` 落 trace），无 `UnboundLocalError`；Stage 10 后续因 data.py 语法问题重试（模型输出） |
 
 ## 3. 依赖与边界
 
