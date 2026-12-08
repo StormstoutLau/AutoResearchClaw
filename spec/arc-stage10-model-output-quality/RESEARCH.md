@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-model-output-quality-RESEARCH
 type: design
-version: 0.1
+version: 0.2
 status: draft
 date: 2026-12-08
 depends: [arc-stage10-contract-preflight, arc-stage10-repair-transaction]
@@ -36,7 +36,7 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 
 ### 2.3 调研档位
 
-**S2 探索型**（新失败模式 + 方法学选择）：外部来源 8 条、均 T1。
+**S2 探索型**（新失败模式 + 方法学选择）：外部来源 18 条（论文 8 + 开源方案 10）、均 T1。
 
 ### 2.4 方案
 
@@ -56,6 +56,12 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 | CodeT / 生成测试 | 高：需新增测试生成与执行 | 可离线 | 排除（本批不生成测试） |
 | SynCode / grammar mask | 高：需端点支持 | B 站端点不支持 | 排除（后续项） |
 | AlphaCode 大规模采样 | 高：成本不可控 | 可离线但昂贵 | 排除（只做失败文件小 N） |
+| Outlines / Guidance / Instructor | 中：客户端结构化库 | 需 logits 或端点 schema/function calling | 排除（B 站 OpenAI 兼容端点不暴露） |
+| XGrammar / llama.cpp GBNF | 高：需服务端集成 | 可离线，取决于端点 | 推迟（M0 端点 probe） |
+| Aider repo map | 低：只借符号图模式 | 无 | **借用**（M1 契约注入，不引入 tree-sitter） |
+| OpenHands / SWE-agent / RepairAgent | 高：替换 CodeAgent 循环 | 可离线但运行时重 | 排除（范围/风险） |
+| CodeT / EvalPlus | 高：测试生成+执行 | 可离线但成本高 | 推迟（高风险文件可选） |
+| Ruff / Pyright | 低：额外静态反馈 | 可离线 | 可选（先离线评估，pylint 已有） |
 
 ## 3. 已核事实（外部）
 
@@ -66,12 +72,17 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 - **语法约束解码**：SynCode 用 CFG/DFA 掩码过滤非法 token，语法错误降低 96.07%。
 - **工具化修复**：RepairAgent 让 LLM 自主调用工具收集信息、修复与验证。
 - **外部反馈**：Self-Debugging / Self-Refine 表明机械反馈能改善修复，但不能替代生成侧质量。
+- **开源结构化生成**：Outlines / Guidance / Instructor 在客户端工作，依赖 logits 或端点 schema/function calling；B 站是 OpenAI 兼容端点，当前不暴露这些能力。
+- **开源约束解码**：XGrammar / llama.cpp GBNF 在服务端强制语法/JSON，需要端点集成；是否可用需 M0 probe。
+- **开源上下文**：Aider repo map 用 tree-sitter 生成符号/签名图；可借用模式，不引入依赖。
+- **开源修复/测试**：OpenHands / SWE-agent / RepairAgent 是全自主循环；CodeT / EvalPlus 需要测试生成与执行，成本高于现有 probe/evidence。
+- **开源静态检查**：Ruff / Pyright 可作为额外静态反馈，但现有 pylint 已覆盖，新增依赖需离线评估。
 
-完整来源 8 条、均 T1，见主文档 §7。
+完整来源 18 条、均 T1，见主文档 §7（S-1..S-18）。
 
 ## 4. B-39 范围与推荐
 
-**推荐 B**：M1 契约优先生成（符号/签名/导入白名单/入口模板）+ M2 失败文件 best-of-N（N=2，机械判据选第一个通过者）+ M3 入口模板兜底。
+**推荐 B**：M0 端点能力 probe（grammar/structured output 是否暴露）+ M1 契约优先生成（符号/签名/导入白名单/入口模板，借用 Aider repo map 模式）+ M2 失败文件 best-of-N（N=2，机械判据选第一个通过者）+ M3 入口模板兜底。
 
 | ID | 验收 |
 |---|---|
@@ -83,6 +94,7 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 | A-6 | evidence/M1/M3 语义不变 |
 | A-7 | 离线 corpus 覆盖契约缺失/截断/语法错误 |
 | A-8 | 成本读数：额外调用、wall-clock、通过率 |
+| A-9 | 开源方案判定表（采用/借用/推迟/拒绝）有接入面与许可证据；端点 probe 未完成前不引入语法约束解码 |
 
 **非目标**：不改端点、不引入语法约束解码、不换模型、不承诺研究质量。
 
@@ -102,6 +114,7 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 | R-3 | 社区来源可回源且标 Layer/日期/版本 |
 | R-4 | A-1..A-8 可离线测量 |
 | R-5 | 非目标与 Q-1..Q-3 明确 |
+| R-6 | 开源方案有官方入口、接入面与许可/依赖判定（A-9） |
 
 ## 7. Review（调研，独立 pass）
 
@@ -112,3 +125,5 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 - [x] A/B/C/D 可比较；C/D 明确为非目标/后续
 - [x] 未把「模型更强」写成结论，未承诺语义正确
 - [x] Q-1..Q-3 显式待定
+- [x] 开源方案 10 条均标官方入口/访问日期；采用/借用/推迟/拒绝均有接入面理由
+- [x] 未把客户端结构化库误判为可在 B 站直接使用；语法约束解码明确推迟到 M0 probe

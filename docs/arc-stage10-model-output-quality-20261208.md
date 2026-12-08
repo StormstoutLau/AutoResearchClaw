@@ -123,6 +123,28 @@
 
 **支撑结论**：契约化上下文与「采样+机械筛选」均有强外部支撑；语法约束解码是方向正确但当前端点不可行。
 
+### 6.1 开源社区方案补充分析（2026-12-08）
+
+> 判定口径：**采用** = 直接接入；**借用** = 只借模式/接口，不引入依赖；**推迟** = 需端点 probe 或离线评估；**拒绝** = 与现有架构/端点不兼容。
+
+| 候选 | 形态 | 与 B 站 / Stage 10 的接入面 | 判定 | 理由 |
+|---|---|---|---|---|
+| Outlines | Python 结构化生成库 | 需要客户端 logits 或受支持后端；B 站是 OpenAI 兼容端点 | **拒绝（客户端）** | 无 logits 访问，无法在客户端强制 grammar；仅可借鉴 schema 提示 |
+| Guidance | 约束生成 + 控制流 | 约束能力依赖后端；OpenAI 兼容端点不保证 | **拒绝（客户端）** | 同上；可借鉴模板化 prompt |
+| XGrammar | 推理引擎内约束解码（C++/Python） | 需 vLLM/SGLang 等服务端集成 | **推迟（M0 probe）** | B 站 halogen 是否暴露 grammar/structured output 未取证 |
+| llama.cpp GBNF | 服务端 grammar 参数 | 需 `/v1/completions` 等接口暴露 `grammar` | **推迟（M0 probe）** | 若 B 站底层为 llama.cpp，可能可用；需实测 |
+| Aider repo map | tree-sitter 仓库符号图 | 可借用为契约注入的符号/签名清单 | **借用（M1）** | 不引入 tree-sitter；用现有蓝图/AST 生成 |
+| OpenHands / SWE-agent / RepairAgent | 全自主 repair agent | 替换现有 CodeAgent 循环 | **拒绝** | 依赖/运行时重，超出 Stage 10 范围 |
+| CodeT / EvalPlus | 生成测试 + 执行筛选 | 增加 LLM 与执行成本；已有 probe/evidence | **推迟** | 高风险文件再评估，不作为 M2 默认 |
+| Ruff / Pyright | 快速 lint / 类型检查 | 可作为额外静态反馈 | **可选** | 现有 pylint 已覆盖；新增依赖需离线评估 |
+| Instructor / Pydantic-AI | 客户端 JSON schema/function calling | 需端点支持 schema/function calling | **拒绝（客户端）** | B 站端点能力未验证，且不解决语法/跨模块契约 |
+
+**补充结论**：
+1. **可直接借用的只有 Aider repo map 的“符号/签名上下文”模式**，与 B-39 M1 契约注入同向，且不需要新依赖。
+2. **语法约束解码（C）整体推迟**：Outlines/Guidance/Instructor 在客户端不可行；XGrammar/llama.cpp GBNF 需要服务端能力探测（M0）。
+3. **CodeT/EvalPlus 的测试生成不进入默认路径**：Stage 10 已有 probe/evidence，额外测试生成成本高，留作高风险文件的可选策略。
+4. **全自主 repair agent 拒绝**：当前 CodeAgent + M1/M3 的事务边界更可控，替换核心循环风险大于收益。
+
 ---
 
 ## 7. 来源
@@ -137,5 +159,15 @@
 | S-6 | RepairAgent, *An Autonomous, LLM-Based Agent for Program Repair* | T1 | arXiv 2403.17134 | https://arxiv.org/abs/2403.17134 |
 | S-7 | Chen et al., *Teaching LLMs to Self-Debug* | T1 | arXiv 2304.05128 / ICLR 2024 | https://arxiv.org/abs/2304.05128 |
 | S-8 | Madaan et al., *Self-Refine* | T1 | arXiv 2303.17651 / NeurIPS 2023 | https://arxiv.org/abs/2303.17651 |
+| S-9 | dottxt-ai, *Outlines* | T1 | 官方仓库，访问 2026-12-08 | https://github.com/dottxt-ai/outlines |
+| S-10 | Guidance AI, *Guidance* | T1 | 官方仓库，访问 2026-12-08 | https://github.com/guidance-ai/guidance |
+| S-11 | MLC AI, *XGrammar* | T1 | 官方仓库，访问 2026-12-08 | https://github.com/mlc-ai/xgrammar |
+| S-12 | ggml-org, *llama.cpp grammars* | T1 | 官方仓库，访问 2026-12-08 | https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md |
+| S-13 | Aider, *Repository map* | T1 | 官方文档，访问 2026-12-08 | https://aider.chat/docs/repomap.html |
+| S-14 | All-Hands-AI, *OpenHands* | T1 | 官方仓库，访问 2026-12-08 | https://github.com/All-Hands-AI/OpenHands |
+| S-15 | SWE-agent, *SWE-agent* | T1 | 官方仓库，访问 2026-12-08 | https://github.com/SWE-agent/SWE-agent |
+| S-16 | evalplus, *EvalPlus* | T1 | 官方仓库，访问 2026-12-08 | https://github.com/evalplus/evalplus |
+| S-17 | Astral, *Ruff* | T1 | 官方文档，访问 2026-12-08 | https://docs.astral.sh/ruff/ |
+| S-18 | Microsoft, *Pyright* | T1 | 官方文档，访问 2026-12-08 | https://microsoft.github.io/pyright/ |
 
 补充：B-38 M1/M3/M4 取证见 [契约预检](./arc-stage10-contract-preflight-20261208.md)、[修复事务化](./arc-stage10-repair-transaction-20261208.md)、[修复回放](./arc-stage10-repair-replay-20261208.md)。
