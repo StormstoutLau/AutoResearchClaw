@@ -518,7 +518,14 @@ def add_experiment_nodes(plan: Mapping[str, Any], experiment_plan: Mapping[str, 
     )
     if not methods:
         methods = ["default_condition"]
-    metrics = _names(experiment_plan.get("metrics")) or ["primary_metric"]
+    # B-38 M2-A: never invent a metric.  Stage 9 pauses earlier when the plan
+    # has none, so reaching this point without metrics is a contract error.
+    metrics = _names(experiment_plan.get("metrics"))
+    if not metrics:
+        raise ValueError(
+            "experiment plan declares no metrics; Stage 9 must provide a real "
+            "metric before the plan graph is built (B-38 M2-A)"
+        )
     datasets = _names(experiment_plan.get("datasets")) or ["primary_dataset"]
     baselines = _names(experiment_plan.get("baselines")) or ["baseline"]
 

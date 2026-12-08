@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import io
 import json
+import logging
 import re
 import tokenize
 from dataclasses import dataclass, field
@@ -34,6 +35,8 @@ from researchclaw.pipeline.contract_registry import (
     parse_signature,
 )
 from researchclaw.utils.paths import safe_join
+
+logger = logging.getLogger(__name__)
 
 EVIDENCE_NAME = "codegen_evidence.json"
 BLUEPRINT_NAME = "architecture_spec.yaml"
@@ -924,6 +927,44 @@ def blueprint_metric(blueprint: Mapping[str, Any] | None) -> str:
     return _find_metric(blueprint)
 
 
+# B-38 M2-A: the config default is a legal token but not a scientific metric.
+# Stage 9 must replace it with a real endpoint before code generation.
+PLACEHOLDER_METRIC = "primary_metric"
+
+
+def is_placeholder_metric(name: str) -> bool:
+    """True when ``name`` is the generic config placeholder."""
+    return normalize_metric(name) == PLACEHOLDER_METRIC
+
+
+def ensure_metric_declaration(
+    blueprint: dict[str, Any] | None,
+    metric: str,
+) -> bool:
+    """Stamp the authoritative metric into the blueprint (B-38 M2-A).
+
+    The architecture prompt asks the model to declare ``metric``; a model that
+    forgets or invents one must not be able to desynchronise the blueprint, the
+    entrypoint and the evidence gate.  Returns ``True`` when the blueprint was
+    changed.
+    """
+    if not isinstance(blueprint, dict):
+        return False
+    key = str(metric or "").strip()
+    if not key:
+        return False
+    declared = str(blueprint.get("metric") or "").strip()
+    if declared == key:
+        return False
+    # Keep a real blueprint metric when the caller only has the config
+    # placeholder (B-34 M6: the document's declared metric wins).  A real
+    # authoritative metric still overrides a conflicting declaration (M2-A).
+    if declared and is_placeholder_metric(key) and not is_placeholder_metric(declared):
+        return False
+    blueprint["metric"] = key
+    return True
+
+
 def resolve_metric(stage_dir: str | Path, fallback: str = "") -> str:
     """Effective metric: the blueprint's declaration, else ``fallback``.
 
@@ -936,6 +977,12 @@ def resolve_metric(stage_dir: str | Path, fallback: str = "") -> str:
         declared = blueprint_metric(load_blueprint(Path(stage_dir)))
     except Exception:  # noqa: BLE001 - a missing blueprint is the fallback case
         declared = ""
+    if not declared and fallback:
+        # B-38 M2-A: new blueprints are stamped before writing; this branch is
+        # the legacy/resume migration path and must be visible in the log.
+        logger.warning(
+            "blueprint declares no metric; using fallback %r", fallback,
+        )
     return declared or str(fallback or "")
 
 

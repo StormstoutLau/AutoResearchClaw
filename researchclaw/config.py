@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -708,6 +709,12 @@ class CliAgentConfig:
     env_extra: tuple[tuple[str, str], ...] = ()
 
 
+# B-38 M2-A: a metric key is a single token, never free text.  The old default
+# accepted ``"accuracy | higher"`` or an empty string, which reached the
+# entrypoint and evidence gates as an unparseable metric.
+_METRIC_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.@/-]*$")
+
+
 @dataclass(frozen=True)
 class ExperimentConfig:
     # "sandbox" (real local subprocess) is the safe default: "simulated"
@@ -745,6 +752,16 @@ class ExperimentConfig:
     figure_agent: FigureAgentConfig = field(default_factory=FigureAgentConfig)
     repair: ExperimentRepairConfig = field(default_factory=ExperimentRepairConfig)
     cli_agent: CliAgentConfig = field(default_factory=CliAgentConfig)
+
+    def __post_init__(self) -> None:
+        key = str(self.metric_key or "").strip()
+        if not key:
+            raise ValueError("experiment.metric_key must not be empty")
+        if not _METRIC_KEY_RE.match(key):
+            raise ValueError(
+                "experiment.metric_key "
+                f"{key!r} is not a valid metric token; use letters/digits/_ . @ - /"
+            )
 
 
 @dataclass(frozen=True)

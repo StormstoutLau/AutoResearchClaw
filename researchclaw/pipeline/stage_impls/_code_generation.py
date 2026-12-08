@@ -21,6 +21,7 @@ from researchclaw.experiment.validator import (
 from researchclaw.llm.client import LLMClient
 from researchclaw.pipeline._domain import _detect_domain
 from researchclaw.pipeline.codegen_evidence import (
+    blueprint_metric,
     call_site_issues,
     check_symbol_contract,
     declared_symbols,
@@ -28,6 +29,7 @@ from researchclaw.pipeline.codegen_evidence import (
     evaluate_stage10_evidence,
     file_contract_violations,
     import_resolution_issues,
+    is_placeholder_metric,
     load_blueprint,
     missing_symbols,
     normalize_metric,
@@ -140,6 +142,43 @@ def _quarantine_stale(
             ", ".join(moved),
         )
     return moved
+
+
+def _plan_metric(exp_plan: str) -> str:
+    """First real metric declared by the Stage 9 plan (B-38 M2-A).
+
+    The config key used to be the only source, so a scenario-specific metric
+    (``auroc_delta``) was replaced by the ``primary_metric`` default before the
+    blueprint was even written.  Reading the plan first keeps generation tied to
+    the experiment that was designed.
+    """
+    text = str(exp_plan or "").strip()
+    if not text:
+        return ""
+    try:
+        import yaml
+
+        data = yaml.safe_load(text)
+    except Exception:  # noqa: BLE001 - unreadable plan means no plan metric
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    raw = data.get("metrics")
+    if isinstance(raw, list):
+        items = list(raw)
+    elif raw is None:
+        items = []
+    else:
+        items = [raw]
+    for item in items:
+        if isinstance(item, dict):
+            name = item.get("name") or item.get("metric") or item.get("key")
+        else:
+            name = item
+        name = str(name or "").strip()
+        if name and not is_placeholder_metric(name):
+            return name
+    return ""
 
 
 def _experiment_sources(exp_dir: Path, files: dict[str, str]) -> dict[str, str]:
@@ -2483,7 +2522,21 @@ def _execute_code_generation_impl(
     # ── End agent plan bypass ─────────────────────────────────────────────────
 
     exp_plan = _read_prior_artifact(run_dir, "exp_plan.yaml") or ""
-    metric = config.experiment.metric_key
+    # B-38 M2-A: the plan's metric is the design's real endpoint; the config
+    # key is only the fallback for legacy runs.  Stage 9 pauses when neither
+    # has a real metric, so this branch is a migration path, not a silent pass.
+    _plan_metric_name = _plan_metric(exp_plan)
+    metric = _plan_metric_name or config.experiment.metric_key
+    if _plan_metric_name:
+        logger.info(
+            "Stage 10: metric %r from experiment plan (config=%r)",
+            metric, config.experiment.metric_key,
+        )
+    else:
+        logger.warning(
+            "Stage 10: experiment plan declares no real metric; using config %r",
+            metric,
+        )
     max_repair = 5  # BUG-14: Increased from 3 to give more chances for critical bugs
     files: dict[str, str] = {}
     validation_log: list[str] = []
@@ -3172,7 +3225,30 @@ def _execute_code_generation_impl(
     # B-34 M6: the blueprint's metric is what the exit gate checks; prompting
     # the entrypoint with config.experiment.metric_key produced
     # ``metric_mismatch`` in run J.
+    _blueprint_declared_metric = blueprint_metric(load_blueprint(stage_dir))
     metric = resolve_metric(stage_dir, metric)
+    # B-38 M2-A: keep the resolved metric and where it came from auditable.
+    _metric_source = (
+        "blueprint" if _blueprint_declared_metric
+        else ("plan" if _plan_metric_name else "config")
+    )
+    try:
+        (stage_dir / "metric_source.json").write_text(
+            json.dumps(
+                {
+                    "metric": metric,
+                    "source": _metric_source,
+                    "config_metric": config.experiment.metric_key,
+                    "plan_metric": _plan_metric_name,
+                    "blueprint_metric": _blueprint_declared_metric,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        logger.debug("could not write metric_source.json", exc_info=True)
     files = _ensure_entrypoint(
         files,
         llm=llm,

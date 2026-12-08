@@ -1523,7 +1523,7 @@ class TestExperimentDesignGuard:
         meta = json.loads((stage_dir / "plan_meta.json").read_text())
         assert meta["outcome"] == "model_response_schema_deficient"
         assert set(meta["missing_required_keys"]) == {
-            "baselines", "proposed_methods", "ablations",
+            "baselines", "proposed_methods", "ablations", "metrics",
         }
 
 
