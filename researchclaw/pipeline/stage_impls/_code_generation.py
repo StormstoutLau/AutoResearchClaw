@@ -3288,6 +3288,7 @@ def _execute_code_generation_impl(
         )
     except OSError:
         logger.debug("could not write metric_source.json", exc_info=True)
+    exp_dir = stage_dir / "experiment"
     files = _ensure_entrypoint(
         files,
         llm=llm,
@@ -3651,7 +3652,6 @@ def _execute_code_generation_impl(
                 )
 
     # --- Write experiment directory ---
-    exp_dir = stage_dir / "experiment"
     exp_dir.mkdir(parents=True, exist_ok=True)
     # P-227 (F-1): a failed attempt must not leak modules into the delivery.
     _quarantine_stale(exp_dir, stage_dir, keep=set(files), tag="pre-attempt")
