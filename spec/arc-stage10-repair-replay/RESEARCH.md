@@ -1,8 +1,8 @@
 ---
 id: arc-stage10-repair-replay-RESEARCH
 type: design
-version: 0.3
-status: draft
+version: 1.0
+status: verified
 date: 2026-12-08
 depends: [arc-stage10-contract-preflight, arc-stage10-metric-contract-upstream, arc-stage10-repair-transaction]
 upstream: arc-master-roadmap
@@ -12,7 +12,7 @@ upstream: arc-master-roadmap
 
 > **状态**：仅立项登记。DESIGN / IMPLEMENTATION / CHECKLIST 待实施时补齐。
 > **主文档**：[Stage 10 修复回放与效能评估调研](../../docs/arc-stage10-repair-replay-20261208.md)（含事实链、方案比较、社区对标与来源）。
-> **批次**：P-335（T3，Layer-0，零代码 / 零门禁变更）；P-336（Q-1..Q-3 补充调研与裁决，见 §8）。
+> **批次**：P-335（T3，Layer-0，零代码 / 零门禁变更）；P-336（Q-1..Q-3 补充调研与裁决，见 §8）；P-337（T1 实施，见 §9）。
 
 ## 1. 触发与问题
 
@@ -230,3 +230,15 @@ A-5 / A-7 不变。
 | F-5（P3） | 成立：堆叠 PR 合并路径需约束 | 不改文档；合并按 #160 → #161，合并后复核 #161 diff |
 
 **证据等级**：F-1/F-2/F-3/F-5 为 E1；F-4 为 T1（arXiv v1/v2 摘要逐字比对，2026-12-08）。
+
+## 9. P-337 实施落地（v1.0）
+
+| 文件 | 落地 |
+|---|---|
+| `researchclaw/replay_metrics.py`（新增） | `preflight_gate`、`normalize_report`、`report_digest`、G-1..G-5、`baseline_view`、`compare_views`、`corpus_hash` |
+| `researchclaw/replay.py`（修改） | 增加 preflight gate / metrics / timing / corpus_hash / baseline；legacy `ok` 保持 P-281 语义，新增 `preflight_ok`/`blocking_ok` |
+| `researchclaw/cli.py`（修改） | `replay` 增加 `--metrics-output` / `--baseline` / `--repeat` / `--warmup`；无新子命令 |
+| `tools/gate_replay/corpus/`（修改） | 新增 `preflight-declared-file`；`signature-drift` 增加 `expected_preflight_codes` |
+| `tests/test_p337_replay_metrics.py`（新增） | 17 例（preflight 码、G-1..G-5、归一化、timing、baseline、只读边界、preflight 关闭、run-dir trace/attempts） |
+
+**验收读数**：定向 17 passed；相关 79 passed；全量见 CHECKLIST §4（6 项本机既有环境失败不变）。

@@ -7,5 +7,6 @@
   },
   "contains": {
     "contract": ["train_model", "does not match blueprint"]
-  }
+  },
+  "expected_preflight_codes": ["signature_mismatch"]
 }
