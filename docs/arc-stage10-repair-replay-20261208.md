@@ -119,9 +119,9 @@
 | R-2 | 响应正文缺失，无法精确复现 | 只做状态级回放；LLM 级回放另立项 |
 | R-3 | 指标被“优化”而非被满足 | 指标公式与基线先冻结，报告只陈述读数 |
 | R-4 | 旧 trace 版本漂移 | 以 `issue_digest`/schema_version 标识，不跨版本比较代码 |
-| Q-1 | corpus 是否入库（含脱敏代码） | 倾向入仓 fixtures，单 case ≤ 50KB，敏感数据剔除 |
-| Q-2 | 节省时长如何计量（实测/估算） | 优先用记录的实际耗时；缺失时用 stage 日志估算并标注 |
-| Q-3 | 是否提供 `researchclaw replay` CLI | 倾向提供只读 CLI，复用现有入口 |
+| Q-1 | corpus 是否入库（含脱敏代码） | **已裁决（P-336）：入仓，纯文本/脱敏/小体量；复用 `tools/gate_replay/corpus/`**，见 §7.4 |
+| Q-2 | 节省时长如何计量（实测/估算） | **已裁决（P-336）：三时钟分离**（replay 实测 / 反事实 avoided / CI 计费），缺失记 null，见 §7.4 |
+| Q-3 | 是否提供 `researchclaw replay` CLI | **已裁决（P-336）：不新增 CLI**，复用 P-281 的 `researchclaw replay`，见 §7.4 |
 
 ---
 
@@ -140,3 +140,116 @@
 | S-9 | Huang et al., *Large Language Models Cannot Self-Correct Reasoning Yet* | T1 | arXiv 2310.01798 / ICLR 2024 | https://arxiv.org/pdf/2310.01798v2.pdf |
 
 补充：M1/M2/M3 取证见 [契约预检](./arc-stage10-contract-preflight-20261208.md)、[metric 上游](./arc-stage10-metric-contract-upstream-20261208.md)、[修复事务化](./arc-stage10-repair-transaction-20261208.md)。
+
+---
+
+## 7. Q-1..Q-3 补充调研与裁决（P-336，2026-12-08）
+
+> **性质**：P-335 的补充调研批（Layer-0，零代码 / 零门禁）。只回答 Q-1（corpus 是否入仓）、Q-2（节省时长怎么计量）、Q-3（是否提供 replay CLI），不改 M4 方案 B、A-1..A-8 与非目标。
+> **取证环境**：本地仓 `docs/p335-repair-replay@e307ed3`（P-335 文档尚未合入 main）；源码与测试为 E1；外部资料为 T1，访问 2026-12-08。
+> **边界**：① 不实施 M4 runner；② 不新增依赖；③ 不改 `researchclaw replay` 现有行为；④ 结论只约束 P-337 实施批。
+
+### 7.1 结论摘要
+
+1. **Q-1 = 入仓，但限定“纯文本、脱敏、小体量”**：仓内已有先例 `tools/gate_replay/corpus/`（P-281，5 个 case，含 `architecture_spec.json` + `files/*.py` + `expected.json`）。M4 直接复用该 corpus 根与 case 形态，不新建第二套目录；超过 GitHub 50 MiB 警告线或含不可脱敏内容时，走“外部 artifact + sha256 manifest”，不塞进 Git 历史。
+2. **Q-2 = 三时钟分离，G-4 只报反事实 avoided_seconds**：`replay_elapsed_ms`（本地实测，median + p95，N≥5，丢弃 1 次 warmup）、`avoided_seconds`（反事实，来自 attempt `started_at/ended_at` 或 run 日志，必须带 `duration_source`）、`ci_billable_minutes`（仅 CI 运行，单独列示）。缺失或不可测记 `null` / `unmeasurable`，绝不填 0。
+3. **Q-3 = 不新增 CLI，复用现有 `researchclaw replay`**：P-281 已有 `replay` 子命令（`--gates-only/--json/--output/--precision-output/--shadow-output`）与 `replay_path`/`replay_corpus`；M4 只扩展报告字段与 corpus cases，不新增第二个入口。
+
+### 7.2 本地新发现（P-335 之后）
+
+| # | 事实 | 锚点 | 对 Q 的影响 |
+|---|---|---|---|
+| L-10 | 已有 `replay_path` / `replay_corpus`，case = `architecture_spec.json + files/ + expected.json` | [replay.py L28](../researchclaw/replay.py#L28)、[L151](../researchclaw/replay.py#L151)、[L189](../researchclaw/replay.py#L189) | Q-3 已有实现，不需要新 CLI |
+| L-11 | CLI 已接线 `replay` 子命令与 5 个输出开关 | [cli.py L2211](../researchclaw/cli.py#L2211)、[L2596](../researchclaw/cli.py#L2596) | Q-3 只需扩展，不必新建 |
+| L-12 | 回放 corpus 已入仓 5 个 case，测试直接读它 | [tools/gate_replay/corpus](../tools/gate_replay/corpus)、[test_gate_precision.py L10](../tests/test_gate_precision.py#L10)、[L69](../tests/test_gate_precision.py#L69) | Q-1 “入仓”已有惯例 |
+| L-13 | 现有 replay gates = syntax / entrypoint / contract / scoping / metric_scan | [replay.py L208](../researchclaw/replay.py#L208) | 未覆盖 M1 的 14 码全量 preflight；实施批需包装 `validate_stage10_candidate` |
+| L-14 | attempt 记录含 `started_at` / `ended_at`，可推导单次时长 | [attempt.py L93](../researchclaw/runtime/attempt.py#L93) | Q-2 反事实时长有本地来源 |
+| L-15 | `repair_trace` / `attempt_ledger` 只有事件 `ts`，无轮级时长 | [repair_trace.py L76](../researchclaw/pipeline/repair_trace.py#L76)、[attempt_ledger.py L49](../researchclaw/pipeline/attempt_ledger.py#L49) | Q-2 不能从 trace 直接取轮时长 |
+| L-16 | `preflight.json` 只有 `at` 单次快照 | [stage10_preflight.py L306](../researchclaw/pipeline/stage10_preflight.py#L306) | 同上 |
+| L-17 | run 产物与缓存已被 `.gitignore` 排除（`artifacts/`、`.researchclaw/`、`cost_log.jsonl`） | [.gitignore L18](../.gitignore#L18)、[L57](../.gitignore#L57)、[L60](../.gitignore#L60) | Q-1 入仓对象只能是脱敏 case，不是真实 run 目录 |
+
+### 7.3 外部决策锚点
+
+**Q-1（corpus 入仓）**
+
+| 锚点 | 层 | 版本 / 日期 | 支撑结论 | 来源 |
+|---|---|---|---|---|
+| GitHub Docs — About large files | T1 | 官方文档，访问 2026-12-08 | 50 MiB 警告、100 MiB 硬阻断；仓库建议 <1 GB、强建议 <5 GB；超限走 Git LFS / Release | https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github |
+| VCR.py — Advanced Features | T1 | v9.4.2 文档 | `filter_sensitive_data` 在 URL/headers/body 全域替换秘密后，cassette 可入源码控制 | https://vcrpy.readthedocs.io/en/stable/advanced.html |
+| pytest-regressions — Overview | T1 | latest 文档 | 期望数据文件存于 data 目录并作为基线，是成熟回归测试惯例 | https://pytest-regressions.readthedocs.io/en/latest/overview.html |
+| DVC — User Guide | T1 | 官方文档 | 大文件不应存 Git；Git 存元数据，数据放 cache/remote | https://dvc.org/doc/user-guide |
+| SWE-bench — Evaluation guide | T1 | 官方文档 | 数据集按名称引用、harness 独立，大型 benchmark 语料不塞进代码仓 | https://www.swebench.com/SWE-bench/guides/evaluation/ |
+
+**Q-2（节省时长计量）**
+
+| 锚点 | 层 | 版本 / 日期 | 支撑结论 | 来源 |
+|---|---|---|---|---|
+| pytest-benchmark — Usage | T1 | v5.3.1 文档 | calibration、min/mean/stddev、warmup；默认按 min 排序，强调多次测量而非单次 | https://pytest-benchmark.readthedocs.io/en/latest/usage.html |
+| hyperfine — README | T1 | 仓库 README，访问 2026-12-08 | warmup、统计分析与异常值检测；单次 `time` 不可靠 | https://github.com/sharkdp/hyperfine |
+| GitHub Docs — Billing for Actions | T1 | 官方文档，访问 2026-12-08 | 计费分钟数与 wall-clock 不是同一口径；公共仓免费、私有仓有额度 | https://docs.github.com/en/billing/managing-billing-for-github-actions/about-billing-for-github-actions |
+| Agentless（S-5） | T1 | arXiv 2407.01489 | 在报成功率的同时单独报平均成本（$0.34），成本/时长不与正确率混算 | https://arxiv.org/abs/2407.01489 |
+
+**Q-3（replay CLI）**
+
+| 锚点 | 层 | 版本 / 日期 | 支撑结论 | 来源 |
+|---|---|---|---|---|
+| SWE-bench — Evaluation guide | T1 | 官方文档 | 单一 CLI 入口 `python -m swebench.harness.run_evaluation ...` | https://www.swebench.com/SWE-bench/guides/evaluation/ |
+| Inspect AI — `inspect eval` | T1 | 官方 CLI reference | 单一 `inspect eval [OPTIONS] [TASKS]...`，支持 `--json` 机器可读输出 | https://inspect.aisi.org.uk/reference/inspect_eval.html |
+| promptfoo — Command Line | T1 | 官方文档 | 以 `promptfoo eval` 为唯一评估入口，配置与输出都在同一 CLI | https://www.promptfoo.dev/docs/usage/command-line/ |
+| pytest-recording — PyPI 文档 | T1 | latest，访问 2026-12-08 | replay 作为既有测试命令的 `--record-mode` 开关（默认 none），不另造工具 | https://pypi.org/project/pytest-recording/ |
+
+**支撑结论**：Q-1 的“小体量脱敏文本入仓”同时有仓内先例与官方容量/脱敏/数据版本管理支撑；Q-2 的“多轮测量 + 独立时钟”有 benchmark 工具与计费口径支撑；Q-3 的“单一既有 CLI 入口”是评估类工具的共性形态。三者都不需要新依赖或新服务。
+
+### 7.4 裁决表
+
+| Q | 选项 | 裁决 | 判据 | 代价 / 风险 | 回退点 |
+|---|---|---|---|---|---|
+| Q-1 | A 入仓（小体量脱敏文本）/ B 外部 artifact + manifest / C 不入仓 | **A** | 仓内已有 `tools/gate_replay/corpus/` 先例；GitHub 容量上限远高于文本 case；VCR/pytest-regressions 证明脱敏后入仓是常规做法 | corpus 随修复器演进漂移 | 单 case 超 50 MiB 或含不可脱敏内容 → 转 B，保留 case_id 与 sha256 |
+| Q-2 | A 单一 wall-clock / B 三时钟分离 / C 纯估算 | **B** | pytest-benchmark/hyperfine 要求多轮与 warmup；GitHub 计费与 wall-clock 不同口径；Agentless 把成本单列 | 报告字段变多 | 只保留 `replay_elapsed_ms` 与 `duration_source`，删除派生列 |
+| Q-3 | A 复用现有 `researchclaw replay` / B 新增 `replay-eval` CLI / C 仅库 API | **A** | P-281 已有 CLI + corpus + 测试；SWE-bench/Inspect/promptfoo 均为单一 CLI 入口；新增入口会形成双真值源 | CLI flag 增长 | 保留 `replay_path` 库 API，CLI 可随时退回只读模式 |
+
+### 7.5 对 M4 验收 A-1..A-8 的细化
+
+| ID | 细化 | 是否改原判据 |
+|---|---|---|
+| A-1 | corpus 根复用 `tools/gate_replay/corpus/`；case schema 只做向后兼容扩展；`provenance_hash` = 规范化 case JSON + files map 的 sha256 | 否（只指定落点） |
+| A-2 | 重复运行 2 次，比较“去掉 timing 字段后的报告 digest” | 否 |
+| A-3 | G-4 公式：`avoided_seconds = Σ(attempt.ended_at − attempt.started_at)`（仅命中 M1/M3 拦截的 case）；同时报 `replay_elapsed_ms` 的 median/p95 与 `sample_count`；`duration_source ∈ {attempt_record, run_log, unknown}` | 否（补公式与分母） |
+| A-4 | 现有 replay 只有 5 个 gate，必须调用 `validate_stage10_candidate` 才能按 14 码分组；否则 A-4 不成立 | 否（点出实施前置） |
+| A-6 | runner 只读 case 目录与可选 run 目录，输出到独立 `replay/`；不写 `stage-10/` | 否 |
+| A-8 | 报告含 `corpus_hash`、`schema_version`、`sample_count`、`unmeasurable_count` | 否（补字段） |
+
+### 7.6 残余风险与未决项（四元块）
+
+| ID | 判据 | 触发条件 | 当前倾向 | 证据等级 |
+|---|---|---|---|---|
+| OR-1 | `replay` 报告能覆盖 M1 的 14 个 preflight code | P-337 实施批启动 | 包装 `validate_stage10_candidate`，保留现有 5 个 gate 作为兼容层 | E1（[replay.py L208](../researchclaw/replay.py#L208)） |
+| OR-2 | 同一 corpus 在修复器变更前后报告可比较 | 任何 Stage 10 修复代码变更 | 固定 `schema_version` + `issue_digest`，不跨版本比较代码 | E1（[stage10_repair_transaction.py L36](../researchclaw/pipeline/stage10_repair_transaction.py#L36)） |
+| OR-3 | G-4 在共享 CI 上可重复 | 报告 `avoided_seconds` 或 wall-clock | median + p95 + 样本数；不可测记 `unmeasurable`，不填 0 | E1（[attempt.py L93](../researchclaw/runtime/attempt.py#L93)） |
+
+### 7.7 新增来源（S-10..S-20）
+
+| # | 来源 | 层 | 版本 / 日期 | 链接 |
+|---|---|---|---|---|
+| S-10 | GitHub Docs, *About large files on GitHub* | T1 | 官方文档，访问 2026-12-08 | https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github |
+| S-11 | VCR.py, *Advanced Features* | T1 | v9.4.2 文档 | https://vcrpy.readthedocs.io/en/stable/advanced.html |
+| S-12 | pytest-regressions, *Overview* | T1 | latest 文档，访问 2026-12-08 | https://pytest-regressions.readthedocs.io/en/latest/overview.html |
+| S-13 | DVC, *User Guide* | T1 | 官方文档，访问 2026-12-08 | https://dvc.org/doc/user-guide |
+| S-14 | SWE-bench, *Evaluation* | T1 | 官方文档，访问 2026-12-08 | https://www.swebench.com/SWE-bench/guides/evaluation/ |
+| S-15 | pytest-benchmark, *Usage* | T1 | v5.3.1 文档 | https://pytest-benchmark.readthedocs.io/en/latest/usage.html |
+| S-16 | hyperfine, *README* | T1 | 仓库 README，访问 2026-12-08 | https://github.com/sharkdp/hyperfine |
+| S-17 | GitHub Docs, *About billing for GitHub Actions* | T1 | 官方文档，访问 2026-12-08 | https://docs.github.com/en/billing/managing-billing-for-github-actions/about-billing-for-github-actions |
+| S-18 | Inspect AI, *inspect eval* | T1 | 官方 CLI reference，访问 2026-12-08 | https://inspect.aisi.org.uk/reference/inspect_eval.html |
+| S-19 | promptfoo, *Command Line* | T1 | 官方文档，访问 2026-12-08 | https://www.promptfoo.dev/docs/usage/command-line/ |
+| S-20 | pytest-recording, *PyPI 文档* | T1 | latest，访问 2026-12-08 | https://pypi.org/project/pytest-recording/ |
+
+**档位**：S2（探索/方法学选择）；P-336 新增外部来源 11 条、均 T1，连同 P-335 的 9 条合计 20 条。
+
+**Review（补充调研，独立 pass）**：`[自查·单视角]`（RULE-4）。
+
+- [x] Q-1..Q-3 均有“裁决 + 判据 + 代价 + 回退点”，未留悬空结论
+- [x] 11 条新增来源均标 T1 / 版本或访问日期，URL 已实际解析（2026-12-08）
+- [x] 本地新发现 8 条有文件与行号，且不依赖 P-335 已合并
+- [x] A-1..A-8 只做落点/公式细化，未改原判据
+- [x] OR-1..OR-3 使用四元块（判据 / 触发条件 / 当前倾向 / 证据等级）
+- [x] 零代码、零门禁、零新增依赖；未改 evidence/数值契约
