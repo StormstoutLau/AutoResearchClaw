@@ -54,18 +54,18 @@ p327 在 entrypoint/probe/smoke 全过后，于 evidence 报 `metric_mismatch`�
 |---|---|
 | A（严格） | 要求真实 metric：config 校验 + Stage 9 metrics 必填 + 蓝图声明 metric；缺失即 fail-fast/PAUSED |
 | B（兼容） | 仅作显式 opt-in 的降级逃生口：`primary_metric` 必须有固定计算方式与文档定义，禁止自由文本/语义为空 |
-| C（推荐） | 默认 A；`primary_metric` 仅在显式 opt-in 时按 B 处理，并记录 `metric_source` 决策；属工程折中 |
+| C（不采用） | 默认 A；`primary_metric` 仅在显式 opt-in 时按 B 处理；属工程折中，未被用户裁决采用 |
 
-**建议**：C 混合。外部支持仅证明“默认关闭 + 显式开启”的工程形态，不证明 C 优于 A；入口可解析性沿用 M1，不重复实现。
+**用户裁决（2026-12-08）：Q-1 选 A（严格）**。M2 按 A 实施——config 校验 + Stage 9 metrics 必填 + 蓝图声明 metric，缺失即 fail-fast/PAUSED；B/C 不纳入本批实施，仅保留为分析记录。入口可解析性沿用 M1，不重复实现。
 
 **非目标**：不做单个巨型门禁；不改 evidence 数值契约；不承诺指标科研质量；不并入 M3 修复事务化。
 
 ## 5. 边界与开放问题
 
 - 本批零代码、零门禁变更；不部署 B 站、不重跑。
-- Q-1：`primary_metric` 是否可作为某主题的合格科研指标——产品/科研语义裁决，实施前需用户确认默认策略。
+- Q-1：**已裁决（2026-12-08）：A（严格）**；`primary_metric` 不作为放行路径，B/C 不纳入实施。
 - Q-2：metric direction（higher/lower）是否纳入 M2 强制项——本批只登记事实链 F-4，实施时再裁决。
-- 旧配置/旧 run 的兼容路径与 opt-in 开关形态，留 DESIGN。
+- 旧配置/旧 run 的兼容路径与 A 的失败提示形态，留 DESIGN；不提供通用指标 opt-in 开关。
 
 ## 6. 立项验收
 

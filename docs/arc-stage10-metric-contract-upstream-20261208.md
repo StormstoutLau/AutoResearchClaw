@@ -15,7 +15,7 @@
 4. **最终门禁只比较名称**：`check_metric_consistency()` 归一化后比较蓝图与 `METRIC_DEF` 名称（[codegen_evidence.py L942](../researchclaw/pipeline/codegen_evidence.py#L942)）。名称一致即可通过，语义为空不会被发现；M1 新增的 `entrypoint_metric_unparseable`（[stage10_preflight.py L53](../researchclaw/pipeline/stage10_preflight.py#L53)）只补“不可解析”，仍不判语义。
 5. **M2 的问题是策略选择，不是再加一条检查**：A 强制真实指标（缺则 fail-fast）；B 允许 `primary_metric` 作为规范 key；C 混合（默认 A，显式 opt-in 才走 B）。**逐方案外部支持审计**：A 有 5 条 T1 直接支撑；B 无直接支撑，且“指标必须有定义”类来源（metric card、MLPerf）反而要求真实指标；C 的默认分支继承 A，opt-in 分支仅有 fail-safe defaults / feature gate 类工程支撑，属于**工程折中**，没有“混合优于 A”的实证结论。“`primary_metric` 是否科研合格”仍须产品/科研裁决。
 
-**建议**：采用 **C 混合**——默认要求真实 metric；`primary_metric` 只作为**显式 opt-in 的降级逃生口**，必须固定计算方式并文档化（不接受“语义为空”），并留下 `metric_source` 决策记录；彻底移除静默回退。
+**用户裁决（2026-12-08）：Q-1 选 A（严格）**。M2 按 A 实施——config/plan/蓝图任一缺失即 fail-fast/PAUSED，要求真实 metric；`primary_metric` 不再作为通用指标放行，B/C 的 opt-in 逃生口不纳入本批实施，仅保留为分析记录。
 
 ---
 
@@ -67,12 +67,14 @@
 
 **不采用 D**（只保留名称比较）：这正是 p327 的现状，无法阻止“名称一致但语义为空”。
 
-### 2.1 推荐 C 的关键裁决点
+**用户裁决（2026-12-08）**：选择 **A（严格）**；B/C 保留为分析记录，不纳入 M2 实施。
+
+### 2.1 A 的实施关键点（用户裁决后）
 
 1. **config 边界校验**：`metric_key` 必须非空、可归一化为标识符；空串/纯空白/自由文本在加载时拒绝，并给出字段路径。
-2. **Stage 9 内容 guard 纳入 metrics**：缺 `metrics` 时 PAUSED 并给出修复提示，不再静默回退；`derive` 的 `["primary_metric"]` 兜底删除或仅在显式 opt-in 时保留。
-3. **蓝图必须声明 metric（或记录回退）**：`architecture_planning` 的 YAML 契约增加 `metric`；`resolve_metric` 的回退需写 `metric_source=config|placeholder` 决策记录，禁止静默。
-4. **`primary_metric` 作为降级逃生口需显式 opt-in**：配置项或 CLI 开关（例如 `allow_generic_metric`），要求其有固定计算方式与文档定义，并在 `experiment_spec.md`/日志中标注“通用指标，非领域 endpoint”；不接受语义为空。
+2. **Stage 9 内容 guard 纳入 metrics**：缺 `metrics` 时 PAUSED 并给出修复提示；`derive` 的 `["primary_metric"]` 兜底删除。
+3. **蓝图必须声明 metric（禁止回退）**：`architecture_planning` 的 YAML 契约增加 `metric`；`resolve_metric` 不再回退到 config/placeholder，缺失即报错并指向补齐路径。
+4. **`primary_metric` 不作为放行路径**：若 config 默认值未被 plan/蓝图真实指标覆盖，按缺失处理；不提供通用指标 opt-in 开关（B/C 不纳入本批实施）。
 5. **入口可解析性沿用 M1**：`METRIC_DEF` 不可解析已在写盘前拦截，M2 不重复实现。
 
 ---
@@ -98,7 +100,7 @@
 | B 规范占位 key | 0 条直接支持“占位指标可科研合格” | S-4/S-5/S-6 要求真实指标定义；S-7 只支持稳定命名 | **不充足**；只能作为显式 opt-in 的降级逃生口 |
 | C 混合 | 默认分支继承 A；opt-in 分支由 S-12 fail-safe defaults、S-13 feature gates 支撑 | 无“混合优于 A”的实证 | **部分充足**；属工程折中，非外部验证的最优解 |
 
-**支撑结论**：外部实践对 A 是强支撑；对 B 基本是反证（除“命名稳定”外）；对 C 只支撑“默认关闭 + 显式开启”的工程形态。`primary_metric` 是否可作为某主题的合格科研指标，仍须产品/科研语义裁决并记录。
+**支撑结论**：外部实践对 A 是强支撑；对 B 基本是反证（除“命名稳定”外）；对 C 只支撑“默认关闭 + 显式开启”的工程形态。用户已于 2026-12-08 裁决 **A（严格）**，因此 C 不实施；本审计用于确认 A 的支持强度并记录 B 的不足。
 
 ---
 
@@ -125,7 +127,7 @@
 | R-1 | 强制真实指标会暂停部分探索型主题 | C 方案保留显式 opt-in + 决策记录 |
 | R-2 | 旧配置/旧 run 的 `primary_metric` 兼容 | 显式 opt-in；迁移期给出清晰错误与示例 |
 | R-3 | 蓝图 metric 与 plan metric 冲突 | 以蓝图为准但必须可追溯到 plan；冲突记 WARN |
-| Q-1 | `primary_metric` 是否可作为合格科研指标 | 产品/科研语义裁决；M2 实施前需用户确认默认策略 |
+| Q-1 | `primary_metric` 是否可作为合格科研指标 | **已裁决（2026-12-08）：A（严格）**；B/C 不纳入 M2 实施 |
 | Q-2 | 方向（higher/lower）是否纳入 M2 强制项 | 本批只登记 F-4；实施时再裁决 |
 
 ---
