@@ -53,6 +53,7 @@ from researchclaw.pipeline.codegen_evidence import (
     call_site_issues,
     declared_symbols,
     ensure_data_entry_contract,
+    ensure_metric_declaration,
     ensure_train_entry_contract,
     file_contract_violations,
     missing_symbols,
@@ -517,6 +518,8 @@ class CodeAgent:
         # P-230 (B-5): provenance of the persisted blueprint.
         self._blueprint_source = "model"
         self._last_blueprint_error = ""
+        # B-38 M2-A: authoritative metric stamped into every canonical blueprint.
+        self._metric = ""
         # P-266: resume state, loaded once per sequential phase.
         self._journal_steps: list[dict[str, Any]] = []
         self._journal_version = ""
@@ -537,6 +540,7 @@ class CodeAgent:
         from researchclaw.pipeline.step_journal import hash_text
 
         t0 = time.time()
+        self._metric = str(metric or "").strip()
         self._log_event("CodeAgent.generate() started")
 
         # Phase 1: Blueprint planning
@@ -1364,6 +1368,10 @@ class CodeAgent:
         ``:`` — run N's ``signature: (config: Config, ...)`` broke the file that
         the gates read while the in-memory copy had parsed fine.
         """
+        if ensure_metric_declaration(blueprint, getattr(self, "_metric", "")):
+            self._log_event(
+                f"  Blueprint metric stamped: {blueprint.get('metric')!r}"
+            )
         if ensure_data_entry_contract(blueprint):
             self._log_event(
                 "  Probe data contract injected: module-level get_dataset(config)"

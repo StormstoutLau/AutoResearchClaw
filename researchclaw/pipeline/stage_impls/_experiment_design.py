@@ -24,6 +24,7 @@ from researchclaw.pipeline._helpers import (
     _safe_json_loads,
     _utcnow_iso,
 )
+from researchclaw.pipeline.codegen_evidence import is_placeholder_metric
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 
@@ -114,6 +115,25 @@ def _plan_field_names(items: list) -> list[str]:
         else:
             result.append(str(item))
     return result
+
+
+def _metric_contract_gap(plan: Any) -> str:
+    """Metric-contract gap in an experiment plan (B-38 M2-A).
+
+    ``metrics_missing`` means the plan never declared one; ``metrics_placeholder``
+    means it only declared the generic config default.  Both must pause Stage 9
+    before a placeholder reaches the entrypoint and the evidence gate.
+    """
+    if not isinstance(plan, dict):
+        return "metrics_missing"
+    names = [
+        str(name).strip()
+        for name in _plan_field_names(_normalize_plan_field(plan.get("metrics")))
+        if str(name).strip()
+    ]
+    if any(not is_placeholder_metric(name) for name in names):
+        return ""
+    return "metrics_placeholder" if names else "metrics_missing"
 
 
 def _execute_experiment_design(
@@ -411,18 +431,24 @@ def _execute_experiment_design(
     # this file already supports (str, dict, list[str], list[dict]).
     _required_any = ("baselines", "proposed_methods", "ablations")
     _normalized = {k: _normalize_plan_field(plan.get(k)) for k in _required_any}
-    if not any(_normalized.values()):
+    # B-38 M2-A: a plan without a real metric must pause here, not hand the
+    # generic `primary_metric` default to code generation.
+    _metric_gap = _metric_contract_gap(plan)
+    if not any(_normalized.values()) or _metric_gap:
+        _missing = [k for k in _required_any if not _normalized[k]]
+        if _metric_gap:
+            _missing.append("metrics")
         (stage_dir / "plan_meta.json").write_text(
             json.dumps(
                 {
                     "outcome": "model_response_schema_deficient",
-                    "missing_required_keys": [
-                        k for k in _required_any if not _normalized[k]
-                    ],
+                    "missing_required_keys": _missing,
+                    "metric_gap": _metric_gap,
                     "received_keys": sorted(plan.keys()),
                     "note": (
                         "Experiment plan parsed but lacked baselines, proposed_methods, "
-                        "and ablations. Pipeline paused; refine the prompt or rerun stage."
+                        "ablations, or a real metric. Pipeline paused; refine the "
+                        "prompt or rerun stage."
                     ),
                 },
                 indent=2,
@@ -430,13 +456,18 @@ def _execute_experiment_design(
             encoding="utf-8",
         )
         logger.warning(
-            "Stage 9: model plan parsed but missing required content keys — pausing pipeline"
+            "Stage 9: model plan parsed but missing required content or metric — "
+            "pausing pipeline (metric_gap=%s)",
+            _metric_gap or "none",
         )
         return StageResult(
             stage=Stage.EXPERIMENT_DESIGN,
             status=StageStatus.PAUSED,
             artifacts=("plan_meta.json",),
-            error="Experiment plan missing baselines/proposed_methods/ablations",
+            error=(
+                "Experiment plan missing baselines/proposed_methods/ablations"
+                + ("/metrics" if _metric_gap else "")
+            ),
             evidence_refs=("stage-09/plan_meta.json",),
             decision="schema_deficient",
         )
