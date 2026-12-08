@@ -1,8 +1,8 @@
 ---
 id: arc-stage10-repair-transaction-RESEARCH
 type: design
-version: 0.1
-status: draft
+version: 1.0
+status: verified
 date: 2026-12-08
 depends: [arc-stage10-contract-preflight, arc-stage10-metric-contract-upstream]
 upstream: arc-master-roadmap
@@ -10,9 +10,9 @@ upstream: arc-master-roadmap
 
 # 调研（草案）：Stage 10 修复事务化与无进展逃逸（B-38 M3）
 
-> **状态**：仅立项登记。DESIGN / IMPLEMENTATION / CHECKLIST 待实施时补齐。
+> **状态**：P-333 完成立项并裁决 B（整轮回滚 / probe 只记录 digest / digest 含 detail）；P-334 按裁决实施，DESIGN / IMPLEMENTATION / CHECKLIST 已补齐。
 > **主文档**：[Stage 10 修复事务化与无进展逃逸调研](../../docs/arc-stage10-repair-transaction-20261208.md)（含事实链、方案比较、社区对标与来源）。
-> **批次**：P-333（T3，Layer-0，零代码 / 零门禁变更）。
+> **批次**：P-333（T3 立项）+ P-334（T1 实施）。
 
 ## 1. 触发与问题
 
@@ -84,6 +84,8 @@ p323 用了 26 attempts / 24 rounds，p327 单次反馈 3853 s；修复循环分
 | A-6 | 覆盖静态修复；probe 只记录不磁盘回滚 |
 | A-7 | evidence/数值契约/M1/M2 行为不变 |
 | A-8 | 回滚后与快照逐字节或 digest 一致 |
+
+**P-334 落地**：新增 `stage10_repair_transaction.py`（`issue_digest` / `snapshot_round` / `evaluate_round` / `NoProgressTracker`）；主 per-file、deep、symbol 三轮静态修复接入整轮快照与全量 preflight；probe 只写 `issue_digest`，不磁盘回滚。
 
 **非目标**：不做统一调度器；不改 probe 运行时预算；不承诺修复质量；不改变 evidence 最终裁决。
 

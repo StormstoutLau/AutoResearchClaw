@@ -82,6 +82,14 @@ from researchclaw.pipeline.stage10_preflight import (
     validate_stage10_candidate,
     write_preflight_report,
 )
+from researchclaw.pipeline.stage10_repair_transaction import (
+    NoProgressTracker,
+    evaluate_round,
+    issue_digest,
+    new_issue_keys,
+    snapshot_round,
+    text_issue_digest,
+)
 from researchclaw.agents.dependency_evidence import build_dependency_evidence
 from researchclaw.llm import build_reviewer_llm
 from researchclaw.pipeline.metric_scan import (
@@ -1865,6 +1873,7 @@ def _ensure_symbol_contract(
     llm: LLMClient | None,
     pm: PromptManager,
     topic: str,
+    metric: str = "",
 ) -> dict[str, str]:
     """P-229: re-check the symbol contract after late entrypoint rewrites.
 
@@ -1921,7 +1930,37 @@ def _ensure_symbol_contract(
             continue
         accepted[name] = code
 
-    merged = _merge_repair_files(files, accepted)
+    # B-38 M3: the symbol repair is one round; accept it only when the full
+    # preflight gains no new issue, otherwise restore every file in the round.
+    _sym_before = validate_stage10_candidate(
+        files, blueprint, metric, exp_dir=exp_dir,
+    )
+    _sym_candidate = _merge_repair_files(files, accepted)
+    _sym_after = validate_stage10_candidate(
+        _sym_candidate, blueprint, metric, exp_dir=exp_dir,
+    )
+    _sym_introduced = new_issue_keys(_sym_after, _sym_before)
+    if _sym_introduced:
+        merged = files
+        try:
+            _record_repair_trace(
+                stage_dir,
+                phase="symbol_contract",
+                reason="preflight_regression",
+                accepted=[],
+                rejected=sorted(accepted),
+                extra={
+                    "introduced": sorted({
+                        code for code, _, _ in _sym_introduced
+                    }),
+                    "before_digest": issue_digest(_sym_before),
+                    "after_digest": issue_digest(_sym_after),
+                },
+            )
+        except Exception:  # noqa: BLE001 - trace is best-effort
+            logger.debug("could not record symbol rollback", exc_info=True)
+    else:
+        merged = _sym_candidate
     remaining = check_symbol_contract(blueprint, merged)
     if not accepted:
         detail = "; ".join(
@@ -3267,6 +3306,7 @@ def _execute_code_generation_impl(
         llm=llm,
         pm=_pm,
         topic=config.research.topic,
+        metric=metric,
     )
 
     # --- Validate each file + auto-repair loop ---
@@ -3307,6 +3347,9 @@ def _execute_code_generation_impl(
     except OSError:
         logger.debug("Could not write static_gate.json", exc_info=True)
 
+    # B-38 M3: the main loop repairs one file per round; the full preflight is
+    # the transaction boundary so a local fix cannot introduce a new gap.
+    _tx_blueprint = load_blueprint(stage_dir)
     for fname, code in list(files.items()):
         # Skip non-Python files (requirements.txt, setup.py, etc.)
         if not fname.endswith(".py"):
@@ -3426,6 +3469,38 @@ def _execute_code_generation_impl(
                     )
                     invalid_returns += 1
                     continue
+                # B-38 M3: commit only if the full preflight gains no new issue.
+                _tx_candidate = {**files, fname: _repaired}
+                _tx_before = validate_stage10_candidate(
+                    files, _tx_blueprint, metric, exp_dir=exp_dir,
+                )
+                _tx_after = validate_stage10_candidate(
+                    _tx_candidate, _tx_blueprint, metric, exp_dir=exp_dir,
+                )
+                _tx_introduced = new_issue_keys(_tx_after, _tx_before)
+                if _tx_introduced:
+                    logger.warning(
+                        "Repair for %s introduces %d new preflight issue(s) — "
+                        "rolling back to the previous version",
+                        fname, len(_tx_introduced),
+                    )
+                    _record_repair_trace(
+                        stage_dir,
+                        phase="repair_rolled_back",
+                        file=fname,
+                        attempt=repair_attempt,
+                        max_attempts=max_repair,
+                        reason="preflight_regression",
+                        extra={
+                            "introduced": sorted(
+                                code for code, _, _ in _tx_introduced
+                            ),
+                            "before_digest": issue_digest(_tx_before),
+                            "after_digest": issue_digest(_tx_after),
+                        },
+                    )
+                    invalid_returns += 1
+                    continue
                 files[fname] = _repaired
                 invalid_returns = 0
                 _record_repair_trace(
@@ -3435,6 +3510,9 @@ def _execute_code_generation_impl(
                     attempt=repair_attempt,
                     max_attempts=max_repair,
                     accepted=[fname],
+                    extra={
+                        "issue_digest": issue_digest(_tx_after),
+                    },
                 )
             elif _repaired.strip():
                 invalid_returns += 1
@@ -3667,6 +3745,7 @@ def _execute_code_generation_impl(
         )
         _issues = list(critical_deep)
         _baseline = deep_warnings
+        _deep_no_progress = NoProgressTracker(limit=2)
         for _round in range(1, 3):
             repair_issues = "\n".join(f"- {w}" for w in _issues)
             # P-228 (G-1): cap the stage-level repair context as well; every
@@ -3751,7 +3830,42 @@ def _execute_code_generation_impl(
                 )
                 if not repaired:
                     break
-                files = _merge_repair_files(files, repaired)
+                # B-38 M3: whole-round transaction.  The candidate is merged in
+                # memory, judged by the full preflight and only then written.
+                _deep_round = snapshot_round(
+                    files,
+                    validate_stage10_candidate(
+                        files, blueprint_for_symbols, metric, exp_dir=exp_dir,
+                    ),
+                    round_no=_round,
+                )
+                _deep_candidate = _merge_repair_files(files, repaired)
+                _deep_after = validate_stage10_candidate(
+                    _deep_candidate, blueprint_for_symbols, metric,
+                    exp_dir=exp_dir,
+                )
+                if not evaluate_round(_deep_round, _deep_candidate, _deep_after):
+                    files = _deep_round.restore()
+                    _record_repair_trace(
+                        stage_dir,
+                        phase="deep_repair_rolled_back",
+                        attempt=_round,
+                        max_attempts=2,
+                        reason="preflight_regression",
+                        extra={
+                            "introduced": sorted({
+                                issue.code for issue in _deep_round.introduced
+                            }),
+                            "before_digest": _deep_round.before_digest,
+                            "after_digest": _deep_round.after_digest,
+                        },
+                    )
+                    logger.warning(
+                        "Stage 10 deep repair round %d introduced new "
+                        "preflight issue(s) — rolled back", _round,
+                    )
+                    break
+                files = _deep_candidate
                 granted_write_files(
                     stage_dir, exp_dir, files, attempt=_grant_attempt,
                 )
@@ -3759,6 +3873,20 @@ def _execute_code_generation_impl(
                     "Stage 10 repair: merged %d file(s), preserved %d",
                     len(repaired), len(files) - len(repaired),
                 )
+                if _deep_no_progress.observe(issue_digest(_deep_after)):
+                    _record_repair_trace(
+                        stage_dir,
+                        phase="repair_stalled",
+                        attempt=_round,
+                        max_attempts=2,
+                        reason="no_progress",
+                        extra={"issue_digest": issue_digest(_deep_after)},
+                    )
+                    logger.warning(
+                        "Stage 10 deep repair: two rounds with the same issue "
+                        "set — stopping early",
+                    )
+                    break
                 # Re-check after repair
                 deep_warnings_after = deep_validate_files(
                     files,
@@ -4104,6 +4232,7 @@ def _execute_code_generation_impl(
                         llm=llm,
                         pm=_pm,
                         topic=config.research.topic,
+                        metric=metric,
                     )
                     _regen_problems = _new_contract_issues(
                         _before, files, _bp, metric,
@@ -4435,6 +4564,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
         llm=llm,
         pm=_pm,
         topic=config.research.topic,
+        metric=metric,
     )
 
     # P-247 (W2): reject entrypoints that swallow metric failures and return a
@@ -4593,6 +4723,19 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     )
                 break
             _probe_rounds += 1
+            # B-38 M3 (Q-2): runtime repairs are record-only — no disk rollback.
+            _record_repair_trace(
+                stage_dir,
+                phase="probe_repair_round",
+                attempt=_probe_rounds,
+                max_attempts=PROBE_REPAIR_ROUNDS,
+                extra={
+                    "issue_digest": text_issue_digest([
+                        f"{getattr(_probe, 'layer', '')}:{name}"
+                        for name in (getattr(_probe, "files", None) or [])
+                    ]),
+                },
+            )
             logger.info(
                 "Stage 10: probe repair round %d/%d for %s",
                 _probe_rounds, PROBE_REPAIR_ROUNDS, ", ".join(_probe_targets),
