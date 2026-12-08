@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import re
+from dataclasses import dataclass
 from typing import Mapping
 
 from researchclaw.pipeline.metric_scan import scan_source as _scan_metric_source
@@ -77,6 +78,57 @@ def _entry_callable(tree: ast.AST) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class EntrypointIssue:
+    """One entrypoint contract gap with a stable code."""
+
+    code: str
+    detail: str
+
+
+def entrypoint_issue_details(main_code: str) -> list[EntrypointIssue]:
+    """Structured form of :func:`entrypoint_issues` (B-38 M1).
+
+    The detail strings are unchanged; the new module maps them to stable codes
+    so the unified preflight and this helper cannot drift apart.
+    """
+    code = str(main_code or "")
+    if not code.strip():
+        return [EntrypointIssue("entrypoint_missing", "main.py is empty or missing")]
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        return [EntrypointIssue(
+            "syntax_error",
+            f"main.py has a syntax error: {exc.msg} (line {exc.lineno})",
+        )]
+
+    issues: list[EntrypointIssue] = []
+    if not _has_main_guard(tree):
+        issues.append(EntrypointIssue(
+            "entrypoint_guard_missing",
+            'main.py missing `if __name__ == "__main__":` block',
+        ))
+    if "METRIC_DEF" not in code:
+        issues.append(EntrypointIssue(
+            "entrypoint_metric_missing", "main.py never prints METRIC_DEF",
+        ))
+    # P-263: the metric-contract gate rejects silent handlers later, after the
+    # stage has already spent hours.  Treat the same hard findings as an
+    # entrypoint contract failure so the candidate is regenerated here.
+    for finding in _scan_metric_source(code):
+        if finding.severity != "fail":
+            continue
+        issues.append(EntrypointIssue(
+            "entrypoint_silent_handler",
+            f"main.py line {finding.line}: {finding.code} "
+            f"({finding.detail}). Replace `except ...: pass` or a constant "
+            "fallback with an explicit fallback value and a `WARN:` line on "
+            "stderr; silent handlers are rejected.",
+        ))
+    return issues
+
+
 def entrypoint_issues(main_code: str) -> list[str]:
     """Reasons why ``main.py`` cannot serve as an experiment entrypoint.
 
@@ -84,32 +136,7 @@ def entrypoint_issues(main_code: str) -> list[str]:
     it parses, has a ``__main__`` guard, prints ``METRIC_DEF``, and has no
     hard silent-failure handler (P-263).
     """
-    code = str(main_code or "")
-    if not code.strip():
-        return ["main.py is empty or missing"]
-    try:
-        tree = ast.parse(code)
-    except SyntaxError as exc:
-        return [f"main.py has a syntax error: {exc.msg} (line {exc.lineno})"]
-
-    issues: list[str] = []
-    if not _has_main_guard(tree):
-        issues.append('main.py missing `if __name__ == "__main__":` block')
-    if "METRIC_DEF" not in code:
-        issues.append("main.py never prints METRIC_DEF")
-    # P-263: the metric-contract gate rejects silent handlers later, after the
-    # stage has already spent hours.  Treat the same hard findings as an
-    # entrypoint contract failure so the candidate is regenerated here.
-    for finding in _scan_metric_source(code):
-        if finding.severity != "fail":
-            continue
-        issues.append(
-            f"main.py line {finding.line}: {finding.code} "
-            f"({finding.detail}). Replace `except ...: pass` or a constant "
-            "fallback with an explicit fallback value and a `WARN:` line on "
-            "stderr; silent handlers are rejected."
-        )
-    return issues
+    return [issue.detail for issue in entrypoint_issue_details(main_code)]
 
 
 _ENTRYPOINT_MARKER_RE = re.compile(
@@ -374,7 +401,9 @@ METRIC = %(metric_repr)s
 
 
 def main() -> None:
-    print("METRIC_DEF: " + METRIC + " | direction=higher | desc=auto-generated driver")
+    # B-38 M1: the name is a literal so the write-gate/evidence parsers can
+    # read it; the dynamic METRIC value is only used for the measured line.
+    print("METRIC_DEF: %(metric)s | direction=higher | desc=auto-generated driver")
     value = None
     fn = getattr(_impl, %(fn_repr)s, None)
     if callable(fn):
@@ -427,5 +456,6 @@ def synthesize_entrypoint(
         "module": module,
         "fn": fn,
         "fn_repr": repr(fn),
+        "metric": metric,
         "metric_repr": repr(metric),
     }
