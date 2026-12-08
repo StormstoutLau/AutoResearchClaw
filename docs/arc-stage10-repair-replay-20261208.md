@@ -73,7 +73,7 @@
 ### 2.1 推荐 B 的关键裁决点
 
 1. **回放粒度**：状态级（preflight issues + files map），不调用 LLM；用 M3 的 `issue_digest` 作为状态键。
-2. **corpus schema**：`case_id / source / files / blueprint / metric / expected_codes / baseline_outcome / provenance_hash`；正文脱敏。
+2. **corpus schema**：`case_id / source / files / blueprint / metric / expected_codes / baseline_outcome / provenance_hash / timing?`；正文脱敏；`timing` 可选，只允许 `duration_source` 与 `avoided_seconds`，缺省即 `unmeasured`。
 3. **指标定义**：拦截率、回滚率、逃逸率、issue delta、节省时长；每个指标给公式与分母。
 4. **基线**：用 P-330 前的 fixtures（无 M1/M2/M3）与当前代码对比；同一 corpus 跑两套判定。
 5. **只读**：runner 不写 `stage-10/` 以外的真实 run 目录，输出到独立 `replay/` 目录。
@@ -98,7 +98,7 @@
 
 | ID | 判据 | 可离线验证 |
 |---|---|---|
-| A-1 | corpus schema 固定，含 `case_id/source/files/blueprint/metric/expected_codes/provenance_hash` | 是（schema 测试） |
+| A-1 | corpus schema 固定，含 `case_id/source/files/blueprint/metric/expected_codes/provenance_hash/timing?`；单 case ≤ 50 KB、corpus 总量 ≤ 1 MB（文本） | 是（schema 测试） |
 | A-2 | 回放不调用 LLM；同一 corpus 重复运行结果一致 | 是（两次 digest 相同） |
 | A-3 | 输出 G-1..G-5 五项指标，含公式与分母 | 是（数值断言） |
 | A-4 | 按 14 个 preflight code 分组统计 | 是（分组计数） |
@@ -133,7 +133,7 @@
 | S-2 | Just et al., *Defects4J: A Database of Existing Faults...* | T1 | ISSTA 2014 | https://homes.cs.washington.edu/~mernst/pubs/bug-database-issta2014.pdf |
 | S-3 | *OdinEval: A Reproducible Benchmark for LLM-Based Program Repair* | T1 | arXiv 2608.18595 | https://arxiv.org/abs/2608.18595 |
 | S-4 | Yang et al., *SWE-agent: Agent-Computer Interfaces Enable Automated Software Engineering* | T1 | arXiv 2405.15793 / NeurIPS 2024 | https://arxiv.org/pdf/2405.15793 |
-| S-5 | Xia et al., *Agentless: Demystifying LLM-based Software Engineering Agents* | T1 | arXiv 2407.01489 | https://arxiv.org/abs/2407.01489 |
+| S-5 | Xia et al., *Agentless: Demystifying LLM-based Software Engineering Agents* | T1 | arXiv 2407.01489v2 / 2024-10-29（v1: 2024-07-01） | https://arxiv.org/abs/2407.01489 |
 | S-6 | Chen et al., *Evaluating Large Language Models Trained on Code*（pass@k） | T1 | arXiv 2107.03374 | https://arxiv.org/pdf/2107.03374 |
 | S-7 | Breck et al., *The ML Test Score* | T1 | IEEE Big Data 2017 | https://static.googleusercontent.com/media/research.google.com/en//pubs/archive/aad9f93b86b7addfea4c419b9100c6cdd26cacea.pdf |
 | S-8 | Madaan et al., *Self-Refine* | T1 | arXiv 2303.17651 / NeurIPS 2023 | https://arxiv.org/pdf/2303.17651.pdf |
@@ -204,7 +204,7 @@
 
 | Q | 选项 | 裁决 | 判据 | 代价 / 风险 | 回退点 |
 |---|---|---|---|---|---|
-| Q-1 | A 入仓（小体量脱敏文本）/ B 外部 artifact + manifest / C 不入仓 | **A** | 仓内已有 `tools/gate_replay/corpus/` 先例；GitHub 容量上限远高于文本 case；VCR/pytest-regressions 证明脱敏后入仓是常规做法 | corpus 随修复器演进漂移 | 单 case 超 50 MiB 或含不可脱敏内容 → 转 B，保留 case_id 与 sha256 |
+| Q-1 | A 入仓（小体量脱敏文本）/ B 外部 artifact + manifest / C 不入仓 | **A** | 仓内已有 `tools/gate_replay/corpus/` 先例；GitHub 容量上限远高于文本 case；VCR/pytest-regressions 证明脱敏后入仓是常规做法 | corpus 随修复器演进漂移；单 case 超 50 KB 需裁剪或说明 | 单 case > 50 KB 或 corpus > 1 MB 先裁剪；单 case 超 50 MiB 或含不可脱敏内容 → 转 B，保留 case_id 与 sha256 |
 | Q-2 | A 单一 wall-clock / B 三时钟分离 / C 纯估算 | **B** | pytest-benchmark/hyperfine 要求多轮与 warmup；GitHub 计费与 wall-clock 不同口径；Agentless 把成本单列 | 报告字段变多 | 只保留 `replay_elapsed_ms` 与 `duration_source`，删除派生列 |
 | Q-3 | A 复用现有 `researchclaw replay` / B 新增 `replay-eval` CLI / C 仅库 API | **A** | P-281 已有 CLI + corpus + 测试；SWE-bench/Inspect/promptfoo 均为单一 CLI 入口；新增入口会形成双真值源 | CLI flag 增长 | 保留 `replay_path` 库 API，CLI 可随时退回只读模式 |
 
@@ -213,8 +213,8 @@
 | ID | 细化 | 是否改原判据 |
 |---|---|---|
 | A-1 | corpus 根复用 `tools/gate_replay/corpus/`；case schema 只做向后兼容扩展；`provenance_hash` = 规范化 case JSON + files map 的 sha256 | 否（只指定落点） |
-| A-2 | 重复运行 2 次，比较“去掉 timing 字段后的报告 digest” | 否 |
-| A-3 | G-4 公式：`avoided_seconds = Σ(attempt.ended_at − attempt.started_at)`（仅命中 M1/M3 拦截的 case）；同时报 `replay_elapsed_ms` 的 median/p95 与 `sample_count`；`duration_source ∈ {attempt_record, run_log, unknown}` | 否（补公式与分母） |
+| A-2 | 重复运行 2 次，比较“归一化报告 digest”：剔除 `path`/`project`/`case` 绝对路径与全部 timing 字段（或改为相对 corpus 根的路径） | 否 |
+| A-3 | G-4：field-run 回放从 `attempts/stage-NN/attempt-*.json` 的 `started_at/ended_at` 取时长；合成 corpus case 仅当 `timing.duration_source` 存在时计入，否则 `duration_source=unmeasured`、`avoided_seconds=null`；同时报 replay median/p95、`sample_count`、`unmeasurable_count` | 否（补公式、来源与分母） |
 | A-4 | 现有 replay 只有 5 个 gate，必须调用 `validate_stage10_candidate` 才能按 14 码分组；否则 A-4 不成立 | 否（点出实施前置） |
 | A-6 | runner 只读 case 目录与可选 run 目录，输出到独立 `replay/`；不写 `stage-10/` | 否 |
 | A-8 | 报告含 `corpus_hash`、`schema_version`、`sample_count`、`unmeasurable_count` | 否（补字段） |
@@ -226,6 +226,7 @@
 | OR-1 | `replay` 报告能覆盖 M1 的 14 个 preflight code | P-337 实施批启动 | 包装 `validate_stage10_candidate`，保留现有 5 个 gate 作为兼容层 | E1（[replay.py L208](../researchclaw/replay.py#L208)） |
 | OR-2 | 同一 corpus 在修复器变更前后报告可比较 | 任何 Stage 10 修复代码变更 | 固定 `schema_version` + `issue_digest`，不跨版本比较代码 | E1（[stage10_repair_transaction.py L36](../researchclaw/pipeline/stage10_repair_transaction.py#L36)） |
 | OR-3 | G-4 在共享 CI 上可重复 | 报告 `avoided_seconds` 或 wall-clock | median + p95 + 样本数；不可测记 `unmeasurable`，不填 0 | E1（[attempt.py L93](../researchclaw/runtime/attempt.py#L93)） |
+| OR-4 | corpus `timing` 块的脱敏与可追溯可验证 | P-337 实施批启动 | 只允许 `duration_source` + `avoided_seconds`；无来源不填数 | E1（[attempt.py L93](../researchclaw/runtime/attempt.py#L93)） |
 
 ### 7.7 新增来源（S-10..S-20）
 
@@ -251,5 +252,19 @@
 - [x] 11 条新增来源均标 T1 / 版本或访问日期，URL 已实际解析（2026-12-08）
 - [x] 本地新发现 8 条有文件与行号，且不依赖 P-335 已合并
 - [x] A-1..A-8 只做落点/公式细化，未改原判据
-- [x] OR-1..OR-3 使用四元块（判据 / 触发条件 / 当前倾向 / 证据等级）
+- [x] OR-1..OR-4 使用四元块（判据 / 触发条件 / 当前倾向 / 证据等级）
 - [x] 零代码、零门禁、零新增依赖；未改 evidence/数值契约
+
+### 7.8 异构审查复核与修复（2026-12-08）
+
+> **审查者**：GLM-5.3-Flash（异构基座）；**实现者**：DeepSeek-V4.1-Flash；按 RULE-5 单向权限，审查只标记，修复由实现者执行。基线 `docs/p336-replay-decisions@8f422af`。
+
+| ID | 复核结论 | 修复 |
+|---|---|---|
+| F-1（P2） | 成立：A-3 的 `avoided_seconds` 依赖 attempt 记录，但 corpus schema 无 attempts/timing 字段 | schema 增加可选 `timing`；field-run 从 `attempts/stage-NN/attempt-*.json` 取时长，合成 case 无 `timing` 即 `unmeasured`；新增 OR-4 约束脱敏与可追溯 |
+| F-2（P3） | 成立：replay 报告含 `path`/`project` 绝对路径，A-2 仅剔除 timing 不足以保证跨机一致 | A-2 归一化同时剔除 `path`/`project`/`case` 绝对路径，或改为相对 corpus 根的路径 |
+| F-3（P3） | 成立：P-335 的“单 case ≤ 50KB”上界在 P-336 丢失 | Q-1/A-1 恢复 50 KB/case + 1 MB 总量上界，并保留 50 MiB 外部回退 |
+| F-4（P3） | 部分成立：32.00%/$0.70 对应 arXiv v2 三阶段；v1 两阶段为 27.33%/$0.34；原文未标版本且称“简化管线” | spec §3 与 S-5 标注 v2 及三阶段，并列出 v1 读数 |
+| F-5（P3） | 成立：堆叠 PR 合并路径需约束 | 不改文档；合并按 #160 → #161，合并后复核 #161 diff 仅含 P-336 |
+
+**证据等级**：F-1/F-2/F-3/F-5 为 E1（可重放命令/静态读码）；F-4 为 T1（arXiv v1/v2 摘要逐字比对，2026-12-08）。
