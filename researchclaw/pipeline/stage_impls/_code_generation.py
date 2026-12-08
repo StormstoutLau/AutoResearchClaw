@@ -75,6 +75,11 @@ from researchclaw.pipeline.integration_probe import (
     write_probe_diagnostics,
     write_probe_report,
 )
+from researchclaw.pipeline.stage10_preflight import (
+    introduced_preflight_issues,
+    validate_stage10_candidate,
+    write_preflight_report,
+)
 from researchclaw.agents.dependency_evidence import build_dependency_evidence
 from researchclaw.llm import build_reviewer_llm
 from researchclaw.pipeline.metric_scan import (
@@ -844,6 +849,32 @@ def _entrypoint_contract_issues(code: str, metric: str) -> list[str]:
     return issues
 
 
+# B-38 M1: preflight codes the legacy differential checks already report in
+# their own wording.  Appending those again would only duplicate the prompt;
+# the remaining codes are new coverage and join the rejection as-is.
+_PREFLIGHT_DIFF_CODES = frozenset({
+    "declared_file_missing",
+    "signature_mismatch",
+    "entrypoint_call_mismatch",
+    "entrypoint_metric_unparseable",
+    "no_compute_unit",
+})
+
+
+def _preflight_regressions(
+    before: dict[str, str],
+    after: dict[str, str],
+    blueprint: dict[str, Any] | None,
+    metric: str = "",
+) -> list[str]:
+    """Unified-preflight gaps introduced by a candidate write (B-38 M1)."""
+    return [
+        issue.as_text()
+        for issue in introduced_preflight_issues(before, after, blueprint, metric)
+        if issue.code in _PREFLIGHT_DIFF_CODES
+    ]
+
+
 def _new_contract_issues(
     before: dict[str, str],
     after: dict[str, str],
@@ -900,6 +931,10 @@ def _new_contract_issues(
     for issue in call_site_issues(after):
         if issue not in before_calls:
             problems.append(f"[call_site] {issue}")
+    # B-38 M1: the unified preflight adds the gaps the legacy comparisons above
+    # never covered (declared files, signature drift, entrypoint call arity vs.
+    # the blueprint, unparseable METRIC_DEF, compute markers).
+    problems.extend(_preflight_regressions(before, after, blueprint, metric))
     return problems
 
 
@@ -4697,6 +4732,46 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # is what Stage 12 runs; the in-memory mapping is only a fallback.
     # P-256 (R-253c): refresh the grant against the final files, then verify.
     granted_write_files(stage_dir, exp_dir, files, attempt=_grant_attempt)
+
+    # B-38 M1: one unified static preflight after the repair rounds.  It does
+    # not replace the evidence gate below (which stays the final authority); it
+    # surfaces every remaining static gap at once with stable codes and records
+    # the issue set so interception can be counted across runs.
+    try:
+        _preflight_issues = validate_stage10_candidate(
+            files, load_blueprint(stage_dir), metric, exp_dir=exp_dir,
+        )
+    except Exception:  # noqa: BLE001 - a preflight crash must not kill the stage
+        logger.warning("Stage 10: preflight recheck failed", exc_info=True)
+        _preflight_issues = []
+    try:
+        write_preflight_report(stage_dir, _preflight_issues, metric=metric)
+    except OSError as exc:
+        logger.warning("Stage 10: could not write preflight report: %s", exc)
+    if _preflight_issues:
+        _preflight_codes = sorted({issue.code for issue in _preflight_issues})
+        logger.warning(
+            "Stage 10: preflight recheck (%d issue(s), codes=%s): %s",
+            len(_preflight_issues), ",".join(_preflight_codes),
+            "; ".join(issue.as_text() for issue in _preflight_issues[:6]),
+        )
+        try:
+            _record_repair_trace(
+                stage_dir,
+                phase="preflight",
+                reason="recheck",
+                accepted=sorted(files),
+                rejected=sorted({
+                    issue.file for issue in _preflight_issues if issue.file
+                }),
+                extra={
+                    "codes": _preflight_codes,
+                    "issue_count": len(_preflight_issues),
+                },
+            )
+        except Exception:  # noqa: BLE001 - trace is best-effort
+            logger.debug("could not record preflight trace", exc_info=True)
+
     _stage_metrics = None
     for _candidate in (exp_dir / "metrics.json", stage_dir / "metrics.json"):
         if not _candidate.is_file():
