@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-repair-replay-RESEARCH
 type: design
-version: 0.2
+version: 0.3
 status: draft
 date: 2026-12-08
 depends: [arc-stage10-contract-preflight, arc-stage10-metric-contract-upstream, arc-stage10-repair-transaction]
@@ -60,7 +60,7 @@ M1–M3 已落地（P-330/P-332/P-334），但只有逐事件账本，没有统�
 ## 3. 已核事实（外部）
 
 - **可复现 benchmark**：SWE-bench 用 2,294 个真实 GitHub issue + PR 构成评估集；Defects4J 用真实 bug + 测试套件；OdinEval 冻结数据、容器、校验和与审计 manifest。共同点：语料、环境、判定都可复现。
-- **离线评估与成本**：SWE-agent 在 SWE-bench 报 pass@1 与成本；Agentless 以简化管线在 SWE-bench Lite 报 32.00% 与 $0.70，强调成功率与成本并列。
+- **离线评估与成本**：SWE-agent 在 SWE-bench 报 pass@1 与成本；Agentless 在 SWE-bench Lite 同时报成功率与平均成本——arXiv v2（2024-10-29，三阶段 localization/repair/patch validation）为 32.00%（96 fixes）与 $0.70，v1（2024-07-01，两阶段）为 27.33% 与 $0.34；两者均强调成功率与成本并列。
 - **指标定义**：HumanEval/pass@k 明确“同一问题多次采样”的分母语义；没有定义就无法比较。
 - **生产就绪**：ML Test Score 把配置/数据/模型/监控测试纳入读数。
 - **外部反馈**：Self-Refine 与 Huang et al. 表明迭代修复必须依赖外部机械判定，回放不能用模型自评。
@@ -113,7 +113,7 @@ M1–M3 已落地（P-330/P-332/P-334），但只有逐事件账本，没有统�
 - [x] “状态级回放而非 LLM 级回放”有本地障碍证据（L-2/L-3/L-7）
 - [x] Q-1..Q-3 显式待定，未写成既定结论
 
-## 8. P-336 补充调研：Q-1..Q-3 裁决（v0.2）
+## 8. P-336 补充调研：Q-1..Q-3 裁决（v0.3）
 
 > **性质**：P-335 的补充调研批；零代码 / 零门禁 / 零新增依赖。主文档 §7 与本文件 §8 同源；本文件只保留裁决与证据出口。
 > **状态**：Q-1..Q-3 已裁决；M4 实施（P-337）按本裁决执行。
@@ -122,7 +122,7 @@ M1–M3 已落地（P-330/P-332/P-334），但只有逐事件账本，没有统�
 
 | Q | 裁决 | 一句话依据 |
 |---|---|---|
-| Q-1 | 入仓（纯文本/脱敏/小体量），复用 `tools/gate_replay/corpus/` | 仓内已有 P-281 corpus 先例；GitHub 容量上限远高于文本 case；VCR/pytest-regressions 证明脱敏后入仓是常规做法 |
+| Q-1 | 入仓（纯文本/脱敏/小体量，单 case ≤ 50 KB、总量 ≤ 1 MB），复用 `tools/gate_replay/corpus/` | 仓内已有 P-281 corpus 先例；GitHub 容量上限远高于文本 case；VCR/pytest-regressions 证明脱敏后入仓是常规做法 |
 | Q-2 | 三时钟分离：`replay_elapsed_ms` / `avoided_seconds` / `ci_billable_minutes` | pytest-benchmark/hyperfine 要求多轮与 warmup；GitHub 计费与 wall-clock 不同口径；Agentless 把成本单列 |
 | Q-3 | 不新增 CLI，扩展 P-281 的 `researchclaw replay` | 现有 CLI + corpus + 测试已存在；SWE-bench/Inspect/promptfoo 均为单一 CLI 入口 |
 
@@ -151,7 +151,7 @@ M1–M3 已落地（P-330/P-332/P-334），但只有逐事件账本，没有统�
 
 | Q | 裁决 | 代价 / 风险 | 回退点 |
 |---|---|---|---|
-| Q-1 | A 入仓（小体量脱敏文本） | corpus 随修复器漂移 | 单 case 超 50 MiB 或含不可脱敏内容 → 外部 artifact + sha256 manifest |
+| Q-1 | A 入仓（小体量脱敏文本） | corpus 随修复器漂移；单 case > 50 KB 需裁剪或说明 | 单 case > 50 KB 或 corpus > 1 MB 先裁剪；单 case 超 50 MiB 或不可脱敏 → 外部 artifact + sha256 manifest |
 | Q-2 | B 三时钟分离 | 报告字段变多 | 只保留 `replay_elapsed_ms` 与 `duration_source` |
 | Q-3 | A 复用现有 CLI | flag 增长 | 保留 `replay_path` 库 API，CLI 退回只读 |
 
@@ -171,8 +171,8 @@ M1–M3 已落地（P-330/P-332/P-334），但只有逐事件账本，没有统�
 | ID | 细化 |
 |---|---|
 | A-1 | corpus 根 = `tools/gate_replay/corpus/`；`provenance_hash` = 规范化 case JSON + files map 的 sha256 |
-| A-2 | 两次运行比较“去掉 timing 字段后的报告 digest” |
-| A-3 | G-4 = Σ(attempt.ended_at − attempt.started_at)（仅命中 M1/M3 拦截的 case）；同时报 replay median/p95、`sample_count`、`duration_source ∈ {attempt_record, run_log, unknown}` |
+| A-2 | 两次运行比较“归一化报告 digest”：剔除 `path`/`project`/`case` 绝对路径与全部 timing 字段（或改用相对 corpus 根路径） |
+| A-3 | G-4：field-run 从 `attempts/stage-NN/attempt-*.json` 的 `started_at/ended_at` 取时长；合成 case 仅在 `timing.duration_source` 存在时计入，否则 `unmeasured` / `null`；同时报 replay median/p95、`sample_count`、`unmeasurable_count` |
 | A-4 | 必须调用 `validate_stage10_candidate` 才能按 14 码分组；现有 5 gate 只是兼容层 |
 | A-6 | runner 只读 case/可选 run 目录，输出到独立 `replay/` |
 | A-8 | 报告含 `corpus_hash`、`schema_version`、`sample_count`、`unmeasurable_count` |
@@ -186,6 +186,7 @@ A-5 / A-7 不变。
 | OR-1 | replay 报告覆盖 14 个 preflight code | P-337 实施批启动 | 包装 `validate_stage10_candidate`，保留 5 gate 兼容层 | E1（[replay.py L208](../../researchclaw/replay.py#L208)） |
 | OR-2 | 同一 corpus 跨修复器版本可比较 | 任何 Stage 10 修复代码变更 | 固定 `schema_version` + `issue_digest`，不跨版本比代码 | E1（[stage10_repair_transaction.py L36](../../researchclaw/pipeline/stage10_repair_transaction.py#L36)） |
 | OR-3 | G-4 在共享 CI 可重复 | 报告 `avoided_seconds` 或 wall-clock | median + p95 + 样本数；不可测记 `unmeasurable` | E1（[attempt.py L93](../../researchclaw/runtime/attempt.py#L93)） |
+| OR-4 | corpus `timing` 块的脱敏与可追溯可验证 | P-337 实施批启动 | 只允许 `duration_source` + `avoided_seconds`；无来源不填数 | E1（[attempt.py L93](../../researchclaw/runtime/attempt.py#L93)） |
 
 ### 8.8 新增来源（S-10..S-20）
 
@@ -211,7 +212,21 @@ A-5 / A-7 不变。
 - [x] 11 条新增来源均标 T1 / 版本或访问日期，URL 已实际解析（2026-12-08）
 - [x] 本地新发现 8 条有文件与行号，且基于 P-335 分支实际代码
 - [x] A-1..A-8 只做落点/公式细化，A-5/A-7 未变
-- [x] OR-1..OR-3 使用四元块，触发条件可机械识别
+- [x] OR-1..OR-4 使用四元块，触发条件可机械识别
 - [x] 零代码 / 零门禁 / 零新增依赖，未改 evidence 与数值契约
 
 > 复核方式：完稿后重新读取 `replay.py` / `cli.py` / `attempt.py` / `.gitignore` 对应行并逐条比对（2026-12-08）；未使用自报形态替代锚点。
+
+### 8.10 异构审查复核与修复（v0.3，2026-12-08）
+
+> **审查者**：GLM-5.3-Flash（异构基座）；**实现者**：DeepSeek-V4.1-Flash；按 RULE-5 单向权限，审查只标记，修复由实现者执行。基线 `docs/p336-replay-decisions@8f422af`。
+
+| ID | 复核结论 | 修复 |
+|---|---|---|
+| F-1（P2） | 成立：A-3 的 `avoided_seconds` 依赖 attempt 记录，但 corpus schema 无 attempts/timing 字段 | schema 增加可选 `timing`；field-run 从 attempts 取时长，合成 case 无 `timing` 即 `unmeasured`；新增 OR-4 |
+| F-2（P3） | 成立：replay 报告含 `path`/`project` 绝对路径，仅剔除 timing 不足以保证跨机一致 | A-2 归一化同时剔除 `path`/`project`/`case` 绝对路径，或改相对路径 |
+| F-3（P3） | 成立：P-335 的“单 case ≤ 50KB”上界在 P-336 丢失 | Q-1/A-1 恢复 50 KB/case + 1 MB 总量上界 |
+| F-4（P3） | 部分成立：32.00%/$0.70 对应 arXiv v2 三阶段；v1 两阶段为 27.33%/$0.34；原文未标版本且称“简化管线” | §3 标注 v2 及三阶段，并列出 v1 读数 |
+| F-5（P3） | 成立：堆叠 PR 合并路径需约束 | 不改文档；合并按 #160 → #161，合并后复核 #161 diff |
+
+**证据等级**：F-1/F-2/F-3/F-5 为 E1；F-4 为 T1（arXiv v1/v2 摘要逐字比对，2026-12-08）。
