@@ -1,0 +1,10 @@
+{
+  "gates": {
+    "syntax": true,
+    "entrypoint": true,
+    "contract": true,
+    "scoping": true,
+    "preflight": false
+  },
+  "expected_preflight_codes": ["declared_file_missing"]
+}

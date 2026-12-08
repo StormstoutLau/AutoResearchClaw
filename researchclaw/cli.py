@@ -1530,7 +1530,11 @@ def cmd_replay(args: argparse.Namespace) -> int:
     from researchclaw.replay import ReplayError, replay_path
 
     try:
-        report = replay_path(Path(cast(str, args.path)))
+        report = replay_path(
+            Path(cast(str, args.path)),
+            repeats=max(1, int(getattr(args, "repeat", 1) or 1)),
+            warmup=max(0, int(getattr(args, "warmup", 0) or 0)),
+        )
     except ReplayError as exc:
         print(f"replay: {exc}", file=sys.stderr)
         return 2
@@ -1564,6 +1568,15 @@ def cmd_replay(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"replay: cannot write shadow report: {exc}", file=sys.stderr)
             return 2
+    if getattr(args, "metrics_output", None) and report.get("metrics"):
+        try:
+            Path(cast(str, args.metrics_output)).write_text(
+                json.dumps(report["metrics"], ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"replay: cannot write metrics report: {exc}", file=sys.stderr)
+            return 2
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
@@ -1587,6 +1600,34 @@ def cmd_replay(args: argparse.Namespace) -> int:
                 f"  precision[{name}]: {metrics['precision']:.3f} "
                 f"mode={metrics['mode']} (tp={metrics['tp']}, fp={metrics['fp']}, "
                 f"fn={metrics['fn']}, unknown={metrics['unknown']})"
+            )
+        gate_metrics = (report.get("metrics") or {}).get("gates") or {}
+        if gate_metrics:
+            interception = (gate_metrics.get("interception") or {}).get("overall") or {}
+            rollback = gate_metrics.get("rollback") or {}
+            no_progress = gate_metrics.get("no_progress") or {}
+            duration = (
+                (gate_metrics.get("saved_duration") or {}).get("avoided_seconds") or {}
+            )
+            replay_ms = (
+                (gate_metrics.get("saved_duration") or {}).get("replay_elapsed_ms") or {}
+            )
+            print(
+                "  metrics: intercept=%s (%s/%s), rollback=%s, "
+                "no_progress=%s, avoided_median=%s (%s sample(s), %s unmeasured), "
+                "replay_median_ms=%s" % (
+                    interception.get("rate"), interception.get("detected"),
+                    interception.get("expected"), rollback.get("rate"),
+                    no_progress.get("rate"), duration.get("median"),
+                    duration.get("samples"), duration.get("unmeasurable"),
+                    replay_ms.get("median"),
+                )
+            )
+        if getattr(args, "baseline", False) and report.get("comparison"):
+            comparison = report["comparison"]
+            print(
+                "  baseline(no preflight): codes_added=%s, new_blocking=%s"
+                % (comparison.get("codes_added"), comparison.get("cases_with_new_blocking"))
             )
         if "matched" in report:
             print(f"replay: {'MATCH' if report['matched'] else 'MISMATCH'}")
@@ -2228,6 +2269,22 @@ def build_parser() -> argparse.ArgumentParser:
     _ = replay_p.add_argument(
         "--shadow-output",
         help="Write shadow-mode observations as JSONL to this path",
+    )
+    _ = replay_p.add_argument(
+        "--metrics-output",
+        help="Write G-1..G-5 replay metrics to this JSON path",
+    )
+    _ = replay_p.add_argument(
+        "--baseline", action="store_true",
+        help="Print the legacy-gates-only comparison (A-5)",
+    )
+    _ = replay_p.add_argument(
+        "--repeat", type=int, default=1,
+        help="Measured corpus repetitions for replay_elapsed_ms (default: 1)",
+    )
+    _ = replay_p.add_argument(
+        "--warmup", type=int, default=0,
+        help="Discarded warmup corpus runs before timing (default: 0)",
     )
 
     # P-285: read-only run explanation

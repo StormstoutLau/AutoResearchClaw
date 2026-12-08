@@ -1,0 +1,14 @@
+{
+  "files": [
+    {
+      "name": "data.py",
+      "generation_order": 1,
+      "functions": [
+        {
+          "name": "load_data",
+          "signature": "() -> dict"
+        }
+      ]
+    }
+  ]
+}
