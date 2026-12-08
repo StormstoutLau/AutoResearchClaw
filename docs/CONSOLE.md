@@ -5169,10 +5169,10 @@ flowchart LR
 | 步骤 | 制品 | 主题（本步做什么） | 创建时间 | 简要描述（本步结论） | 修改历史 |
 |------|------|--------------------|---------|--------------------|---------|
 | research | RESEARCH.md ✓ | B-38 M3：修复事务化与无进展逃逸 | 2026-12-08 17:10 | 主文档落档 6 节：修复循环表、已有止损、三处缺失 G-1..G-3、A/B/C 比较、社区对标… | #1 2026-12-08 |
-| design | DESIGN.md — | A/B/C 裁决与 M3 边界 | 2026-12-08 17:14 | 推荐 B；probe 只记录不磁盘回滚；Q-1..Q-3 留待实施裁决。 | #1 2026-12-08 |
+| design | DESIGN.md — | A/B/C 裁决与 M3 边界 | 2026-12-08 17:14 | 推荐 B；用户裁决（2026-12-08）：整轮回滚 / probe 只记录 digest / … | #1 2026-12-08 |
 | implement | IMPLEMENTATION.md — | M3 立项落档 | 2026-12-08 17:18 | B-38 保持 in-progress；M1/M2 已实施，M3 已立项（P1）。 | #1 2026-12-08 |
 | verify | CHECKLIST.md — | 立项层验收 | 2026-12-08 17:22 | 立项层验收通过；M3 未实施。 | #1 2026-12-08 |
-| finalize | —（finalize 不新增制品） | P-333 收口 | 2026-12-08 17:26 | P-333 完成；B-38 M3 已立项，待实施。 | #1 2026-12-08 |
+| finalize | —（finalize 不新增制品） | P-333 收口 | 2026-12-08 17:26 | P-333 完成；B-38 M3 已立项并裁决，待实施。 | #1 2026-12-08 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 
@@ -5796,7 +5796,7 @@ flowchart LR
 | P-330 | B-38 M1 统一写盘前契约预检（P0）：新增 `researchclaw/pipeline/stage10_preflight.py`，单一 `validate_stage10_candidate(files, blueprint, metric, exp_dir?)` 覆盖语法、导入、调用点（过多/未知 kwarg/缺参）、入口 guard、精确 `METRIC_DEF`（新增不可解析码）、声明文件、符号契约、入口调用与蓝图 arity、compute 标记，共 14 个稳定错误码；`entrypoint_contract` 新增结构化 `entrypoint_issue_details`（原字符串 API 不变）并修正合成入口模板为字面量 `METRIC_DEF`；`_new_contract_issues` 通过 `introduced_preflight_issues` 追加新覆盖码的增量拦截（P-234 语义不变）；修复轮结束后统一复检一次，写 `stage-10/preflight.json` 并记录 `repair_trace(phase=preflight)`，不改 evidence 失败语义。p323/p327 的缺参、名称不一致、不可解析、声明文件/符号/compute 漏检可在写盘前一次性看到。 | finalize | 2026-12-08 | P0 |
 | P-331 | B-38 M2 立项与调研（P1）：逐跳取证 `primary_metric` 占位符链条——config 默认无校验（`config.py` L719/L1732）→ plan 缺 metrics 静默回退（`derive.py` L521）→ Stage 9 兜底写入 config key（`_experiment_design.py` L381/L401）且 schema-deficit guard 不含 metrics（L412）→ 蓝图 YAML 无 metric 字段要求（`prompts/shared.py` L969）→ `resolve_metric` 回退 config（`codegen_evidence.py` L920/L927）→ evidence 只比名称（L942）；比较 A 强制真实指标 / B 规范占位 key / C 混合，逐方案外部支持审计：A 5 条 T1 直接、B 0 条直接（指标定义类来源反证）、C 仅 opt-in 工程支撑；**用户裁决 Q-1=A（严格，2026-12-08）**：M2 按 A 实施，要求真实 metric、缺失即 fail-fast/PAUSED，`primary_metric` 不作为放行路径，B/C 不纳入；入口可解析性沿用 M1，不重复实现。零代码 / 零门禁变更。 | finalize | 2026-12-08 | P1 |
 | P-332 | B-38 M2-A 实施（P0）：config 边界校验 `metric_key`（非空/单 token）；Stage 9 schema-deficit guard 增加 metrics 与占位检查（缺失或仅 `primary_metric` → PAUSED，`plan_meta.json` 记 `metric_gap`）；derive 删除 `primary_metric` 兜底，无 metrics 抛错；Stage 10 优先读取 `exp_plan` 的真实 metric（list/dict 形态、坏 YAML 安全），写 `stage-10/metric_source.json` 记录来源；架构 prompt 增加 `metric:` 硬要求，CodeAgent 写盘时盖章权威 metric（caller 占位时保留蓝图真实声明）；入口可解析性沿用 M1。 | finalize | 2026-12-08 | P0 |
-| P-333 | B-38 M3 立项与调研（P1）：取证修复循环分裂——主 per-file 5 次、deep 2 轮、入口 2 次、probe 3 轮各自预算（`_code_generation.py` L208/L1105/L3321/L3670）；已有局部止损但粒度不足：`_no_new_diagnosis`（L3331）、`_repair_regressed`（L3409）、CodeAgent `_reject_streak`（L2384/L2714）、deep `fixed==0`（L3802）；合并逐文件（L453），M1 全量预检只在轮后一次（L4837）；`repair_trace` 只有 prompt/response digest（L48），`attempt_ledger` 只有 issue 文本（L35）。比较 A 仅无进展退出 / B 事务化（推荐：轮级快照 + 每轮全量 preflight + 整轮接受/回滚 + issue digest + 连续 2 轮相同即逃逸）/ C 统一调度器（非目标）；probe 只记录不磁盘回滚。零代码 / 零门禁，Q-1..Q-3 待实施裁决。 | finalize | 2026-12-08 | P1 |
+| P-333 | B-38 M3 立项与调研（P1）：取证修复循环分裂——主 per-file 5 次、deep 2 轮、入口 2 次、probe 3 轮各自预算（`_code_generation.py` L208/L1105/L3321/L3670）；已有局部止损但粒度不足：`_no_new_diagnosis`（L3331）、`_repair_regressed`（L3409）、CodeAgent `_reject_streak`（L2384/L2714）、deep `fixed==0`（L3802）；合并逐文件（L453），M1 全量预检只在轮后一次（L4837）；`repair_trace` 只有 prompt/response digest（L48），`attempt_ledger` 只有 issue 文本（L35）。比较 A 仅无进展退出 / B 事务化（推荐：轮级快照 + 每轮全量 preflight + 整轮接受/回滚 + issue digest + 连续 2 轮相同即逃逸）/ C 统一调度器（非目标）；probe 只记录不磁盘回滚。零代码 / 零门禁；**Q-1..Q-3 已裁决（2026-12-08）：整轮回滚 / probe 只记录 digest / digest 含 detail**。 | finalize | 2026-12-08 | P1 |
 | … | **另有 319 条已完成折叠** | — | — | — |
 
 ## ⑂ fork / 支线

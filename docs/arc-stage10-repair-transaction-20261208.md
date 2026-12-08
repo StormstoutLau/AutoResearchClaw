@@ -14,7 +14,7 @@
 3. **合并是逐文件的，不是整轮的**：`_merge_repair_files` 只拒绝“新增 import/data-entry 问题”的单文件，其他文件照常合并（[L453](../researchclaw/pipeline/stage_impls/_code_generation.py#L453)）。没有“本轮全部通过才提交，否则回滚”的语义。
 4. **M1 的全套预检只在修复轮结束后跑一次**：`validate_stage10_candidate` + `preflight.json` + `repair_trace(phase="preflight")`（[L4837](../researchclaw/pipeline/stage_impls/_code_generation.py#L4837)），不在每一轮修复后重跑。
 5. **已有可复用的“证据账本”，但缺 issue-set digest**：`repair_trace` 记录 prompt/response 的 sha256（[repair_trace.py L48](../researchclaw/pipeline/repair_trace.py#L48)）；`attempt_ledger` 记录每轮 issue 文本（最多 12 条、240 字符，[attempt_ledger.py L35](../researchclaw/pipeline/attempt_ledger.py#L35)），但都没有“问题集合的稳定摘要”，无法机械判断“这轮有没有进展”。
-6. **M3 的问题是事务语义与逃逸，不是再加一条检查**：A 只加无进展退出；B 事务化（快照 + 每轮全量 preflight + 整轮回滚 + issue digest + 无进展逃逸）；C 合并所有循环为一个调度器。建议 **B**，C 作为非目标。
+6. **M3 的问题是事务语义与逃逸，不是再加一条检查**：A 只加无进展退出；B 事务化（快照 + 每轮全量 preflight + 整轮回滚 + issue digest + 无进展逃逸）；C 合并所有循环为一个调度器。**用户裁决（2026-12-08）：B + 整轮回滚 + probe 只记录 digest + digest 含 detail**；C 为非目标。
 
 ---
 
@@ -72,6 +72,8 @@
 
 **不采用 C**：B-38 非目标明确“不做单个巨型门禁/调度器”；C 会把 5 个循环的预算、错误语义、恢复路径一次性重写，超出 M3。
 
+**用户裁决（2026-12-08）**：采用 **B**；回滚粒度 = **整轮**；probe = **只记录 digest**；issue digest **含 detail**。
+
 ### 2.1 推荐 B 的关键裁决点
 
 1. **快照粒度**：以“一轮修复”为单位保存 `files` 的内存副本 + 本轮 `PreflightIssue` 集合；接受前不写盘，或写盘后失败可 restore。
@@ -122,10 +124,11 @@
 |---|---|---|
 | R-1 | 磁盘已写文件无法整轮回滚 | DESIGN 需明确“先内存后写盘”或快照 restore；probe 不回滚 |
 | R-2 | 全量 preflight 有继承问题（P-234），整轮接受可能被历史问题阻塞 | 用“新增回归”判接受，用完整集合算 digest |
-| R-3 | digest 对措辞敏感（detail 变了但根因相同） | 先按 `(code,file)` 粗粒度，再决定是否纳入 detail |
+| R-3 | digest 对措辞敏感（detail 变了但根因相同） | **已裁决含 detail**；若实测误判，实施期再加归一化，不回退粒度 |
 | R-4 | 无进展阈值 2 轮可能过早停止 | 阈值可配置；先离线校准，默认 2 |
-| Q-1 | 回滚粒度：整轮 / 按文件组 / 按文件 | 倾向整轮（事务语义），逐文件保留为隔离层 |
-| Q-2 | 是否把 probe 修复纳入同一 issue digest | 只记录不事务；运行时副作用不可逆 |
+| Q-1 | 回滚粒度：整轮 / 按文件组 / 按文件 | **已裁决（2026-12-08）：整轮回滚**；逐文件拒绝保留为隔离层 |
+| Q-2 | 是否把 probe 修复纳入同一 issue digest | **已裁决：probe 只记录 digest**，不纳入事务回滚 |
+| Q-3 | issue digest 是否纳入 `detail` | **已裁决：纳入**，即 `sha256(sorted(code,file,detail))` |
 
 ---
 

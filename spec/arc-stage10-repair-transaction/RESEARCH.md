@@ -72,6 +72,8 @@ p323 用了 26 attempts / 24 rounds，p327 单次反馈 3853 s；修复循环分
 
 **推荐 B**：每轮修复前后保存快照与 issue-set digest；每轮合并后跑 `validate_stage10_candidate`；整轮无新增回归才接受，否则回滚；连续 2 轮 digest 相同 → `repair_stalled:no_progress`。
 
+**用户裁决（2026-12-08）**：采用 B；回滚粒度 = **整轮**；probe = **只记录 digest**；issue digest **含 detail**（`sha256(sorted(code,file,detail))`）。
+
 | ID | 验收 |
 |---|---|
 | A-1 | 轮级快照 + issue digest |
@@ -88,9 +90,9 @@ p323 用了 26 attempts / 24 rounds，p327 单次反馈 3853 s；修复循环分
 ## 5. 边界与开放问题
 
 - 本批零代码、零门禁变更；不部署 B 站、不重跑。
-- Q-1：回滚粒度（整轮 / 文件组 / 文件）——倾向整轮，逐文件保留为隔离层。
-- Q-2：是否把 probe 修复纳入同一 issue digest——只记录、不事务；运行时副作用不可逆。
-- Q-3：issue digest 是否纳入 `detail`——需先离线校准措辞敏感性。
+- Q-1：**已裁决（2026-12-08）：整轮回滚**；逐文件拒绝保留为隔离层。
+- Q-2：**已裁决：probe 只记录 digest**，不纳入事务回滚。
+- Q-3：**已裁决：digest 含 `detail`**（`sha256(sorted(code,file,detail))`）。
 
 ## 6. 立项验收
 
@@ -110,4 +112,4 @@ p323 用了 26 attempts / 24 rounds，p327 单次反馈 3853 s；修复循环分
 - [x] 9 条本地锚点有文件与行号（以 `main@3e88576` 为准）
 - [x] A/B/C 在事务性、改动面、风险上可比较；C 明确为非目标
 - [x] “两轮 issue 集合相同即逃逸”标为工程判据，未声称社区同构
-- [x] Q-1..Q-3 显式待定，未写成既定结论
+- [x] Q-1..Q-3 已由用户裁决（整轮 / probe 只记录 / 含 detail），未留悬空结论
