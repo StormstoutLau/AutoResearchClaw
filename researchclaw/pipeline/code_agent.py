@@ -56,6 +56,7 @@ from researchclaw.pipeline.codegen_evidence import (
     ensure_metric_declaration,
     ensure_train_entry_contract,
     file_contract_violations,
+    file_generation_contract_block,
     missing_symbols,
     symbol_contract_block,
 )
@@ -74,6 +75,7 @@ from researchclaw.pipeline.entrypoint_contract import (
     ENTRYPOINT_RETRY_MAX_TOKENS,
     build_entrypoint_prompt,
     entrypoint_issues,
+    synthesize_entrypoint,
 )
 
 logger = logging.getLogger(__name__)
@@ -1917,11 +1919,21 @@ class CodeAgent:
 
             # Generate this file via LLM
             file_spec_str = json.dumps(file_spec, indent=2, default=str)
+            # B-39 M1 (P-340): contract-first generation.  The block is
+            # rebuilt by ``_fit_module_prompt`` because it lives inside the
+            # builder, so prompt compression cannot silently drop it.
+            _contract_block = file_generation_contract_block(
+                blueprint,
+                file_name,
+                allowed_local=[*deps, *generated_files],
+                generated=generated_files,
+                metric=metric,
+            )
 
             def _build_single_file_prompt(
                 *, dep_block: str, blueprint_text: str,
             ) -> Any:
-                return self._pm.sub_prompt(
+                base = self._pm.sub_prompt(
                     "generate_single_file",
                     file_name=file_name,
                     file_spec=file_spec_str,
@@ -1931,6 +1943,13 @@ class CodeAgent:
                     topic=topic,
                     exp_plan=exp_plan[:4000],  # Truncate to avoid token overflow
                     pkg_hint=pkg_hint,
+                )
+                if not _contract_block:
+                    return base
+                return type(base)(
+                    system=base.system,
+                    user=base.user + "\n\n" + _contract_block,
+                    version=getattr(base, "version", ""),
                 )
 
             sp = _build_single_file_prompt(
@@ -2202,6 +2221,7 @@ class CodeAgent:
             entry_t0 = time.time()
             entry = self._generate_entrypoint_file(
                 topic, exp_plan, metric, generated_files,
+                blueprint=blueprint,
             )
             if entry:
                 generated_files["main.py"] = entry
@@ -2234,8 +2254,15 @@ class CodeAgent:
         metric: str,
         files: dict[str, str],
         max_attempts: int = 2,
+        blueprint: dict[str, Any] | None = None,
     ) -> str:
-        """B-29: generate ``main.py`` when sequential generation skipped it."""
+        """B-29: generate ``main.py`` when sequential generation skipped it.
+
+        B-39 M3 (P-340): after the first LLM candidate is rejected, try the
+        deterministic ``synthesize_entrypoint`` driver before spending a
+        second rewrite.  The B station spent two dedicated generations on
+        ``main.py`` and still failed the entrypoint contract.
+        """
         issues: list[str] | None = None
         system = self._pm.system("code_generation")
         for attempt in range(1, max_attempts + 1):
@@ -2265,6 +2292,20 @@ class CodeAgent:
             issues = entrypoint_issues(code)
             if code.strip() and not issues:
                 return code
+            if attempt == 1:
+                # B-39 M3: a second rewrite is expensive and the B station
+                # failed it twice.  The deterministic driver is checked by the
+                # same entrypoint/symbol contract before it is accepted.
+                synthesized = synthesize_entrypoint(files, metric)
+                if synthesized and not entrypoint_issues(synthesized):
+                    if blueprint is None or not missing_symbols(
+                        blueprint, "main.py", synthesized,
+                    ):
+                        self._log_event(
+                            "  entrypoint: using synthesized template before "
+                            "the second rewrite"
+                        )
+                        return synthesized
             self._log_event(
                 f"  entrypoint attempt {attempt} rejected: "
                 + ("; ".join(issues) or "empty output")

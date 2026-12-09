@@ -22,7 +22,7 @@ import tokenize
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from researchclaw.pipeline.metric_contract import validate_metrics
 from researchclaw.pipeline.contract_registry import (
@@ -811,6 +811,106 @@ def symbol_contract_block(
         lines.append(line)
         used += len(line) + 1
     return "\n".join(lines)
+
+
+def file_generation_contract_block(
+    blueprint: Mapping[str, Any] | None,
+    file_name: str,
+    *,
+    allowed_local: Iterable[str] = (),
+    generated: Mapping[str, str] | None = None,
+    metric: str = "",
+    max_chars: int = 2500,
+) -> str:
+    """Contract-first per-file prompt block (B-39 M1 / P-340).
+
+    Names what THIS file must define and which project-local modules it may
+    import, so the generator cannot invent a cross-module name that another
+    file never exports (the ``get_dataset`` drift seen on the B station).
+    For ``main.py`` it also states the entrypoint template the harness checks.
+
+    Only declarations are included — never the blueprint body or dependency
+    source — so the block stays small and cannot make truncation worse
+    (RESEARCH R-1).  Returns ``""`` when no blueprint is available, keeping
+    the legacy prompt untouched.
+    """
+    if not blueprint:
+        return ""
+    name = _basename(file_name)
+    registry = build_contract_registry(blueprint)
+    symbols = registry.for_file(name)
+
+    local: list[str] = []
+    for module in allowed_local:
+        base = _basename(str(module))
+        if base.endswith(".py") and base != name and base not in local:
+            local.append(base)
+    local.sort()
+
+    lines = [
+        "## FILE CONTRACT (machine-checked — B-39 M1)",
+        f"- File: `{name}`",
+    ]
+    unique_symbols = {symbol.name: symbol for symbol in symbols}
+    if unique_symbols:
+        lines.append(
+            "- Declared symbols for this file (define every one at module "
+            "top level):"
+        )
+        for symbol in unique_symbols.values():
+            rendered = (
+                symbol.signature.text
+                if symbol.signature is not None
+                else ""
+            )
+            lines.append(f"  - `{symbol.name}{rendered}`")
+    elif name != "main.py":
+        lines.append(
+            "- No named symbols are declared; keep the module self-contained."
+        )
+    lines.append(
+        "- Implement real logic for every declared name; no placeholders "
+        "(`pass`, `...`, `raise NotImplementedError`)."
+    )
+
+    if local:
+        lines.append("- Allowed local imports (module → usable symbols):")
+        for module in local:
+            declared = sorted({symbol.name for symbol in registry.for_file(module)})
+            if not declared:
+                code = (generated or {}).get(module, "")
+                if code:
+                    declared = sorted(_top_level_exports(code))
+            rendered = ", ".join(f"`{item}`" for item in declared[:20])
+            lines.append(f"  - `{module}` → {rendered or '(no declared symbols)'}")
+        lines.append(
+            "- Do NOT import from any other project module; do NOT call names "
+            "not listed above."
+        )
+    else:
+        lines.append(
+            "- Do NOT import project-local modules; only stdlib/third-party "
+            "imports are allowed."
+        )
+
+    if name == "main.py":
+        metric_name = str(metric or "").strip() or "<declared metric>"
+        lines.extend([
+            "## ENTRYPOINT CONTRACT (mandatory)",
+            "- The harness runs `python main.py` with no CLI arguments.",
+            '- End the file with `if __name__ == "__main__": main()` (or the '
+            "existing zero-argument entry).",
+            "- Print exactly one line starting with `METRIC_DEF:` and the "
+            f"metric name `{metric_name}`.",
+            "- Import project modules explicitly; never re-implement their "
+            "functions.",
+        ])
+
+    text = "\n".join(lines)
+    if len(text) <= max_chars:
+        return text
+    cut = text[: max(0, max_chars - 48)].rsplit("\n", 1)[0]
+    return cut + "\n- ... (contract truncated: too many declarations)"
 
 
 def check_symbol_contract(

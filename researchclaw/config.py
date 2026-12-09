@@ -738,6 +738,9 @@ class ExperimentConfig:
     # P-250 (W4): probe result layers.  ``v1`` keeps the historical two-valued
     # behaviour; ``v2`` enables hard/soft/unknown and constant-score retry.
     stage10_probe_layers: str = "v1"
+    # B-39 M2 (P-340): samples per failed repair round.  1 restores the
+    # pre-P-340 single sample; only failing files spend the extra calls.
+    stage10_repair_best_of: int = 2
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     docker: DockerSandboxConfig = field(default_factory=DockerSandboxConfig)
     agentic: AgenticConfig = field(default_factory=AgenticConfig)
@@ -1763,6 +1766,9 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
             if str(data.get("stage10_probe_layers", "v1")).strip().lower()
             in ("v1", "v2")
             else "v1"
+        ),
+        stage10_repair_best_of=max(
+            1, min(3, _safe_int(data.get("stage10_repair_best_of"), 2)),
         ),
         sandbox=SandboxConfig(
             python_path=sandbox_data.get("python_path", DEFAULT_PYTHON_PATH),

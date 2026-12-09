@@ -6,6 +6,7 @@ import ast
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -298,6 +299,61 @@ def _is_parseable(code: str, name: str = "<generated>") -> bool:
     except SyntaxError:
         return False
     return True
+
+
+def _assess_repair_candidate(
+    fname: str,
+    repaired: str,
+    files: dict[str, str],
+    blueprint: dict[str, Any] | None,
+    metric: str,
+    exp_dir: Path,
+    *,
+    truncated: bool = False,
+    before_errors: int | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """B-39 M2 (P-340): mechanical accept/reject for one repair sample.
+
+    Returns ``("", meta)`` when the candidate may be committed, otherwise a
+    stable reason.  The selector never calls an LLM: syntax, error-count
+    regression and the full Stage 10 preflight delta are the only judge.
+    """
+    if not str(repaired or "").strip():
+        return "empty", {}
+    if not _is_parseable(repaired, fname):
+        return ("truncated" if truncated else "invalid_python"), {}
+
+    if before_errors is None:
+        before_errors = sum(
+            1 for issue in validate_code(files[fname]).issues
+            if issue.severity == "error"
+        )
+    after_errors = sum(
+        1 for issue in validate_code(repaired).issues
+        if issue.severity == "error"
+    )
+    meta: dict[str, Any] = {
+        "before_errors": before_errors,
+        "after_errors": after_errors,
+    }
+    if _repair_regressed(before_errors, after_errors):
+        return "regressed", meta
+
+    before_issues = validate_stage10_candidate(
+        files, blueprint, metric, exp_dir=exp_dir,
+    )
+    after_issues = validate_stage10_candidate(
+        {**files, fname: repaired}, blueprint, metric, exp_dir=exp_dir,
+    )
+    introduced = new_issue_keys(after_issues, before_issues)
+    meta.update({
+        "before_digest": issue_digest(before_issues),
+        "after_digest": issue_digest(after_issues),
+        "introduced": sorted(code for code, _, _ in introduced),
+    })
+    if introduced:
+        return "preflight_regression", meta
+    return "", meta
 
 
 def _with_static_issues(
@@ -1175,6 +1231,25 @@ def _generate_entrypoint(
                 if code.strip() else ""
             ),
         )
+        if attempt == 1:
+            # B-39 M3 (P-340): the B station rejected two dedicated rewrites.
+            # Prefer the deterministic driver over a second LLM round, but
+            # only when it satisfies the same entrypoint/symbol contract.
+            synthesized = synthesize_entrypoint(files, metric)
+            lost = (
+                missing_symbols(blueprint, "main.py", synthesized)
+                if blueprint and synthesized else []
+            )
+            if (
+                synthesized
+                and not lost
+                and not _entrypoint_contract_issues(synthesized, metric)
+            ):
+                logger.warning(
+                    "Stage 10: using synthesized entrypoint template after "
+                    "the first rejected rewrite"
+                )
+                return synthesized
         prompt_issues = [*issues, *(extra_issues or [])] or None
     return ""
 
@@ -3351,6 +3426,11 @@ def _execute_code_generation_impl(
     # B-38 M3: the main loop repairs one file per round; the full preflight is
     # the transaction boundary so a local fix cannot introduce a new gap.
     _tx_blueprint = load_blueprint(stage_dir)
+    # B-39 M2 (P-340): only failing files spend the extra samples; 1 restores
+    # the pre-P-340 single-sample behaviour exactly.
+    _repair_best_of = max(1, min(3, int(getattr(
+        config.experiment, "stage10_repair_best_of", 2,
+    ) or 1)))
     for fname, code in list(files.items()):
         # Skip non-Python files (requirements.txt, setup.py, etc.)
         if not fname.endswith(".py"):
@@ -3425,84 +3505,88 @@ def _execute_code_generation_impl(
                 issues_text=issues_text,
                 all_files_ctx=all_files_ctx,
             )
-            resp = _request_file_repair(llm, rp)
-            _repaired = _extract_code_block(resp.content)
-            _record_repair_trace(
-                stage_dir,
-                phase="repair_request",
-                file=fname,
-                attempt=repair_attempt,
-                max_attempts=max_repair,
-                prompt=rp.user,
-                response=resp.content,
-                model=str(getattr(resp, "model", "") or ""),
-                truncated=getattr(resp, "truncated", None),
-                extra={
-                    "issues_text_sha256": _repair_digest(issues_text),
-                    "issues_text_chars": len(issues_text),
-                },
-            )
-            if _repaired.strip() and _is_parseable(_repaired):
-                # P-308 (M5): a repair that adds errors is a regression; keep
-                # the original file instead of shipping a worse one.
-                _after_errors = sum(
-                    1
-                    for issue in validate_code(_repaired).issues
-                    if issue.severity == "error"
+            _candidate = ""
+            _samples_used = 0
+            _accepted_meta: dict[str, Any] = {}
+            for _sample in range(1, _repair_best_of + 1):
+                _sample_t0 = time.time()
+                resp = _request_file_repair(llm, rp)
+                _repaired = _extract_code_block(resp.content)
+                _samples_used = _sample
+                _record_repair_trace(
+                    stage_dir,
+                    phase="repair_request",
+                    file=fname,
+                    attempt=repair_attempt,
+                    max_attempts=max_repair,
+                    prompt=rp.user,
+                    response=resp.content,
+                    model=str(getattr(resp, "model", "") or ""),
+                    truncated=getattr(resp, "truncated", None),
+                    extra={
+                        "issues_text_sha256": _repair_digest(issues_text),
+                        "issues_text_chars": len(issues_text),
+                        "sample": _sample,
+                        "samples": _repair_best_of,
+                        "sample_elapsed_ms": round(
+                            (time.time() - _sample_t0) * 1000, 1,
+                        ),
+                    },
                 )
-                if _repair_regressed(_before_errors, _after_errors):
+                # B-39 M2: the same mechanical judge decides every sample;
+                # the first acceptable one wins and later samples are skipped.
+                _reason, _meta = _assess_repair_candidate(
+                    fname, _repaired, files, _tx_blueprint, metric, exp_dir,
+                    truncated=bool(getattr(resp, "truncated", False)),
+                    before_errors=_before_errors,
+                )
+                if not _reason:
+                    _candidate = _repaired
+                    _accepted_meta = _meta
+                    break
+                if _reason == "empty":
+                    logger.warning(
+                        "Repair attempt returned empty code, keeping original",
+                    )
+                elif _reason in ("invalid_python", "truncated"):
+                    logger.warning(
+                        "Repair attempt returned invalid Python for %s, "
+                        "keeping original", fname,
+                    )
+                elif _reason == "regressed":
                     logger.warning(
                         "Repair attempt for %s increased errors (%d -> %d) — "
                         "rolling back to the previous version",
-                        fname, _before_errors, _after_errors,
+                        fname, _meta.get("before_errors", 0),
+                        _meta.get("after_errors", 0),
                     )
-                    _record_repair_trace(
-                        stage_dir,
-                        phase="repair_rolled_back",
-                        file=fname,
-                        attempt=repair_attempt,
-                        max_attempts=max_repair,
-                        reason="regressed",
-                        extra={
-                            "before_errors": _before_errors,
-                            "after_errors": _after_errors,
-                        },
-                    )
-                    invalid_returns += 1
-                    continue
-                # B-38 M3: commit only if the full preflight gains no new issue.
-                _tx_candidate = {**files, fname: _repaired}
-                _tx_before = validate_stage10_candidate(
-                    files, _tx_blueprint, metric, exp_dir=exp_dir,
-                )
-                _tx_after = validate_stage10_candidate(
-                    _tx_candidate, _tx_blueprint, metric, exp_dir=exp_dir,
-                )
-                _tx_introduced = new_issue_keys(_tx_after, _tx_before)
-                if _tx_introduced:
+                elif _reason == "preflight_regression":
                     logger.warning(
                         "Repair for %s introduces %d new preflight issue(s) — "
                         "rolling back to the previous version",
-                        fname, len(_tx_introduced),
+                        fname, len(_meta.get("introduced", [])),
                     )
-                    _record_repair_trace(
-                        stage_dir,
-                        phase="repair_rolled_back",
-                        file=fname,
-                        attempt=repair_attempt,
-                        max_attempts=max_repair,
-                        reason="preflight_regression",
-                        extra={
-                            "introduced": sorted(
-                                code for code, _, _ in _tx_introduced
-                            ),
-                            "before_digest": issue_digest(_tx_before),
-                            "after_digest": issue_digest(_tx_after),
-                        },
-                    )
-                    invalid_returns += 1
-                    continue
-                files[fname] = _repaired
+                _phase = (
+                    "repair_rolled_back"
+                    if _reason in ("regressed", "preflight_regression")
+                    else "repair_rejected"
+                )
+                _record_repair_trace(
+                    stage_dir,
+                    phase=_phase,
+                    file=fname,
+                    attempt=repair_attempt,
+                    max_attempts=max_repair,
+                    reason=_reason,
+                    rejected=[fname],
+                    extra={
+                        "sample": _sample,
+                        "samples": _repair_best_of,
+                        **_meta,
+                    },
+                )
+            if _candidate:
+                files[fname] = _candidate
                 invalid_returns = 0
                 _record_repair_trace(
                     stage_dir,
@@ -3512,40 +3596,17 @@ def _execute_code_generation_impl(
                     max_attempts=max_repair,
                     accepted=[fname],
                     extra={
-                        "issue_digest": issue_digest(_tx_after),
+                        "issue_digest": _accepted_meta.get("after_digest", ""),
+                        "samples_used": _samples_used,
                     },
-                )
-            elif _repaired.strip():
-                invalid_returns += 1
-                logger.warning(
-                    "Repair attempt returned invalid Python for %s, keeping original",
-                    fname,
-                )
-                _record_repair_trace(
-                    stage_dir,
-                    phase="repair_rejected",
-                    file=fname,
-                    attempt=repair_attempt,
-                    max_attempts=max_repair,
-                    reason=(
-                        "truncated"
-                        if getattr(resp, "truncated", False)
-                        else "invalid_python"
-                    ),
-                    rejected=[fname],
                 )
             else:
                 invalid_returns += 1
-                logger.warning("Repair attempt returned empty code, keeping original")
-                _record_repair_trace(
-                    stage_dir,
-                    phase="repair_rejected",
-                    file=fname,
-                    attempt=repair_attempt,
-                    max_attempts=max_repair,
-                    reason="empty",
-                    rejected=[fname],
-                )
+                if _samples_used > 1:
+                    logger.warning(
+                        "Repair for %s rejected %d mechanical sample(s); "
+                        "keeping original", fname, _samples_used,
+                    )
             if invalid_returns >= 2:
                 logger.error(
                     "Repair aborted for %s after %d unusable response(s)",
