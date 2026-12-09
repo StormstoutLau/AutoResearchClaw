@@ -1,14 +1,14 @@
 ---
 id: arc-stage10-model-output-quality-RESEARCH
 type: design
-version: 0.3
-status: draft
-date: 2026-12-08
+version: 1.0
+status: verified
+date: 2026-12-09
 depends: [arc-stage10-contract-preflight, arc-stage10-repair-transaction]
 upstream: arc-master-roadmap
 ---
 
-# 调研（草案）：Stage 10 模型输出质量阻塞（B-39）
+# 调研：Stage 10 模型输出质量阻塞（B-39）
 
 > **状态**：立项登记；DESIGN / IMPLEMENTATION / CHECKLIST 待实施时补齐。
 > **主文档**：[Stage 10 模型输出质量阻塞调研](../../docs/arc-stage10-model-output-quality-20261208.md)。
@@ -136,3 +136,17 @@ B 站 `g7-baseline-p338` 在 P-338 修复 per-file 事务后仍无法完成 Stag
 - [x] 开源方案 10 条均标官方入口/访问日期；采用/借用/推迟/拒绝均有接入面理由
 - [x] 未把客户端结构化库误判为可在 B 站直接使用；语法约束解码明确推迟到 M0 probe
 - [x] 工具调用结论区分“信息/验证补偿”与“生成形态”；有界循环、依赖 B-35、不得替代 M1/M2
+
+## 8. 实施裁决（P-340，2026-12-09）
+
+| ID | 裁决 | 落地 |
+|---|---|---|
+| Q-1 | N 默认 **2**，上限 3，可配 `experiment.stage10_repair_best_of` | M2 同轮再采样 |
+| Q-2 | 契约注入粒度为**文件级 + 符号/签名清单 + 导入白名单 + 入口要求**，不注入蓝图全文 | M1 `file_generation_contract_block` |
+| Q-3 | 语法约束解码**本批不实施**；端点 probe 后另立项 | 非目标 |
+| Q-4 | M4 工具增强**本批不实施**；依赖 B-35（GitHub token / skills / MCP client）与端点 tool calling | 边界登记 |
+
+**M1/M2/M3 落地顺序**：先契约注入（生成时），再失败文件 best-of-2（修复时），入口
+模板兜底只在首次 LLM 重写失败后启用。evidence 最终裁决、数值契约、M1/M3 事务语义
+均不变。
+
