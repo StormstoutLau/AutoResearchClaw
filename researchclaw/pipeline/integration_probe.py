@@ -117,6 +117,15 @@ MISSING_DATA_ENTRY = "no white-listed data entry found"
 # hint must fire for both steps.
 _ATTR_ERROR_RE = re.compile(r"has no attribute '(\w+)'")
 
+# P-345: p344's adjoint monitors detached the hidden state and then asked
+# autograd for its gradient; the repair hint must forbid the allow_unused
+# band-aid and point at the detach instead.
+_DETACHED_GRAD_RE = re.compile(
+    r"differentiated Tensor.*not have been used in the graph|"
+    r"does not require grad",
+    re.IGNORECASE,
+)
+
 
 def _config_field_hint(attr: str) -> str:
     """Repair guidance for a speculative config-field lookup (P-260)."""
@@ -225,6 +234,17 @@ def repair_issues(result: ProbeResult, target: str) -> str:
         f"Integration probe failed at step "
         f"'{result.failed_step}': {result.error}"
     )
+    if _DETACHED_GRAD_RE.search(str(result.error or "")):
+        issues += (
+            "\n\nGradient-graph defect: the tensor passed to "
+            "`torch.autograd.grad(..., inputs=...)` is not on the loss path "
+            "(it was detached, or it is a stacked copy built outside the "
+            "loss). Do NOT only set `allow_unused=True`; return a tensor the "
+            "loss directly consumes, recompute the predictions from the "
+            "stacked hidden state (for example "
+            "`pred = self.out(h).squeeze(-1)`), or differentiate the per-step "
+            "hidden states instead of the stack."
+        )
     attr_match = _ATTR_ERROR_RE.search(result.error)
     config_field_error = (
         attr_match is not None and "config" in result.error.lower()
@@ -892,18 +912,41 @@ def _check_scores(name, scores, *, repeat=False):
     }
 
 
+_DATASET_PARAM_NAMES = {"dataset", "datasets", "ds", "data"}
+
+
 def _call_method(fn, model, ds, history):
-    """Call a monitor hook by declared arity (no TypeError probing).
+    """Call a monitor hook by declared parameter names (P-345).
 
     Generated monitors use ``(model, dataset, history=None)``, while the
-    P-241 replay also accepted narrower shapes such as ``(dataset)``.  Passing
-    two arguments to a one-argument hook raised TypeError inside the monitor
-    and was reported as a broken contract; dispatch on the signature instead.
+    P-241 replay also accepted narrower shapes such as ``(dataset)``.  Arity
+    alone is ambiguous: p344's ``OutputVolatilityMonitor.fit_calibration``
+    declares ``(dataset, model)`` and received ``(model, dataset)``, so the
+    monitor called ``model.get(...)``.  Bind by the first parameter name and
+    fall back to arity when the signature cannot be inspected.
     """
     count, varargs = _positional_count(fn)
     if varargs:
         args = [model, ds]
         if history is not None:
+            args.append(history)
+        return fn(*args)
+    names = []
+    try:
+        sig = inspect.signature(fn)
+        names = [
+            param.name
+            for param in sig.parameters.values()
+            if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD)
+        ]
+    except (TypeError, ValueError):
+        names = []
+    first = names[0].lower() if names else ""
+    if first in _DATASET_PARAM_NAMES:
+        args = [ds]
+        if count >= 2:
+            args.append(model)
+        if history is not None and count >= 3:
             args.append(history)
         return fn(*args)
     if history is not None and count >= 3:

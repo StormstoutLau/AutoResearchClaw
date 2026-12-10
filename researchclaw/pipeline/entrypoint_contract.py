@@ -14,6 +14,7 @@ import between the two.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from dataclasses import dataclass
 from typing import Mapping
@@ -33,10 +34,30 @@ _ENTRY_CALLABLES = (
     "run",
     "run_experiment",
     "train",
+    "train_model",
+    "fit_model",
+    "evaluate_model",
     "evaluate",
     "experiment",
     "execute",
 )
+
+
+def _zero_arg_callable(node: ast.AST) -> bool:
+    """True when every required parameter has a default (callable as ``fn()``).
+
+    P-342: widening ``_ENTRY_CALLABLES`` must not make the template call
+    ``train_model(config, dataset)`` with no arguments.  Only functions that
+    can run without inputs are eligible; signatures are never guessed.
+    """
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    args = node.args
+    positional = [*args.posonlyargs, *args.args]
+    required = len(positional) - len(args.defaults)
+    if required > 0:
+        return False
+    return all(default is not None for default in args.kw_defaults)
 
 
 def _has_main_guard(tree: ast.AST) -> bool:
@@ -319,6 +340,7 @@ def build_entrypoint_prompt(
     """
     modules = summarize_modules(files)
     plan_excerpt = (exp_plan or "").strip()[:1200]
+    metric_line, value_line = canonical_metric_lines(metric)
     parts = [
         "Write ONLY the file `main.py` for an experiment package.",
         "",
@@ -337,6 +359,12 @@ def build_entrypoint_prompt(
             symbol_contract,
         ]
     parts += [
+        "",
+        "## Metric lines (copy both verbatim — the gate compares exactly)",
+        "```python",
+        metric_line,
+        value_line,
+        "```",
         "",
         "HARD REQUIREMENTS (the file is rejected if any is missing):",
         '1. End with an `if __name__ == "__main__":` block that calls a real '
@@ -421,8 +449,25 @@ if __name__ == "__main__":
 '''
 
 
+def canonical_metric_lines(metric: str) -> tuple[str, str]:
+    """P-342: exact lines the entrypoint must print, copy-paste ready.
+
+    The gate compares names exactly after ``normalize_metric``; giving the model
+    the literal removes the ``Change-point`` vs ``Change-point detection F1
+    score`` class of rejection without weakening the comparison.
+    """
+    name = str(metric or "").strip()
+    metric_def = json.dumps(
+        f"METRIC_DEF: {name} | direction=higher | desc=measured",
+    )
+    return (
+        f"print({metric_def})",
+        f'print(f"{name}: {{value:.6f}}")',
+    )
+
+
 def synthesize_entrypoint(
-    files: Mapping[str, str], metric: str,
+    files: Mapping[str, str], metric: str, *, last_good: str | None = None,
 ) -> str | None:
     """B-30: build a minimal driver when the model cannot produce ``main.py``.
 
@@ -430,7 +475,13 @@ def synthesize_entrypoint(
     (``main``/``run``/``train``/...) and calls it.  Returns ``None`` when no
     module exposes one, so callers keep failing loudly instead of shipping a
     fake entrypoint.
+
+    P-342: ``last_good`` wins when it still satisfies the contract, and only
+    zero-argument callables are eligible (``train_model(config, dataset)`` is
+    skipped rather than called with guessed arguments).
     """
+    if last_good and not entrypoint_issues(last_good):
+        return last_good
     candidates: list[tuple[int, str, str]] = []
     for name, code in files.items():
         if name == "main.py" or not name.endswith(".py") or not code:
@@ -443,6 +494,7 @@ def synthesize_entrypoint(
             node.name
             for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _zero_arg_callable(node)
         }
         for rank, fn in enumerate(_ENTRY_CALLABLES):
             if fn in funcs:

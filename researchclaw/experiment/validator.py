@@ -1012,6 +1012,26 @@ def _all_store_names(node: ast.AST) -> set[str]:
     }
 
 
+def _function_parameters(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> set[str]:
+    """P-344: every name bound by the function signature.
+
+    Parameters are bound before the body runs, so a conditional assignment
+    inside the body can never make them UnboundLocalError candidates.
+    """
+    args = fn_node.args
+    names = {
+        arg.arg
+        for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
+    }
+    if args.vararg is not None:
+        names.add(args.vararg.arg)
+    if args.kwarg is not None:
+        names.add(args.kwarg.arg)
+    return names
+
+
 def _conditional_scoping_risks(
     fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> list[tuple[str, int, int, int]]:
@@ -1021,6 +1041,7 @@ def _conditional_scoping_risks(
     variable and no complete if/else guarantees the binding.  This is the
     shared detector for warnings and ``auto_fix_unbound_locals``.
     """
+    parameters = _function_parameters(fn_node)
     outer_bound: set[str] = set()
     conditional: dict[str, list[tuple[int, int, int]]] = {}
     safe_after: dict[str, int] = {}
@@ -1051,7 +1072,7 @@ def _conditional_scoping_risks(
 
     risks: list[tuple[str, int, int, int]] = []
     for var, bindings in conditional.items():
-        if var in outer_bound:
+        if var in outer_bound or var in parameters:
             continue
         first_line = min(item[0] for item in bindings)
         guaranteed = safe_after.get(var, 0)
@@ -1100,6 +1121,228 @@ def check_variable_scoping(code: str, fname: str = "main.py") -> list[str]:
                 "if the branch is not taken"
             )
 
+    return warnings
+
+
+def _parameter_reset_statements(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.Assign]:
+    """P-344: direct-body ``Param = None`` statements that clobber a parameter."""
+    parameters = _function_parameters(fn_node)
+    resets: list[ast.Assign] = []
+    for stmt in fn_node.body:
+        if not isinstance(stmt, ast.Assign):
+            continue
+        if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+            continue
+        name = stmt.targets[0].id
+        if name not in parameters:
+            continue
+        if not isinstance(stmt.value, ast.Constant) or stmt.value.value is not None:
+            continue
+        resets.append(stmt)
+    return resets
+
+
+def check_parameter_resets(code: str, fname: str = "main.py") -> list[str]:
+    """P-344: flag a parameter overwritten with ``None`` inside its function.
+
+    ``def f(X=None, **kwargs): X = None; ... kwargs.get("X")`` discards the
+    caller's value: a keyword argument binds to the parameter, never to
+    ``**kwargs``, so the fallback can never see it.  The p343 scoping codemod
+    inserted exactly this line because parameters were misread as unbound
+    locals, turning a working monitor into an always-raising one.
+    """
+    warnings: list[str] = []
+
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return warnings
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for stmt in _parameter_reset_statements(node):
+            name = stmt.targets[0].id  # type: ignore[attr-defined]
+            warnings.append(
+                f"[{fname}:{stmt.lineno}] Parameter '{name}' is reset to None "
+                "before use — the caller's value is always discarded "
+                "(parameter_reset_none)"
+            )
+
+    return warnings
+
+
+def fix_parameter_resets(code: str) -> tuple[str, int]:
+    """P-344: delete ``Param = None`` statements that clobber a parameter.
+
+    Only statements that occupy their own lines are removed; a same-line
+    compound statement is left to the model.  The result must still parse,
+    and a function whose body would become empty is left untouched.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code, 0
+
+    lines = code.splitlines(keepends=True)
+    doomed: set[int] = set()
+    removed = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        resets = _parameter_reset_statements(node)
+        if not resets or len(resets) == len(node.body):
+            continue
+        for stmt in resets:
+            start = stmt.lineno
+            end = getattr(stmt, "end_lineno", None) or stmt.lineno
+            name = stmt.targets[0].id  # type: ignore[attr-defined]
+            segment = "".join(lines[start - 1 : end]).strip()
+            if segment != f"{name} = None":
+                continue
+            doomed.update(range(start, end + 1))
+            removed += 1
+
+    if not removed:
+        return code, 0
+
+    fixed = "".join(line for i, line in enumerate(lines, 1) if i not in doomed)
+    try:
+        ast.parse(fixed)
+    except SyntaxError:
+        return code, 0
+    return fixed, removed
+
+
+def _is_torch_autograd_grad(call: ast.Call) -> bool:
+    """True for ``torch.autograd.grad(...)``."""
+    func = call.func
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "grad"
+        and isinstance(func.value, ast.Attribute)
+        and func.value.attr == "autograd"
+    )
+
+
+def _grad_input_nodes(call: ast.Call) -> list[ast.AST]:
+    """Return the ``inputs`` argument nodes of a ``torch.autograd.grad`` call."""
+    if not _is_torch_autograd_grad(call):
+        return []
+    if len(call.args) >= 2:
+        return [call.args[1]]
+    for keyword in call.keywords:
+        if keyword.arg == "inputs":
+            return [keyword.value]
+    return []
+
+
+def _call_attr_name(call: ast.Call) -> str:
+    func = call.func
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    return ""
+
+
+def _stacked_return_positions(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> dict[int, tuple[ast.Call, int]]:
+    """Map return-tuple index to ``(torch.stack(...) call, line)``."""
+    positions: dict[int, tuple[ast.Call, int]] = {}
+    for node in ast.walk(fn_node):
+        if not isinstance(node, ast.Return) or not isinstance(node.value, ast.Tuple):
+            continue
+        for index, element in enumerate(node.value.elts):
+            if not isinstance(element, ast.Call):
+                continue
+            func = element.func
+            if not (isinstance(func, ast.Attribute) and func.attr == "stack"):
+                continue
+            positions.setdefault(index, (element, element.lineno))
+    return positions
+
+
+def _adjoint_grad_risks(code: str) -> list[tuple[str, int, int]]:
+    """Return ``(name, stack_line, grad_line)`` risks.
+
+    p344's ``models.py`` returned ``torch.stack(hs, dim=1)`` from ``_run`` and
+    then asked ``torch.autograd.grad(loss, h)``.  The stack is a new node that
+    the loss never consumed (the loss used the per-step tensors), so autograd
+    reports the input as unused.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef | None] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # An ambiguous duplicate name is left to the model.
+            functions[node.name] = None if node.name in functions else node
+
+    risks: list[tuple[str, int, int]] = []
+    seen: set[tuple[str, int, int]] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+            continue
+        fn_node = functions.get(_call_attr_name(node.value))
+        if fn_node is None:
+            continue
+        stacked = _stacked_return_positions(fn_node)
+        if not stacked:
+            continue
+        bound: dict[str, int] = {}
+        for target in node.targets:
+            if not isinstance(target, (ast.Tuple, ast.List)):
+                continue
+            for index, element in enumerate(target.elts):
+                if index in stacked and isinstance(element, ast.Name):
+                    bound[element.id] = stacked[index][1]
+        if not bound:
+            continue
+        for grad in ast.walk(tree):
+            if not isinstance(grad, ast.Call):
+                continue
+            for input_node in _grad_input_nodes(grad):
+                candidates = (
+                    list(input_node.elts)
+                    if isinstance(input_node, (ast.Tuple, ast.List))
+                    else [input_node]
+                )
+                for candidate in candidates:
+                    if not isinstance(candidate, ast.Name):
+                        continue
+                    stack_line = bound.get(candidate.id)
+                    if stack_line is None:
+                        continue
+                    key = (candidate.id, stack_line, grad.lineno)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    risks.append(key)
+    return risks
+
+
+def check_adjoint_grad_stacked_input(
+    code: str, fname: str = "models.py",
+) -> list[str]:
+    """P-345: flag ``autograd.grad`` on a stacked copy that loss never used."""
+    warnings: list[str] = []
+    for name, stack_line, grad_line in _adjoint_grad_risks(code):
+        warnings.append(
+            f"[{fname}:{grad_line}] autograd.grad differentiates '{name}', which "
+            f"is a torch.stack copy returned at line {stack_line} "
+            "(adjoint_grad_stacked_input). The loss uses the per-step tensors, "
+            "so this copy is not on its graph path. Recompute the predictions "
+            "from the stacked hidden state (for example "
+            "`pred = self.out(h).squeeze(-1)`) or differentiate a tensor the "
+            "loss directly uses; `allow_unused=True` is not a fix."
+        )
     return warnings
 
 
@@ -1433,6 +1676,8 @@ def deep_validate_files(
         if not fname.endswith(".py"):
             continue
         warnings.extend(check_variable_scoping(code, fname))
+        warnings.extend(check_parameter_resets(code, fname))
+        warnings.extend(check_adjoint_grad_stacked_input(code, fname))
         warnings.extend(check_api_correctness(code, fname))
         warnings.extend(check_undefined_calls(code, fname))
     return warnings
