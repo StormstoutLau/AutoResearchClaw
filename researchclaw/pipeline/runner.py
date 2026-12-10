@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import json
 import importlib
 import logging
@@ -16,9 +17,11 @@ from researchclaw.config import RCConfig
 from researchclaw.evolution import (
     EvolutionStore,
     extract_lessons,
+    flush_run_lessons,
     record_stage_lesson,
 )
 from researchclaw.knowledge.base import write_stage_to_kb
+from researchclaw.pipeline.stage_snapshot import SNAPSHOT_STAGES, snapshot_stage
 from researchclaw.pipeline.executor import StageResult, execute_stage
 from researchclaw.pipeline.branches import (
     BRANCH_STAGE_NUMS,
@@ -819,6 +822,23 @@ def execute_pipeline(
     """Execute pipeline stages sequentially from *from_stage* to *to_stage* (inclusive)."""
 
     results: list[StageResult] = []
+    # P-347 U-4: a partial results list is visible to this handler, so an
+    # abnormal interpreter exit still leaves a run summary and missing lessons.
+    _flush_cb = None
+    _memory_mode = str(
+        getattr(getattr(config, "memory", None), "cross_run_lessons", "project_topic")
+    ).lower()
+    if _memory_mode != "off":
+        def _atexit_flush() -> None:
+            try:
+                flush_run_lessons(
+                    run_dir, results, error="run did not finish cleanly"
+                )
+            except Exception:  # noqa: BLE001 - exit-time bookkeeping only
+                logger.debug("atexit lesson flush failed", exc_info=True)
+
+        _flush_cb = _atexit_flush
+        atexit.register(_flush_cb)
     started = False
     # P-274: branch exploration replaces Stage 10-13 when enabled and successful.
     _branches_evaluated = False
@@ -916,6 +936,25 @@ def execute_pipeline(
             logger.info("[%s] Pipeline cancelled before stage %s", run_id, stage.name)
             print(f"[{run_id}] Pipeline cancelled by user.")
             break
+
+        # P-347 U-2: snapshot the stage directory before a re-entry so the
+        # previous attempt stays recoverable (--restore-snapshot).  Best-effort.
+        if stage in SNAPSHOT_STAGES:
+            _snap_keep = int(
+                getattr(config.experiment, "stage10_snapshot_keep", 3) or 0
+            )
+            if _snap_keep > 0:
+                try:
+                    _snap = snapshot_stage(
+                        run_dir, stage, reason="pre_rerun", keep=_snap_keep
+                    )
+                    if _snap is not None:
+                        logger.info(
+                            "[%s] %s snapshotted → v%d (pre_rerun)",
+                            run_id, stage.name, _snap.version,
+                        )
+                except Exception:  # noqa: BLE001 - snapshot must not break a run
+                    logger.warning("stage snapshot skipped", exc_info=True)
 
         stage_num = int(stage)
         prefix = f"[{run_id}] Stage {stage_num:02d}/{total_stages}"
@@ -1583,6 +1622,16 @@ def execute_pipeline(
             )
         except Exception:  # noqa: BLE001 - hooks must never break a run
             logger.warning("run.end hook dispatch failed", exc_info=True)
+
+    if _flush_cb is not None:
+        try:
+            atexit.unregister(_flush_cb)
+        except Exception:  # noqa: BLE001
+            logger.debug("atexit flush unregister failed", exc_info=True)
+    try:
+        flush_run_lessons(run_dir, results)
+    except Exception:  # noqa: BLE001 - bookkeeping must not break a run
+        logger.warning("run lesson flush failed", exc_info=True)
 
     return results
 
