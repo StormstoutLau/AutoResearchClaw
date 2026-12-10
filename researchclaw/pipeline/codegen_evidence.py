@@ -45,7 +45,11 @@ _METRIC_DEF_MARK = "METRIC_DEF:"
 # B-34 (F-3): stop only at the format separators (whitespace, ``|``, ``;``).
 # The previous class also excluded ``)`` and ``]``, so names such as
 # ``auroc(delta)`` and ``hit@k[5]`` were cut in half and failed the gate.
-_METRIC_DEF_RE = re.compile(r"METRIC_DEF:\s*([^\s|;]+)")
+# P-343: metric names contain spaces ("Change-point detection F1 score").
+# The old `[^\s|;]+` stopped at the first space and truncated every multi-word
+# name to its first token, so a correct entrypoint was rejected.  Stop at the
+# field separator / line end instead, never at whitespace.
+_METRIC_DEF_RE = re.compile(r"METRIC_DEF:\s*([^|\n;]+)")
 _METRIC_KEYS = ("primary_metric", "metric", "metric_name")
 _DATA_SOURCE_KEYS = ("data_source", "dataset_source")
 _SOURCE_KEYS = ("source", "sources", "provider")
@@ -652,7 +656,14 @@ def ensure_train_entry_contract(blueprint: dict[str, Any]) -> bool:
 
 
 def _defined_names(code: str) -> set[str]:
-    """Top-level and nested class/function names defined by one module."""
+    """Top-level and nested class/function names defined by one module.
+
+    P-346: module-level assignments were missing, so a blueprint that declared
+    a constant as ``required_symbols`` could never be satisfied — the gate
+    reported ``missing symbol EPS`` even when the module had ``EPS = 1e-12``.
+    Only top-level assignments count; a local of the same name inside a
+    function must not satisfy a module-level contract.
+    """
     try:
         tree = ast.parse(code)
     except SyntaxError:
@@ -661,6 +672,13 @@ def _defined_names(code: str) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             names.add(node.name)
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
     return names
 
 
@@ -760,6 +778,176 @@ def missing_symbols(
         return []
     defined = _defined_names(code)
     return [symbol for symbol in wanted if symbol not in defined]
+
+
+# P-346: a declared constant that the blueprint only uses as a default value
+# (``eps: float = EPS``) is easy for the model to inline as a literal.  That
+# is semantically fine but violates the symbol contract, and p345 aborted a
+# 34-minute Stage 10 on it.  The literal is still recoverable from the
+# generated signature, so the constant can be restored deterministically.
+_DEFAULT_CONST_RE = re.compile(
+    r"([A-Za-z_]\w*)\s*(?::[^=,]*)?=\s*([A-Z][A-Z0-9_]*)\b"
+)
+
+
+def signature_default_constants(
+    blueprint: Mapping[str, Any], file_name: str,
+) -> dict[str, list[tuple[str, str]]]:
+    """Map a declared constant to the ``(function, parameter)`` pairs using it."""
+    wanted = _basename(file_name)
+    mapping: dict[str, list[tuple[str, str]]] = {}
+    for declared_file, function, signature in _declared_signatures(blueprint):
+        if declared_file != wanted:
+            continue
+        for match in _DEFAULT_CONST_RE.finditer(str(signature or "")):
+            parameter, constant = match.group(1), match.group(2)
+            mapping.setdefault(constant, []).append((function, parameter))
+    return mapping
+
+
+def _generated_default_literals(code: str) -> dict[tuple[str, str], str]:
+    """Map ``(function, parameter)`` to the literal default written in code."""
+    tree = ast.parse(code)
+    literals: dict[tuple[str, str], str] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        positional = list(node.args.posonlyargs) + list(node.args.args)
+        offset = len(positional) - len(node.args.defaults)
+        for index, default in enumerate(node.args.defaults):
+            parameter = positional[offset + index].arg
+            if isinstance(default, ast.Constant) and isinstance(
+                default.value, (bool, int, float, str),
+            ):
+                literals[(node.name, parameter)] = ast.unparse(default)
+            elif (
+                isinstance(default, ast.UnaryOp)
+                and isinstance(default.op, ast.USub)
+                and isinstance(default.operand, ast.Constant)
+                and isinstance(default.operand.value, (int, float))
+            ):
+                literals[(node.name, parameter)] = ast.unparse(default)
+    return literals
+
+
+def _blueprint_file_entry(
+    blueprint: Mapping[str, Any], file_name: str,
+) -> Mapping[str, Any]:
+    """Return the blueprint entry for one file (list or mapping form)."""
+    wanted = _basename(file_name)
+    entries = blueprint.get("files")
+    if isinstance(entries, dict):
+        entries = [
+            {"name": key, **value} if isinstance(value, Mapping) else {"name": key}
+            for key, value in entries.items()
+        ]
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, Mapping) and _basename(
+                str(entry.get("name") or ""),
+            ) == wanted:
+                return entry
+    return {}
+
+
+def blueprint_constant_values(
+    blueprint: Mapping[str, Any], file_name: str,
+) -> dict[str, str]:
+    """Map declared constant names to their blueprint literal values.
+
+    ``required_symbols`` may carry ``{name, type, value}`` entries (p345 did);
+    those values are authoritative, so a constant the model inlined can be
+    restored exactly instead of guessed from the generated defaults.
+    """
+    entry = _blueprint_file_entry(blueprint, file_name)
+    raw = entry.get("required_symbols")
+    if isinstance(raw, Mapping):
+        raw = [
+            {"name": key, **(value if isinstance(value, Mapping) else {})}
+            for key, value in raw.items()
+        ]
+    if not isinstance(raw, list):
+        return {}
+    values: dict[str, str] = {}
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name or "value" not in item:
+            continue
+        value = item.get("value")
+        kind = str(item.get("type") or "").strip().lower()
+        try:
+            if kind == "float":
+                value = float(value)
+            elif kind == "int":
+                value = int(value)
+            elif kind == "bool":
+                value = bool(value)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(value, (bool, int, float, str)):
+            values[name] = repr(value)
+    return values
+
+
+def synthesize_constant_defaults(
+    blueprint: Mapping[str, Any],
+    file_name: str,
+    code: str,
+    missing: list[str] | tuple[str, ...],
+) -> tuple[str, list[str]]:
+    """Restore missing constants from the literal defaults the model wrote.
+
+    Only literals are accepted.  A constant is skipped when it is referenced in
+    the code (appending it after the ``def`` would raise ``NameError`` at
+    import time) or when two blueprint call sites disagree on the value.
+    """
+    names = [name for name in dict.fromkeys(missing or []) if name]
+    if not names or not str(code or "").strip():
+        return code, []
+    declared = signature_default_constants(blueprint, file_name)
+    declared_values = blueprint_constant_values(blueprint, file_name)
+    if not declared and not declared_values:
+        return code, []
+    try:
+        literals = _generated_default_literals(code)
+    except SyntaxError:
+        return code, []
+
+    lines: list[str] = []
+    synthesized: list[str] = []
+    for name in names:
+        if re.search(rf"\b{re.escape(name)}\b", code):
+            continue
+        value_text = declared_values.get(name)
+        if value_text is None:
+            pairs = declared.get(name)
+            if not pairs:
+                continue
+            values = {
+                literals[(function, parameter)]
+                for function, parameter in pairs
+                if (function, parameter) in literals
+            }
+            if len(values) != 1:
+                continue
+            value_text = values.pop()
+        lines.append(f"{name} = {value_text}")
+        synthesized.append(name)
+    if not lines:
+        return code, []
+    block = (
+        "\n\n# P-346: restored from blueprint signature defaults\n"
+        + "\n".join(lines)
+        + "\n"
+    )
+    fixed = str(code).rstrip() + block
+    try:
+        ast.parse(fixed)
+    except SyntaxError:
+        return code, []
+    return fixed, synthesized
 
 
 def symbol_contract_block(
@@ -974,7 +1162,14 @@ def check_declared_files(
 
 def _metric_from_text(text: str) -> str:
     match = _METRIC_DEF_RE.search(str(text or ""))
-    return match.group(1).rstrip(".,;:'\"") if match else ""
+    if not match:
+        return ""
+    value = match.group(1).strip().rstrip(".,;:'\"")
+    # P-343: a dynamic expression (``"METRIC_DEF:" + metric_name``) is not a
+    # literal name; report it as unparseable instead of comparing garbage.
+    if any(char in value for char in ('"', "'", "+")):
+        return ""
+    return value
 
 
 def entrypoint_metric_name(code: str) -> str:
@@ -1018,6 +1213,86 @@ def entrypoint_metric_name(code: str) -> str:
 
 def normalize_metric(name: str) -> str:
     return re.sub(r"[\s\-]+", "_", str(name or "").strip().lower())
+
+
+def entrypoint_contract_issues(code: str, metric: str = "") -> list[str]:
+    """P-342: entrypoint issues plus the ``METRIC_DEF`` name check.
+
+    Moved out of ``_code_generation`` so the CodeAgent late-write guard and the
+    Stage repair paths compare the *same* messages (the stage wrapper delegates
+    here).  The metric comparison is exact after ``normalize_metric`` — never a
+    fuzzy match (P-328 semantics).
+    """
+    from researchclaw.pipeline.entrypoint_contract import entrypoint_issues
+
+    issues = list(entrypoint_issues(code))
+    if not metric:
+        return issues
+    actual = entrypoint_metric_name(code)
+    if actual and normalize_metric(actual) != normalize_metric(metric):
+        # P-342 (D-342-7): the rejection carries the exact expected literal so
+        # the retry can copy it instead of re-guessing an abbreviation.
+        issues.append(
+            f"METRIC_DEF names {actual!r} but the blueprint metric is "
+            f"{metric!r} (expected_literal={metric!r})"
+        )
+    return issues
+
+
+def _parses_source(code: str) -> bool:
+    try:
+        ast.parse(code)
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
+def contract_delta_problems(
+    before: Mapping[str, str],
+    after: Mapping[str, str],
+    blueprint: Mapping[str, Any] | None = None,
+    metric: str = "",
+) -> list[str]:
+    """P-342: contract problems *introduced* by a late write.
+
+    Only three mechanical classes: syntax regression, entrypoint regression and
+    per-file declared-symbol loss.  Inherited problems never block a write
+    (P-234).  Messages are byte-identical to ``_new_contract_issues`` so the
+    Stage wrapper can delegate without changing any existing assertion.
+    """
+    problems: list[str] = []
+    for name, code in sorted(after.items()):
+        if not name.endswith(".py") or not str(code).strip():
+            continue
+        try:
+            ast.parse(code)
+        except (SyntaxError, ValueError) as exc:
+            if not _parses_source(before.get(name, "")):
+                continue  # already broken before this change
+            line = getattr(exc, "lineno", None)
+            msg = getattr(exc, "msg", None) or str(exc)
+            problems.append(
+                f"{name}: syntax error ({msg}, line {line})"
+            )
+    before_entry = set(entrypoint_contract_issues(
+        before.get("main.py", ""), metric,
+    ))
+    for issue in entrypoint_contract_issues(after.get("main.py", ""), metric):
+        if issue not in before_entry:
+            problems.append(f"main.py: {issue}")
+    if blueprint:
+        for name in sorted(set(before) | set(after)):
+            if not name.endswith(".py"):
+                continue
+            lost = sorted(
+                set(missing_symbols(blueprint, name, after.get(name, "")))
+                - set(missing_symbols(blueprint, name, before.get(name, "")))
+            )
+            if lost:
+                problems.append(
+                    f"symbol contract: {name} loses {', '.join(lost[:6])}"
+                )
+    return problems
 
 
 def blueprint_metric(blueprint: Mapping[str, Any] | None) -> str:

@@ -51,6 +51,7 @@ from researchclaw.pipeline import attempt_ledger
 from researchclaw.pipeline.codegen_evidence import (
     blueprint_metric,
     call_site_issues,
+    contract_delta_problems,
     declared_symbols,
     ensure_data_entry_contract,
     ensure_metric_declaration,
@@ -59,6 +60,7 @@ from researchclaw.pipeline.codegen_evidence import (
     file_generation_contract_block,
     missing_symbols,
     symbol_contract_block,
+    synthesize_constant_defaults,
 )
 from researchclaw.pipeline.repair_trace import record as _record_repair_trace
 from researchclaw.evolution import record_stage_lesson
@@ -645,6 +647,19 @@ class CodeAgent:
                 runs_ok=bool(files), score=1.0 if files else 0.0,
             )
 
+        # P-342: freeze the first contract-complete entrypoint before review or
+        # any later repair can overwrite it.
+        if best.files:
+            from researchclaw.pipeline import entrypoint_checkpoint
+
+            entrypoint_checkpoint.save(
+                self._stage_dir,
+                best.files.get("main.py", ""),
+                source="initial",
+                metric=self._metric,
+                blueprint=blueprint,
+            )
+
         # Phase 5: Review dialog (P-178: never review an empty project)
         review_rounds = 0
         if self._cfg.review_max_rounds > 0 and best.files:
@@ -961,28 +976,46 @@ class CodeAgent:
         names = list(dict.fromkeys(names))
         if not names:
             return ""
-        issue_text = "\n".join(f"- {item}" for item in (violations or []))
-        prompt = (
-            f"The module {file_name} violates its declared contract.\n"
-            + (f"Violations:\n{issue_text}\n" if issue_text else "")
-            + f"Reply with ONE python code block that defines ONLY these "
-            f"top-level names: {', '.join(names)}.\n"
-            "For a function or class that already exists with the wrong "
-            "signature, re-emit its COMPLETE corrected definition with the "
-            "blueprint parameter list; keep the body logic unless the "
-            "violation requires a change. For a missing name, emit a real "
-            "module-level definition. Do not repeat the rest of the module, "
-            "do not add prose, and do not use placeholders that raise."
-        )
-        try:
-            resp = self._chat(system, prompt, max_tokens=min(int(budget), 8192))
-        except Exception as exc:  # noqa: BLE001 - best effort
-            logger.warning("Symbol-only repair failed for %s: %s", file_name, exc)
-            return ""
-        snippet = self._extract_single_file_code(resp.content, file_name)
-        if not snippet:
-            return ""
-        merged = self._merge_symbol_definitions(base, snippet, names)
+        # P-346: merge whatever the model returns and ask again for the rest.
+        # The previous all-or-nothing merge wasted the reply whenever one name
+        # was missing (p345: three constants, two rounds, zero progress).
+        merged = ""
+        pending = names
+        for _round in range(2):
+            issue_text = "\n".join(f"- {item}" for item in (violations or []))
+            prompt = (
+                f"The module {file_name} violates its declared contract.\n"
+                + (f"Violations:\n{issue_text}\n" if issue_text else "")
+                + f"Reply with ONE python code block that defines ONLY these "
+                f"top-level names: {', '.join(pending)}.\n"
+                "For a function or class that already exists with the wrong "
+                "signature, re-emit its COMPLETE corrected definition with the "
+                "blueprint parameter list; keep the body logic unless the "
+                "violation requires a change. For a missing name, emit a real "
+                "module-level definition. Do not repeat the rest of the module, "
+                "do not add prose, and do not use placeholders that raise."
+            )
+            try:
+                resp = self._chat(system, prompt, max_tokens=min(int(budget), 8192))
+            except Exception as exc:  # noqa: BLE001 - best effort
+                logger.warning("Symbol-only repair failed for %s: %s", file_name, exc)
+                return merged
+            snippet = self._extract_single_file_code(resp.content, file_name)
+            if not snippet:
+                break
+            candidate, remaining = self._merge_symbol_definitions(
+                merged or base, snippet, pending,
+            )
+            if not candidate:
+                break
+            merged = candidate
+            self._log_event(
+                f"  {file_name}: symbol-only repair merged "
+                f"{len(pending) - len(remaining)}/{len(pending)} name(s)"
+            )
+            pending = remaining
+            if not pending:
+                break
         if not merged:
             return ""
         try:
@@ -994,11 +1027,12 @@ class CodeAgent:
     @staticmethod
     def _merge_symbol_definitions(
         base: str, snippet: str, names: list[str],
-    ) -> str:
+    ) -> tuple[str, list[str]]:
         """Replace existing top-level definitions and append the new ones.
 
-        Returns ``""`` when any requested name is absent from the snippet or
-        either source cannot be parsed.
+        P-346: returns ``(merged, missing)``.  Definitions the snippet does
+        provide are merged even when others are absent, so a partial reply
+        still makes progress; the caller asks again for ``missing``.
         """
         def _top_level(source: str) -> dict[str, tuple[int, int, str]]:
             tree = ast.parse(source)
@@ -1036,15 +1070,17 @@ class CodeAgent:
             base_defs = _top_level(base)
             snippet_defs = _top_level(snippet)
         except SyntaxError:
-            return ""
+            return "", list(names)
 
-        if any(name not in snippet_defs for name in names):
-            return ""
+        available = [name for name in names if name in snippet_defs]
+        missing = [name for name in names if name not in snippet_defs]
+        if not available:
+            return "", missing
 
         base_lines = base.splitlines(keepends=True)
         replacements: list[tuple[int, int, str]] = []
         appends: list[str] = []
-        for name in names:
+        for name in available:
             start, end, text = snippet_defs[name]
             if not text.endswith("\n"):
                 text += "\n"
@@ -1058,7 +1094,7 @@ class CodeAgent:
         merged = "".join(base_lines).rstrip()
         if appends:
             merged += "\n\n\n" + "\n\n".join(appends)
-        return merged + "\n"
+        return merged + "\n", missing
 
     def _repair_blueprint_yaml(
         self,
@@ -1253,16 +1289,36 @@ class CodeAgent:
         dep_code: str,
         prompt_version: str,
         model: str,
+        details: dict[str, Any] | None = None,
     ) -> None:
         """Journal a failed module generation (B-34 M1-b).
 
         Only digests are stored (I-2); the entry is ``status="failed"`` so a
         re-entry never reuses it (I-3).  Best-effort: an unwritable journal
-        must not mask the real failure.
+        must not mask the real failure.  P-346 also records the concrete
+        contract violations in ``module_failures.jsonl`` because the digest-only
+        row made ``symbols_missing`` impossible to diagnose afterwards.
         """
         from researchclaw.pipeline.step_journal import append_step, hash_text
 
         self._log_event(f"  {file_name}: journalling failed module ({reason})")
+        if details:
+            try:
+                path = Path(self._stage_dir) / "module_failures.jsonl"
+                with path.open("a", encoding="utf-8") as handle:
+                    handle.write(
+                        json.dumps(
+                            {"file": file_name, "reason": reason, **details},
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
+            except Exception as exc:  # noqa: BLE001 - best effort
+                logger.warning(
+                    "could not record module failure details for %s: %s",
+                    file_name,
+                    exc,
+                )
         try:
             append_step(
                 self._stage_dir,
@@ -2055,6 +2111,22 @@ class CodeAgent:
             violations = file_contract_violations(blueprint, file_name, code)
             if violations:
                 missing = missing_symbols(blueprint, file_name, code)
+                # P-346: the model may have inlined a declared constant as a
+                # signature default (``eps: float = 1e-12`` for ``EPS``).
+                # Restore it deterministically before spending a repair call.
+                code, _synthesized = synthesize_constant_defaults(
+                    blueprint, file_name, code, missing,
+                )
+                if _synthesized:
+                    violations = file_contract_violations(
+                        blueprint, file_name, code,
+                    )
+                    missing = missing_symbols(blueprint, file_name, code)
+                    self._log_event(
+                        f"  {file_name}: restored declared constant(s) from "
+                        f"signature defaults: {', '.join(_synthesized)}"
+                    )
+            if violations:
                 self._log_event(
                     f"  {file_name}: {len(violations)} declared contract "
                     f"violation(s) ({'; '.join(violations[:3])}) — targeted repair"
@@ -2079,6 +2151,12 @@ class CodeAgent:
                     )
                 code2 = self._extract_single_file_code(resp2.content, file_name)
                 if code2:
+                    code2, _synth2 = synthesize_constant_defaults(
+                        blueprint,
+                        file_name,
+                        code2,
+                        missing_symbols(blueprint, file_name, code2),
+                    )
                     violations = file_contract_violations(
                         blueprint, file_name, code2,
                     )
@@ -2102,6 +2180,13 @@ class CodeAgent:
                         budget=budget,
                         violations=violations,
                     )
+                    if _merged:
+                        _merged, _synth3 = synthesize_constant_defaults(
+                            blueprint,
+                            file_name,
+                            _merged,
+                            missing_symbols(blueprint, file_name, _merged),
+                        )
                     if _merged and not file_contract_violations(
                         blueprint, file_name, _merged,
                     ):
@@ -2135,6 +2220,10 @@ class CodeAgent:
                             dep_code=dep_code,
                             prompt_version=getattr(sp, "version", ""),
                             model=str(getattr(resp2, "model", "") or ""),
+                            details={
+                                "missing_symbols": missing[:20],
+                                "contract_violations": violations[:20],
+                            },
                         )
                         message = (
                             f"{file_name}: declared contract still violated "
@@ -2291,6 +2380,15 @@ class CodeAgent:
             code = self._extract_single_file_code(resp.content, "main.py")
             issues = entrypoint_issues(code)
             if code.strip() and not issues:
+                from researchclaw.pipeline import entrypoint_checkpoint
+
+                entrypoint_checkpoint.save(
+                    self._stage_dir,
+                    code,
+                    source="repair",
+                    metric=self._metric,
+                    blueprint=blueprint,
+                )
                 return code
             if attempt == 1:
                 # B-39 M3: a second rewrite is expensive and the B station
@@ -2613,7 +2711,10 @@ class CodeAgent:
         named by the critical rows are touched, and the result must still
         parse.
         """
-        from researchclaw.experiment.validator import auto_fix_unbound_locals
+        from researchclaw.experiment.validator import (
+            auto_fix_unbound_locals,
+            fix_parameter_resets,
+        )
 
         applied = 0
         targets = set(self._critical_files(critical))
@@ -2628,10 +2729,14 @@ class CodeAgent:
             if not code or not name.endswith(".py"):
                 continue
             fixed, count = auto_fix_unbound_locals(code)
-            if not count or fixed == code or not self._parses(fixed):
-                continue
-            files[name] = fixed
-            applied += count
+            if count and fixed != code and self._parses(fixed):
+                code = fixed
+                files[name] = fixed
+                applied += count
+            fixed, count = fix_parameter_resets(code)
+            if count and fixed != code and self._parses(fixed):
+                files[name] = fixed
+                applied += count
         return applied
 
     @staticmethod
@@ -2735,7 +2840,168 @@ class CodeAgent:
             protected = dict(after)
             protected["main.py"] = old_main
             return protected
+        if entrypoint_issues(new_main):
+            # P-342: the old copy is already broken (e.g. an earlier exec-fix
+            # merge replaced it).  Fall back to the last contract-complete
+            # snapshot — validated with the same delta the old main would face
+            # (ADD F-4: the double basis is not optional).
+            from researchclaw.pipeline import entrypoint_checkpoint
+            from researchclaw.pipeline.codegen_evidence import load_blueprint
+
+            blueprint = load_blueprint(self._stage_dir)
+            loaded = entrypoint_checkpoint.load(
+                self._stage_dir,
+                metric=self._metric,
+                blueprint=blueprint,
+            )
+            if loaded is not None:
+                candidate = {**after, "main.py": loaded[0]}
+                problems = contract_delta_problems(
+                    after, candidate, blueprint, self._metric,
+                )
+                if not problems:
+                    self._log_event(
+                        "  Review edit rejected for main.py: restored last-good "
+                        "checkpoint"
+                    )
+                    _record_repair_trace(
+                        self._stage_dir,
+                        phase="entrypoint_restored",
+                        file="main.py",
+                        reason="restored",
+                        extra={"trigger": "review_merge"},
+                    )
+                    protected = dict(after)
+                    protected["main.py"] = loaded[0]
+                    return protected
         return after
+
+    def _merge_late_write(
+        self,
+        files: dict[str, str],
+        incoming: dict[str, str],
+        *,
+        phase: str,
+    ) -> dict[str, str]:
+        """P-342: merge a late reply per file, rejecting only regressions.
+
+        The p340 run lost a contract-complete ``main.py`` because the exec-fix
+        fallback did ``merged.update(fixed)`` with no guard.  The three merge
+        points from DESIGN §3.2 (targeted repair, exec-fix fallback, review)
+        all use this method: a file that introduces a syntax, entrypoint or
+        declared-symbol regression is dropped while the rest of the reply is
+        still applied (whole-reply rollback would discard correct fixes).
+        """
+        from researchclaw.pipeline.codegen_evidence import load_blueprint
+
+        try:
+            blueprint = load_blueprint(self._stage_dir)
+        except Exception:  # noqa: BLE001 - guard must never crash the agent
+            blueprint = None
+        merged = dict(files)
+        allowed = set(files) | {"main.py"}
+        for name, code in incoming.items():
+            if not name.endswith(".py") or not str(code or "").strip():
+                continue
+            if name not in allowed:
+                self._record_late_write(
+                    phase=phase,
+                    file=name,
+                    problems=[f"undeclared_file: {name}"],
+                    before_bytes=0,
+                    after_bytes=len(str(code or "")),
+                    reason="undeclared_file",
+                )
+                continue
+            if merged.get(name) == code:
+                continue
+            candidate = {**merged, name: code}
+            try:
+                problems = contract_delta_problems(
+                    merged, candidate, blueprint, self._metric,
+                )
+            except Exception as exc:  # noqa: BLE001 - fail safe: keep old file
+                self._record_late_write(
+                    phase=phase,
+                    file=name,
+                    problems=[f"judge_error: {exc}"],
+                    before_bytes=len(str(merged.get(name, ""))),
+                    after_bytes=len(str(code or "")),
+                    reason="judge_error",
+                )
+                self._log_event(f"  {phase}: judge error for {name} — keeping old")
+                continue
+            if problems:
+                self._record_late_write(
+                    phase=phase,
+                    file=name,
+                    problems=problems,
+                    before_bytes=len(str(merged.get(name, ""))),
+                    after_bytes=len(str(code or "")),
+                )
+                self._log_event(
+                    f"  {phase}: rejected {name} "
+                    f"({'; '.join(problems[:2])})"
+                )
+                continue
+            merged = candidate
+        return merged
+
+    def _record_late_write(
+        self,
+        *,
+        phase: str,
+        file: str,
+        problems: list[str],
+        before_bytes: int,
+        after_bytes: int,
+        reason: str = "contract_regression",
+    ) -> None:
+        """Best-effort audit trail for a rejected late write (never raises)."""
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "phase": str(phase),
+            "file": str(file),
+            "reasons": [str(item)[:300] for item in problems[:6]],
+            "before_bytes": int(before_bytes),
+            "after_bytes": int(after_bytes),
+            "reason": str(reason),
+        }
+        try:
+            path = self._stage_dir / "late_write_guard.json"
+            rejected: list[dict[str, Any]] = []
+            if path.is_file():
+                try:
+                    existing = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    existing = {}
+                if isinstance(existing, dict):
+                    rows = existing.get("rejected")
+                    if isinstance(rows, list):
+                        rejected = [row for row in rows if isinstance(row, dict)]
+            rejected.append(record)
+            path.write_text(
+                json.dumps(
+                    {"rejected": rejected[-20:]},
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except OSError:
+            logger.debug("could not write late_write_guard.json", exc_info=True)
+        _record_repair_trace(
+            self._stage_dir,
+            phase="late_write_rejected",
+            file=str(file),
+            reason=str(reason),
+            extra={
+                "rejected_phase": str(phase),
+                "reasons": record["reasons"],
+                "before_bytes": record["before_bytes"],
+                "after_bytes": record["after_bytes"],
+            },
+        )
 
     @staticmethod
     def _critical_files(issues: list[str]) -> list[str]:
@@ -2773,9 +3039,11 @@ class CodeAgent:
         warnings: list[str] = []
 
         from researchclaw.experiment.validator import (
+            check_adjoint_grad_stacked_input,
             check_class_quality,
             check_code_complexity,
             check_api_correctness,
+            check_parameter_resets,
             check_variable_scoping,
             validate_syntax,
         )
@@ -2843,6 +3111,23 @@ class CodeAgent:
                     critical.append(w)
                 else:
                     warnings.append(w)
+
+        # 5b. Parameter resets — P-344: ``X = None`` at function entry
+        # discards the caller's value and is always a defect.
+        for fname, code in files.items():
+            if not fname.endswith(".py"):
+                continue
+            for w in check_parameter_resets(code, fname):
+                critical.append(w)
+
+        # 5c. Adjoint gradient inputs — P-345: ``torch.stack`` creates a copy
+        # that the loss never consumed, so ``autograd.grad(loss, stacked)``
+        # raises "differentiated Tensor ... not used in the graph".
+        for fname, code in files.items():
+            if not fname.endswith(".py"):
+                continue
+            for w in check_adjoint_grad_stacked_input(code, fname):
+                critical.append(w)
 
         # 6. Cross-module call sites — definite TypeError cases are critical
         # (P-303 M3: declared-vs-implemented checks never see the call site).
@@ -3877,9 +4162,8 @@ class CodeAgent:
 
         fixed = self._extract_files(resp.content)
         if fixed:
-            merged = dict(files)
-            merged.update(fixed)
-            return merged
+            # P-342: the p340 run lost a valid main.py exactly here.
+            return self._merge_late_write(files, fixed, phase="exec_fix")
         return files
 
     @staticmethod
@@ -3992,13 +4276,14 @@ class CodeAgent:
                 fixed = {target_file: code_match.group(1).strip()}
 
         if fixed and target_file in fixed:
-            merged = dict(files)
-            merged.update(fixed)
             self._log_event(
                 f"  Targeted repair applied to {target_file} "
                 f"({len(fixed[target_file].split(chr(10)))} lines)"
             )
-            return merged
+            # P-342: models often echo other files; each is guarded on merge.
+            return self._merge_late_write(
+                files, fixed, phase="targeted_repair",
+            )
 
         return None
 
@@ -4183,9 +4468,11 @@ class CodeAgent:
             fixed = self._extract_files(fix_resp.content)
             if fixed:
                 before_files = files
-                files = dict(files)
-                files.update(fixed)
+                files = {**files, **fixed}
                 files = self._guard_rewrites(before_files, files)
+                files = self._merge_late_write(
+                    before_files, files, phase="review",
+                )
                 files = self._protect_entrypoint(before_files, files)
 
         return files, rounds

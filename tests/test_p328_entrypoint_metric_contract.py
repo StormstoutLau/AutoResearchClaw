@@ -106,5 +106,10 @@ def test_new_contract_issues_only_reports_introduced_mismatch() -> None:
 
     problems = _new_contract_issues(before, after, None, "primary_metric")
 
-    assert any("METRIC_DEF names 'condition'" in problem for problem in problems)
+    # P-343: the parser keeps the full printed name (it used to stop at the
+    # first space and report only "condition").
+    assert any(
+        "METRIC_DEF names 'condition monitor seed'" in problem
+        for problem in problems
+    )
     assert _new_contract_issues(after, before, None, "primary_metric") == []

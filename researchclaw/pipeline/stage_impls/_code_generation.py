@@ -25,15 +25,15 @@ from researchclaw.pipeline.codegen_evidence import (
     blueprint_metric,
     call_site_issues,
     check_symbol_contract,
+    contract_delta_problems,
     declared_symbols,
-    entrypoint_metric_name,
+    entrypoint_contract_issues,
     evaluate_stage10_evidence,
     file_contract_violations,
     import_resolution_issues,
     is_placeholder_metric,
     load_blueprint,
     missing_symbols,
-    normalize_metric,
     resolve_metric,
     symbol_contract_block,
     write_evidence_report,
@@ -66,6 +66,7 @@ from researchclaw.pipeline.entrypoint_contract import (
     ENTRYPOINT_RETRY_MAX_TOKENS,
     annotate_silent_handlers,
     build_entrypoint_prompt,
+    canonical_metric_lines,
     entrypoint_issues as _entrypoint_issues,
     patch_entrypoint_guard,
     strip_entrypoint_marker,
@@ -687,12 +688,18 @@ def _entrypoint_skeleton(
     stubs = "\n".join(
         f"def {name}(...):\n    ...  # implement {name}\n" for name in names
     )
+    metric_line, value_line = canonical_metric_lines(metric)
     return (
         "\n## Required skeleton (keep every name and the guard)\n"
         "```python\n"
         f"{stubs}\n"
         'if __name__ == "__main__":\n'
         "    main()\n"
+        "```\n"
+        "## Metric lines (copy both lines verbatim)\n"
+        "```python\n"
+        f"{metric_line}\n"
+        f"{value_line}\n"
         "```\n"
         f"Before running, print one line starting with `METRIC_DEF: {metric}`.\n"
     )
@@ -932,24 +939,12 @@ def _parses(code: str) -> bool:
 
 
 def _entrypoint_contract_issues(code: str, metric: str) -> list[str]:
-    """P-328: entrypoint issues plus the ``METRIC_DEF`` name check.
+    """P-328/P-342: delegate to the shared contract check.
 
-    The evidence gate compares ``METRIC_DEF`` with the blueprint metric only
-    after the whole stage has run (p327: the driver printed
-    ``METRIC_DEF: condition monitor seed ...`` and failed with
-    ``metric_mismatch``).  Folding the same comparison into the write gate
-    lets P-326's rejection feedback reach the model before it is too late.
+    The CodeAgent late-write guard calls the same function, so the two paths
+    cannot drift in wording or strictness.
     """
-    issues = list(_entrypoint_issues(code))
-    if not metric:
-        return issues
-    actual = entrypoint_metric_name(code)
-    if actual and normalize_metric(actual) != normalize_metric(metric):
-        issues.append(
-            f"METRIC_DEF names {actual!r} but the blueprint metric is "
-            f"{metric!r}"
-        )
-    return issues
+    return entrypoint_contract_issues(code, metric)
 
 
 # B-38 M1: preflight codes the legacy differential checks already report in
@@ -992,36 +987,7 @@ def _new_contract_issues(
     into a no-op; only regressions should block a write.  Symbols are compared
     per file so a partial improvement is never reported as a regression.
     """
-    problems: list[str] = []
-    for name, code in sorted(after.items()):
-        if not name.endswith(".py") or not str(code).strip():
-            continue
-        try:
-            ast.parse(code)
-        except SyntaxError as exc:
-            if not _parses(before.get(name, "")):
-                continue  # already broken before this change
-            problems.append(
-                f"{name}: syntax error ({exc.msg}, line {exc.lineno})"
-            )
-    before_entry = set(_entrypoint_contract_issues(
-        before.get("main.py", ""), metric,
-    ))
-    for issue in _entrypoint_contract_issues(after.get("main.py", ""), metric):
-        if issue not in before_entry:
-            problems.append(f"main.py: {issue}")
-    if blueprint:
-        for name in sorted(set(before) | set(after)):
-            if not name.endswith(".py"):
-                continue
-            lost = sorted(
-                set(missing_symbols(blueprint, name, after.get(name, "")))
-                - set(missing_symbols(blueprint, name, before.get(name, "")))
-            )
-            if lost:
-                problems.append(
-                    f"symbol contract: {name} loses {', '.join(lost[:6])}"
-                )
+    problems: list[str] = contract_delta_problems(before, after, blueprint, metric)
     # P-297: reject a candidate write that introduces a stale local import.
     for issue in _introduced_import_issues(before, after):
         problems.append(f"[imports] {issue}")
@@ -1139,6 +1105,8 @@ def _generate_entrypoint(
     max_attempts: int = 2,
     blueprint: dict[str, Any] | None = None,
     extra_issues: list[str] | None = None,
+    samples: int = 1,
+    stage_dir: Path | None = None,
 ) -> str:
     """B-29: ask for one complete ``main.py`` that satisfies the contract.
 
@@ -1179,49 +1147,68 @@ def _generate_entrypoint(
             previous_issues=prompt_issues,
             symbol_contract=contract,
         )
-        resp = _chat_with_prompt(llm, system, user, max_tokens=budget)
-        truncated = bool(getattr(resp, "truncated", False)) or (
-            getattr(resp, "finish_reason", "") == "length"
-        )
-        if truncated and budget < ENTRYPOINT_RETRY_MAX_TOKENS:
-            logger.warning(
-                "Stage 10: entrypoint attempt %d truncated — escalating to %d",
-                attempt, ENTRYPOINT_RETRY_MAX_TOKENS,
+        issues: list[str] = []
+        chosen = ""
+        for _sample in range(1, max(1, int(samples)) + 1):
+            _sample_t0 = time.time()
+            resp = _chat_with_prompt(llm, system, user, max_tokens=budget)
+            truncated = bool(getattr(resp, "truncated", False)) or (
+                getattr(resp, "finish_reason", "") == "length"
             )
-            resp = _chat_with_prompt(
-                llm, system, user, max_tokens=ENTRYPOINT_RETRY_MAX_TOKENS,
+            if truncated and budget < ENTRYPOINT_RETRY_MAX_TOKENS:
+                logger.warning(
+                    "Stage 10: entrypoint attempt %d truncated — escalating to %d",
+                    attempt, ENTRYPOINT_RETRY_MAX_TOKENS,
+                )
+                resp = _chat_with_prompt(
+                    llm, system, user, max_tokens=ENTRYPOINT_RETRY_MAX_TOKENS,
+                )
+            # P-240: the model may answer with the repo's ``filename:main.py``
+            # fence protocol.  ``_extract_code_block`` would then keep the marker
+            # line as code and report "invalid syntax (line 1)" on a correct reply
+            # (observed twice on the B-station run), so try the named block first.
+            code = _extract_named_block(resp.content, "main.py") or _extract_code_block(
+                resp.content
             )
-        # P-240: the model may answer with the repo's ``filename:main.py``
-        # fence protocol.  ``_extract_code_block`` would then keep the marker
-        # line as code and report "invalid syntax (line 1)" on a correct reply
-        # (observed twice on the B-station run), so try the named block first.
-        code = _extract_named_block(resp.content, "main.py") or _extract_code_block(
-            resp.content
-        )
-        issues = _entrypoint_contract_issues(code, metric)
-        if issues and any("syntax error" in issue for issue in issues):
-            # P-321: a leading ``main.py:`` marker is not valid Python but
-            # survives the filename-line stripper; retry without it before
-            # rejecting an otherwise valid reply.
-            cleaned = strip_entrypoint_marker(code)
-            if cleaned != code:
-                code = cleaned
-                issues = _entrypoint_contract_issues(code, metric)
-        if blueprint:
-            # P-231 (D-2/D-4): a candidate that drops the file's own declared
-            # symbols is rejected here instead of being written and repaired.
-            missing = missing_symbols(blueprint, "main.py", code)
-            if missing:
-                issues = list(issues) + [
-                    "main.py must define these declared names: "
-                    + ", ".join(missing)
-                ]
-        if code.strip() and not issues:
+            issues = _assess_entrypoint_sample(code, blueprint, metric)
+            if issues and any("syntax error" in issue for issue in issues):
+                # P-321: a leading ``main.py:`` marker is not valid Python but
+                # survives the filename-line stripper; retry without it before
+                # rejecting an otherwise valid reply.
+                cleaned = strip_entrypoint_marker(code)
+                if cleaned != code:
+                    code = cleaned
+                    issues = _assess_entrypoint_sample(
+                        code, blueprint, metric,
+                    )
+            if stage_dir is not None:
+                _record_repair_trace(
+                    stage_dir,
+                    phase="entrypoint_sample",
+                    file="main.py",
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                    response=resp.content,
+                    model=str(getattr(resp, "model", "") or ""),
+                    truncated=getattr(resp, "truncated", None),
+                    extra={
+                        "sample": _sample,
+                        "samples": samples,
+                        "sample_elapsed_ms": round(
+                            (time.time() - _sample_t0) * 1000, 1,
+                        ),
+                    },
+                )
+            if code.strip() and not issues:
+                chosen = code
+                break
+        if chosen:
             logger.info(
-                "Stage 10: entrypoint generated on attempt %d (%d chars)",
-                attempt, len(code),
+                "Stage 10: entrypoint generated on attempt %d (%d chars, "
+                "%d sample(s))",
+                attempt, len(chosen), _sample,
             )
-            return code
+            return chosen
         logger.warning(
             "Stage 10: entrypoint attempt %d rejected: %s%s",
             attempt,
@@ -1235,7 +1222,19 @@ def _generate_entrypoint(
             # B-39 M3 (P-340): the B station rejected two dedicated rewrites.
             # Prefer the deterministic driver over a second LLM round, but
             # only when it satisfies the same entrypoint/symbol contract.
-            synthesized = synthesize_entrypoint(files, metric)
+            # P-342: a last-good checkpoint is the safest driver of all.
+            from researchclaw.pipeline import entrypoint_checkpoint
+
+            _loaded = (
+                entrypoint_checkpoint.load(
+                    stage_dir, metric=metric, blueprint=blueprint,
+                )
+                if stage_dir is not None else None
+            )
+            synthesized = (
+                _loaded[0] if _loaded is not None
+                else synthesize_entrypoint(files, metric)
+            )
             lost = (
                 missing_symbols(blueprint, "main.py", synthesized)
                 if blueprint and synthesized else []
@@ -1246,12 +1245,38 @@ def _generate_entrypoint(
                 and not _entrypoint_contract_issues(synthesized, metric)
             ):
                 logger.warning(
-                    "Stage 10: using synthesized entrypoint template after "
-                    "the first rejected rewrite"
+                    "Stage 10: using %s entrypoint template after "
+                    "the first rejected rewrite",
+                    "last-good" if _loaded is not None else "synthesized",
                 )
                 return synthesized
         prompt_issues = [*issues, *(extra_issues or [])] or None
     return ""
+
+
+def _assess_entrypoint_sample(
+    code: str,
+    blueprint: dict[str, Any] | None,
+    metric: str,
+) -> list[str]:
+    """P-342: one mechanical judge for every entrypoint sample.
+
+    Entrypoint contract + declared symbols only.  Cross-file and introduced
+    contract problems stay at the ``_ensure_entrypoint`` write gate so P-326
+    can feed those reasons back to the model before deterministic recovery
+    (moving them here pre-empted that retry, P-326 regression).
+    """
+    issues = list(_entrypoint_contract_issues(code, metric))
+    if blueprint:
+        # P-231 (D-2/D-4): a candidate that drops the file's own declared
+        # symbols is rejected here instead of being written and repaired.
+        missing = missing_symbols(blueprint, "main.py", code)
+        if missing:
+            issues.append(
+                "main.py must define these declared names: "
+                + ", ".join(missing)
+            )
+    return issues
 
 
 def _ensure_entrypoint(
@@ -1264,6 +1289,8 @@ def _ensure_entrypoint(
     exp_dir: Path,
     exp_plan: str = "",
     blueprint: dict[str, Any] | None = None,
+    best_of: int = 1,
+    stage_dir: Path | None = None,
 ) -> dict[str, str]:
     """B-29: make ``main.py`` runnable without discarding what it already has.
 
@@ -1339,6 +1366,8 @@ def _ensure_entrypoint(
         code = _generate_entrypoint(
             llm, pm, topic=topic, metric=metric, files=files,
             exp_plan=exp_plan, blueprint=blueprint,
+            samples=max(1, int(best_of)),
+            stage_dir=stage_dir,
         )
     if not code:
         # B-30: last resort — a thin driver over an existing entry function.
@@ -1399,7 +1428,9 @@ def _ensure_entrypoint(
             # P-307 (C-3): the rejected candidate must not leave an entrypoint
             # the contract already rejects.  Recover deterministically before
             # giving up.
-            for _label, _fallback in _entrypoint_recovery_candidates(files, metric):
+            for _label, _fallback in _entrypoint_recovery_candidates(
+                files, metric, stage_dir=stage_dir,
+            ):
                 _recovered = dict(files)
                 _recovered["main.py"] = _fallback
                 if _new_contract_issues(files, _recovered, blueprint, metric):
@@ -1425,6 +1456,17 @@ def _ensure_entrypoint(
         (exp_dir / "main.py").write_text(code, encoding="utf-8")
     except OSError as exc:
         logger.warning("Stage 10: could not write generated main.py: %s", exc)
+    # P-342: freeze the first contract-complete entrypoint of this stage.
+    if stage_dir is not None:
+        try:
+            from researchclaw.pipeline import entrypoint_checkpoint
+
+            entrypoint_checkpoint.save(
+                stage_dir, code, source="repair", metric=metric,
+                blueprint=blueprint,
+            )
+        except Exception:  # noqa: BLE001 - checkpoint must never block the stage
+            logger.debug("could not save entrypoint checkpoint", exc_info=True)
     try:
         _append_progress_step(
             exp_dir.parent,
@@ -1502,13 +1544,16 @@ def _continue_truncated(
 
 
 def _entrypoint_recovery_candidates(
-    files: dict[str, str], metric: str,
+    files: dict[str, str], metric: str, *,
+    stage_dir: Path | None = None,
 ) -> list[tuple[str, str]]:
     """P-307 (C-3): deterministic replacements for a rejected entrypoint.
 
     Order matters: patching the previous file keeps its code; synthesis is a
     fresh thin driver over the existing modules.  Both are validated by the
     caller against the same contract that rejected the candidate.
+    P-342 (ADD F-6): the last-good checkpoint is also a candidate, so the
+    P-326 recovery path can reach it too.
     """
     candidates: list[tuple[str, str]] = []
     previous = str(files.get("main.py") or "")
@@ -1519,6 +1564,12 @@ def _entrypoint_recovery_candidates(
     synthesized = synthesize_entrypoint(files, metric)
     if synthesized and synthesized != previous:
         candidates.append(("synthesized driver", synthesized))
+    if stage_dir is not None:
+        from researchclaw.pipeline import entrypoint_checkpoint
+
+        loaded = entrypoint_checkpoint.load(stage_dir, metric=metric)
+        if loaded is not None and loaded[0] != previous:
+            candidates.append(("last-good checkpoint", loaded[0]))
     return candidates
 
 
@@ -3364,6 +3415,10 @@ def _execute_code_generation_impl(
     except OSError:
         logger.debug("could not write metric_source.json", exc_info=True)
     exp_dir = stage_dir / "experiment"
+    # B-39 M2 / P-342: the same failure-only budget governs entrypoint samples.
+    _entry_best_of = max(1, min(3, int(getattr(
+        config.experiment, "stage10_repair_best_of", 2,
+    ) or 1)))
     files = _ensure_entrypoint(
         files,
         llm=llm,
@@ -3373,6 +3428,8 @@ def _execute_code_generation_impl(
         exp_dir=stage_dir / "experiment",
         exp_plan=exp_plan,
         blueprint=load_blueprint(stage_dir),
+        best_of=_entry_best_of,
+        stage_dir=stage_dir,
     )
     # P-229: the entrypoint rewrite may drop declared symbols.
     files = _ensure_symbol_contract(
@@ -3740,24 +3797,40 @@ def _execute_code_generation_impl(
         auto_fix_unbound_locals,
         check_code_complexity,
         deep_validate_files,
+        fix_parameter_resets,
     )
 
     # --- BUG-3 fix: Programmatic auto-fix for UnboundLocalError patterns ---
     _total_ub_fixes = 0
+    _total_param_resets = 0
     for fname, code in list(files.items()):
         if fname.endswith(".py"):
             fixed_code, n_fixes = auto_fix_unbound_locals(code)
-            if n_fixes > 0:
+            # P-344: drop ``Param = None`` lines that clobber a parameter.
+            fixed_code, n_resets = fix_parameter_resets(fixed_code)
+            if n_fixes or n_resets:
                 files[fname] = fixed_code
                 safe_join(exp_dir, fname).write_text(fixed_code, encoding="utf-8")
                 _total_ub_fixes += n_fixes
-                logger.info(
-                    "Stage 10: auto-fixed %d UnboundLocalError risk(s) in %s",
-                    n_fixes, fname,
-                )
+                _total_param_resets += n_resets
+                if n_fixes:
+                    logger.info(
+                        "Stage 10: auto-fixed %d UnboundLocalError risk(s) in %s",
+                        n_fixes, fname,
+                    )
+                if n_resets:
+                    logger.info(
+                        "Stage 10: auto-removed %d parameter reset(s) in %s",
+                        n_resets, fname,
+                    )
     if _total_ub_fixes:
         logger.info(
             "Stage 10: auto-fixed %d total UnboundLocalError risks", _total_ub_fixes
+        )
+    if _total_param_resets:
+        logger.info(
+            "Stage 10: auto-removed %d total parameter reset(s)",
+            _total_param_resets,
         )
 
     complexity_warnings: list[str] = []
@@ -4130,6 +4203,7 @@ def _execute_code_generation_impl(
     alignment_ok = True
     alignment_note = ""
     alignment_report = None
+    _alignment_bp: dict[str, Any] = {}
     if llm is not None:
         # P-249 (W3): A1 deterministic checks + A2 structural evidence +
         # A3 independent reviewer.  The calibrated verdict replaces the old
@@ -4284,6 +4358,8 @@ def _execute_code_generation_impl(
                         exp_dir=exp_dir,
                         exp_plan=exp_plan,
                         blueprint=_bp,
+                        best_of=_entry_best_of,
+                        stage_dir=stage_dir,
                     )
                     # P-229: regen may drop declared symbols from any module.
                     files = _ensure_symbol_contract(
@@ -4615,6 +4691,8 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
         exp_dir=exp_dir,
         exp_plan=exp_plan,
         blueprint=load_blueprint(stage_dir),
+        best_of=_entry_best_of,
+        stage_dir=stage_dir,
     )
     # P-229: re-check after the final entrypoint regeneration (run M lost
     # evaluate_monitor/run_condition/set_seed/train_model here).
@@ -4880,10 +4958,8 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 _probe_candidate = {
                     **_probe_sources, _probe_target: _probe_fixed,
                 }
-                _probe_regressions = _introduced_import_issues(
-                    _probe_sources, _probe_candidate,
-                ) + _introduced_data_entry_issues(
-                    _probe_sources, _probe_candidate,
+                _probe_regressions = _new_contract_issues(
+                    _probe_sources, _probe_candidate, _alignment_bp, metric,
                 )
                 if _probe_regressions:
                     logger.warning(
@@ -4965,6 +5041,53 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     else:
         _record_gate(stage_dir, "probe", "pass")
 
+    # P-342 (U-4): the alignment report is written before probe repairs; refresh
+    # its deterministic A1 checks so the shipped report matches experiment/.
+    # The judge verdict is preserved (no extra LLM call), and the gate stays
+    # soft — this is a reporting fix, not a new gate.
+    try:
+        from researchclaw.pipeline.stage10_alignment import hard_checks
+
+        _alignment_path = stage_dir / "alignment_report.json"
+        _old_alignment = (
+            _safe_json_loads(_alignment_path.read_text(encoding="utf-8"))
+            if _alignment_path.is_file() else None
+        )
+        if isinstance(_old_alignment, dict):
+            _fresh_failures = hard_checks(
+                config.research.topic, files, _alignment_bp, exp_plan,
+            )
+            _new_alignment = {
+                **_old_alignment,
+                "hard_failures": list(_fresh_failures),
+                "verdict": "misaligned" if _fresh_failures else str(
+                    (_old_alignment.get("judge") or {}).get(
+                        "verdict", "unknown",
+                    )
+                ),
+            }
+            _alignment_path.write_text(
+                json.dumps(_new_alignment, indent=2), encoding="utf-8",
+            )
+            _record_gate(
+                stage_dir, "alignment",
+                "warn" if _fresh_failures else "pass",
+                exit_class="alignment_quality" if _fresh_failures else "",
+                reason="; ".join(
+                    f"{item.get('code')}: {item.get('detail')}"
+                    for item in _fresh_failures[:4]
+                ),
+            )
+            _record_repair_trace(
+                stage_dir, phase="alignment_recheck", file="",
+                reason="misaligned" if _fresh_failures else "aligned",
+            )
+    except Exception:  # noqa: BLE001 - reporting must not block the stage
+        logger.debug("alignment recheck failed", exc_info=True)
+        _record_repair_trace(
+            stage_dir, phase="alignment_recheck_failed", file="",
+        )
+
     # P-178: refuse to ship a non-runnable entrypoint (config-only main.py etc.)
     _mem_main = files.get("main.py", "") if isinstance(files, dict) else ""
     _disk_main = ""
@@ -4986,6 +5109,37 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
         if _disk_main != _mem_main:
             logger.info("Stage 10: entrypoint gate uses experiment/main.py from disk")
     _entry_issues = _entrypoint_issues(_main_code)
+    _restored_entry = False
+    if _entry_issues:
+        # P-342: one last chance — restore the last contract-complete entrypoint
+        # (saved before review/repairs could overwrite it).  Only once.
+        from researchclaw.pipeline.entrypoint_checkpoint import (
+            restore as _restore_entrypoint,
+        )
+
+        _restored_entry, _restore_reason = _restore_entrypoint(
+            stage_dir, files, metric=metric,
+            blueprint=load_blueprint(stage_dir),
+        )
+        if _restored_entry:
+            try:
+                _main_code = (exp_dir / "main.py").read_text(encoding="utf-8")
+            except OSError:
+                pass
+            _entry_issues = _entrypoint_issues(_main_code)
+            _record_repair_trace(
+                stage_dir, phase="entrypoint_restored", file="main.py",
+                reason=_restore_reason,
+            )
+            if not _entry_issues:
+                logger.warning(
+                    "Stage 10: restored entrypoint from last-good checkpoint"
+                )
+        else:
+            _record_repair_trace(
+                stage_dir, phase="entrypoint_restore_skipped", file="main.py",
+                reason=_restore_reason,
+            )
     if _entry_issues:
         _record_gate(
             stage_dir, "entrypoint", "fail",
@@ -5004,7 +5158,10 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             + "; ".join(_entry_issues[:5]),
             exit_class="hard_contract",
         )
-    _record_gate(stage_dir, "entrypoint", "pass")
+    _record_gate(
+        stage_dir, "entrypoint", "pass",
+        extra={"restored": True} if _restored_entry else {},
+    )
 
     # B-32 M2: a runnable entrypoint is not enough — the delivery must also
     # match what the blueprint promised.  Failures are recorded, never repaired.
