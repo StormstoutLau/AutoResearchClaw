@@ -586,62 +586,52 @@ _CURATED_CONTRACT_RULES = (
 
 
 def _cross_run_contract_rules(run_dir: Path | None) -> str:
-    """P-301: contract rules injected before generation, not after the probe.
+    """P-301/P-347: contract rules injected before generation.
 
-    Lessons only reached the legacy single-shot prompt, and a fresh run copies
-    the baseline directory, so the CodeAgent path never saw the previous
-    runs' Stage 10 failures (B station 2026-12-06).
+    P-347 replaces the "last five free-text lessons from every sibling run"
+    scan with a project+topic scoped recall.  Legacy lessons that predate the
+    index are intentionally not recalled (negative-transfer guard, B-40 R-1).
     """
     if run_dir is None:
         return ""
-    recent: list[str] = []
-    seen: set[str] = set()
-    for path in sorted(Path(run_dir).parent.glob("*/evolution/lessons.jsonl")):
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            continue
-        for line in lines[-20:]:
-            try:
-                entry = json.loads(line)
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(entry, dict):
-                continue
-            if int(entry.get("stage_num", 0) or 0) != 10:
-                continue
-            text = str(entry.get("description") or "").strip()
-            if not text or text in seen:
-                continue
-            seen.add(text)
-            recent.append(text[:200])
-    if not recent:
+    recalled = _recalled_lessons_block(run_dir, budget_chars=800)
+    if not recalled:
         return _CURATED_CONTRACT_RULES
-    failures = "\n".join(f"- {item}" for item in recent[-5:])
-    return (
-        _CURATED_CONTRACT_RULES
-        + "\n## Recent Stage 10 failures on this machine\n"
-        + failures
-        + "\n"
-    )
+    return _CURATED_CONTRACT_RULES + "\n" + recalled
+
+
+def _recalled_lessons_block(run_dir: Path, *, budget_chars: int) -> str:
+    try:
+        from researchclaw.memory.lesson_index import recall_for_run, render_recall_block
+
+        hits = recall_for_run(
+            run_dir,
+            stage_num=10,
+            limit=5,
+            budget_chars=budget_chars,
+        )
+        return render_recall_block(hits, budget_chars=budget_chars)
+    except Exception:  # noqa: BLE001 - memory is an enhancement, never a blocker
+        logger.debug("cross-run lesson recall skipped", exc_info=True)
+        return ""
 
 
 def _run_lessons_summary(run_dir: Path | None) -> str:
-    """P-306 (B-3): this run's own Stage 10 lessons, for repair prompts.
+    """P-306/P-347: this run's Stage 10 lessons plus scoped cross-run recall.
 
-    ``_cross_run_contract_rules`` only sees sibling runs.  Once a run has
-    recorded a hard-validation failure, its repair rounds should see it too,
-    otherwise the same defect is rediscovered every round.
+    Once a run has recorded a hard-validation failure, its repair rounds
+    should see it too; P-347 additionally appends project+topic scoped hits
+    from the durable index (budget 600 chars, no code).
     """
     if run_dir is None:
         return ""
     path = Path(run_dir) / "evolution" / "lessons.jsonl"
+    entries: list[str] = []
+    seen: set[str] = set()
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
-        return ""
-    entries: list[str] = []
-    seen: set[str] = set()
+        lines = []
     for line in lines[-20:]:
         try:
             entry = json.loads(line)
@@ -661,13 +651,43 @@ def _run_lessons_summary(run_dir: Path | None) -> str:
         label = f"[{gate}] " if gate else ""
         suffix = f" ({where})" if where else ""
         entries.append(f"- {label}{text[:160]}{suffix}")
-    if not entries:
+    body = ""
+    if entries:
+        body = (
+            "## This run's recorded Stage 10 failures (avoid repeating them)\n"
+            + "\n".join(entries[-5:])
+            + "\n"
+        )
+    recalled = _recalled_lessons_block(Path(run_dir), budget_chars=600)
+    return body + recalled
+
+
+def _prior_success_block(run_dir: Path | None, metric: str, *, budget_chars: int = 400) -> str:
+    """P-347 U-3: metadata-only reference from the last green run, if any."""
+    if run_dir is None or not metric:
         return ""
-    return (
-        "## This run's recorded Stage 10 failures (avoid repeating them)\n"
-        + "\n".join(entries[-5:])
-        + "\n"
-    )
+    try:
+        from researchclaw.memory.lesson_index import (
+            memory_store_dir,
+            project_key,
+            read_run_topic,
+            topic_key,
+        )
+        from researchclaw.pipeline.stage_fingerprint import load_success, render_success_block
+
+        run_path = Path(run_dir)
+        fp = load_success(
+            project_key(run_path.parent),
+            topic_key(read_run_topic(run_path)),
+            metric,
+            store_dir=memory_store_dir(run_path),
+        )
+        if fp is None:
+            return ""
+        return "\n" + render_success_block(fp, budget_chars=budget_chars) + "\n"
+    except Exception:  # noqa: BLE001 - memory is an enhancement, never a blocker
+        logger.debug("prior success block skipped", exc_info=True)
+        return ""
 
 
 def _entrypoint_skeleton(
@@ -3264,6 +3284,7 @@ def _execute_code_generation_impl(
             pkg_hint=(
                 pkg_hint + "\n" + compute_budget + "\n" + extra_guidance
                 + "\n" + _cross_run_contract_rules(run_dir)
+                + _prior_success_block(run_dir, metric)
                 + ("\n" + _dep_evidence if _dep_evidence else "")
             ),
             max_tokens=_code_max_tokens,
@@ -5281,6 +5302,27 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # P-290 / D-290-1: the wrapper's ``finally`` writes the file for DONE and
     # FAILED alike; only the artifact name is recorded here.
     artifacts.append("protocol_profile.json")
+
+    # P-347 U-3: success fingerprint (metadata only) so a later run of the
+    # same project+topic can reuse the contract shape.  Best-effort.
+    try:
+        from researchclaw.memory.lesson_index import memory_store_dir
+        from researchclaw.pipeline.stage_fingerprint import (
+            build_fingerprint,
+            upsert_success_index,
+            write_fingerprint,
+        )
+
+        _fingerprint = build_fingerprint(stage_dir, run_dir, metric=metric)
+        if write_fingerprint(stage_dir, _fingerprint) is not None:
+            # P-347 audit P1: write must anchor at the same root the reader
+            # (_prior_success_block) uses, else cross-run recall silently misses.
+            upsert_success_index(
+                run_dir, _fingerprint, store_dir=memory_store_dir(run_dir)
+            )
+            artifacts.append("stage_fingerprint.json")
+    except Exception:  # noqa: BLE001 - fingerprint must not break the stage
+        logger.warning("stage10 fingerprint write failed", exc_info=True)
 
     return StageResult(
         stage=Stage.CODE_GENERATION,

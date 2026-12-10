@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -102,6 +103,12 @@ class LessonEntry:
     symbol: str = ""
     gate: str = ""
     repair_action: str = ""
+    # P-347 (B-40): cross-run recall fields.  Defaults keep v1 rows readable.
+    project_key: str = ""
+    topic_key: str = ""
+    error_sig: str = ""
+    outcome: str = "unknown"
+    occurrences: int = 1
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -121,6 +128,11 @@ class LessonEntry:
             symbol=str(data.get("symbol", "")),
             gate=str(data.get("gate", "")),
             repair_action=str(data.get("repair_action", "")),
+            project_key=str(data.get("project_key", "")),
+            topic_key=str(data.get("topic_key", "")),
+            error_sig=str(data.get("error_sig", "")),
+            outcome=str(data.get("outcome", "unknown") or "unknown"),
+            occurrences=int(data.get("occurrences", 1) or 1),
         )
 
 
@@ -324,12 +336,211 @@ def record_stage_lesson(
         gate=gate,
         repair_action=repair_action or "auto_repair",
     )
+    _attach_cross_run_keys(entry, Path(run_dir), text)
     try:
         EvolutionStore(Path(run_dir) / "evolution").append(entry)
     except OSError:
         logger.warning("Failed to persist lesson for stage %s", stage_num)
         return None
+    _upsert_lesson_index(Path(run_dir), entry)
     return entry
+
+
+def _attach_cross_run_keys(entry: LessonEntry, run_dir: Path, error_text: str) -> None:
+    """P-347: fill project/topic/error signature on the lesson (best-effort)."""
+    try:
+        from researchclaw.memory.lesson_index import (
+            error_signature,
+            project_key,
+            read_run_topic,
+            topic_key,
+        )
+    except Exception:  # noqa: BLE001 - index is an enhancement, never a blocker
+        return
+    try:
+        entry.project_key = project_key(run_dir.parent)
+        entry.topic_key = topic_key(read_run_topic(run_dir))
+        entry.error_sig = error_signature(error_text)
+    except Exception:  # noqa: BLE001
+        logger.debug("cross-run lesson keys unavailable", exc_info=True)
+
+
+def _upsert_lesson_index(run_dir: Path, entry: LessonEntry) -> None:
+    """P-347: mirror one lesson into the project index (best-effort)."""
+    if not entry.project_key:
+        return
+    try:
+        from researchclaw.memory.lesson_index import LessonRecord, index_for_run
+
+        index = index_for_run(run_dir)
+        if index is None:
+            return
+        merged = index.upsert(
+            LessonRecord(
+                lesson_id="",
+                project_key=entry.project_key,
+                topic_key=entry.topic_key,
+                stage_num=entry.stage_num,
+                gate=entry.gate,
+                error_code=entry.gate,
+                error_sig=entry.error_sig,
+                files=tuple(entry.files),
+                symbol=entry.symbol,
+                repair_action=entry.repair_action,
+                description=entry.description,
+                outcome=entry.outcome,
+                occurrences=entry.occurrences,
+                first_seen=entry.timestamp,
+                last_seen=entry.timestamp,
+                run_ids=(run_dir.name,),
+            )
+        )
+        entry.occurrences = merged.occurrences
+        entry.outcome = merged.outcome
+    except Exception:  # noqa: BLE001 - memory write must not mask the failure
+        logger.debug("lesson index upsert skipped", exc_info=True)
+
+
+def _existing_lesson_sigs(run_dir: Path) -> set[tuple[int, str]]:
+    """Stage/error signatures already present in this run's lessons file."""
+    from researchclaw.memory.lesson_index import error_signature
+
+    path = Path(run_dir) / "evolution" / "lessons.jsonl"
+    sigs: set[tuple[int, str]] = set()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return sigs
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        stage_num = int(data.get("stage_num", 0) or 0)
+        sig = str(data.get("error_sig") or "")
+        if not sig:
+            description = str(data.get("description", ""))
+            prefix = f"Stage {data.get('stage_name', '')} "
+            if description.startswith(prefix) and ": " in description:
+                description = description.split(": ", 1)[1]
+            sig = error_signature(description)
+        sigs.add((stage_num, sig))
+    return sigs
+
+
+def _checkpoint_stage(run_dir: Path) -> int:
+    try:
+        data = json.loads((Path(run_dir) / "checkpoint.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    for key in ("in_progress_stage", "last_completed_stage"):
+        try:
+            value = int(data.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if value:
+            return value
+    return 0
+
+
+def _write_run_summary(
+    run_dir: Path, results: list[object] | None, *, error: str = ""
+) -> None:
+    statuses = [
+        str(getattr(getattr(r, "status", ""), "value", getattr(r, "status", ""))).lower()
+        for r in (results or [])
+    ]
+    if any("failed" in item for item in statuses):
+        final_status = "failed"
+    elif any("paused" in item for item in statuses):
+        final_status = "paused"
+    elif statuses:
+        final_status = "done"
+    else:
+        final_status = "aborted"
+    stages = [int(getattr(r, "stage", 0) or 0) for r in (results or [])]
+    last_stage = max(stages) if stages else _checkpoint_stage(Path(run_dir))
+    lessons_path = Path(run_dir) / "evolution" / "lessons.jsonl"
+    lessons_total = 0
+    try:
+        lessons_total = sum(
+            1 for line in lessons_path.read_text(encoding="utf-8").splitlines() if line.strip()
+        )
+    except OSError:
+        lessons_total = 0
+    payload = {
+        "schema": "run-summary/v1",
+        "final_status": final_status,
+        "last_stage": last_stage,
+        "error": str(error or ""),
+        "lessons_total": lessons_total,
+        "flushed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    target = Path(run_dir) / "evolution" / "run_summary.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def flush_run_lessons(
+    run_dir: Path | str | None,
+    results: list[object] | None,
+    *,
+    error: str = "",
+    recorded: set[tuple[int, str]] | None = None,
+) -> int:
+    """P-347 U-4: idempotent end-of-run lesson flush.
+
+    Failure points already write lessons; this only fills stages that were
+    interrupted before they could.  ``results`` may be a partial list (the
+    runner registers it with ``atexit``), so dedupe is by
+    ``(stage_num, error_signature)`` over the on-disk file.
+    """
+    if run_dir is None:
+        return 0
+    run_path = Path(run_dir)
+    from researchclaw.memory.lesson_index import error_signature
+
+    pending: list[tuple[int, str, str]] = []
+    for result in results or []:
+        status = str(
+            getattr(getattr(result, "status", ""), "value", getattr(result, "status", ""))
+        ).lower()
+        err = getattr(result, "error", None)
+        if "failed" not in status or not err:
+            continue
+        stage_num = int(getattr(result, "stage", 0) or 0)
+        sig = error_signature(str(err))
+        if recorded and (stage_num, sig) in recorded:
+            continue
+        pending.append((stage_num, str(err), sig))
+
+    existing = _existing_lesson_sigs(run_path)
+    added = 0
+    for stage_num, err, sig in pending:
+        if (stage_num, sig) in existing:
+            continue
+        entry = record_stage_lesson(
+            run_path,
+            stage_num=stage_num,
+            status="failed",
+            error=err,
+            repair_action="run_flush",
+        )
+        if entry is not None:
+            added += 1
+            existing.add((stage_num, sig))
+
+    if results or error:
+        _write_run_summary(run_path, results, error=error)
+    return added
 
 
 def _extract_decision_rationale(run_dir: Path) -> str:

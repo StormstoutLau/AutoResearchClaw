@@ -176,6 +176,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     topic = cast(str | None, args.topic)
     output = cast(str | None, args.output)
     from_stage_name = cast(str | None, args.from_stage)
+    restore_snapshot_arg = cast(str | None, getattr(args, "restore_snapshot", None))
     to_stage_name = cast(str | None, getattr(args, "to_stage", None))
     auto_approve = cast(bool, args.auto_approve)
     incremental_experiment = cast(bool, getattr(args, "incremental_experiment", False))
@@ -386,6 +387,31 @@ def cmd_run(args: argparse.Namespace) -> int:
             )
             return 1
 
+    # --- P-347 U-2: optional explicit snapshot restore (non-destructive) ---
+    if restore_snapshot_arg:
+        from researchclaw.pipeline.stage_snapshot import (
+            parse_snapshot_arg,
+            restore_snapshot,
+        )
+
+        try:
+            _r_stage, _r_version = parse_snapshot_arg(restore_snapshot_arg)
+            _r_info = restore_snapshot(run_dir, _r_stage, _r_version)
+            print(
+                f"Restored {_r_stage.name} from snapshot v{_r_version} "
+                f"(was_completed={_r_info.was_completed}, "
+                f"verdict={_r_info.verdict_status or 'n/a'})"
+            )
+        except ValueError as exc:
+            print(
+                f"Error: --restore-snapshot {restore_snapshot_arg}: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        except Exception as exc:  # noqa: BLE001 - restore must fail loudly
+            print(f"Error: snapshot restore failed: {exc}", file=sys.stderr)
+            return 1
+
     # --- Create HITL session and wire to adapters ---
     if hitl_config and hitl_config.enabled:
         try:
@@ -456,6 +482,21 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     print()
 
+    # P-347 U-4: SIGTERM becomes SystemExit so the lesson flush below runs.
+    _memory_mode = str(
+        getattr(getattr(config, "memory", None), "cross_run_lessons", "project_topic")
+    ).lower()
+    if _memory_mode != "off":
+        try:
+            import signal
+
+            def _handle_sigterm(signum, _frame):
+                raise SystemExit(128 + int(signum))
+
+            signal.signal(signal.SIGTERM, _handle_sigterm)
+        except (ImportError, ValueError, OSError):
+            pass
+
     try:
         results = execute_pipeline(
             run_dir=run_dir,
@@ -469,12 +510,29 @@ def cmd_run(args: argparse.Namespace) -> int:
             skip_noncritical=skip_noncritical,
             kb_root=kb_root_path,
         )
+    except (KeyboardInterrupt, SystemExit) as exc:
+        try:
+            from researchclaw.evolution import flush_run_lessons
+
+            flush_run_lessons(run_dir, [], error=f"run interrupted: {exc}")
+        except Exception:  # noqa: BLE001 - interrupted runs still report
+            pass
+        if isinstance(exc, KeyboardInterrupt):
+            print("\nInterrupted.", file=sys.stderr)
+            return 130
+        raise
     except Exception as exc:  # noqa: BLE001
         from researchclaw.pipeline.repro_manifest import CodeVersionMismatch
 
         if isinstance(exc, CodeVersionMismatch):
             print(f"[{run_id}] resume refused: {exc}", file=sys.stderr)
             return 1
+        try:
+            from researchclaw.evolution import flush_run_lessons
+
+            flush_run_lessons(run_dir, [], error=str(exc))
+        except Exception:  # noqa: BLE001
+            pass
         raise
 
     done = sum(1 for r in results if r.status.value == "done")
@@ -2088,6 +2146,15 @@ def build_parser() -> argparse.ArgumentParser:
     _ = run_p.add_argument("--output", "-o", help="Output directory")
     _ = run_p.add_argument(
         "--from-stage", help="Start from a specific stage (e.g. PAPER_OUTLINE)"
+    )
+    _ = run_p.add_argument(
+        "--restore-snapshot",
+        default=None,
+        help=(
+            "Restore a stage snapshot before running, as STAGE_NAME:VERSION "
+            "(e.g. CODE_GENERATION:2); non-destructive, current state is "
+            "snapshotted as pre_restore first"
+        ),
     )
     _ = run_p.add_argument(
         "--to-stage", help="Stop after this stage completes (e.g. EXPERIMENT_DESIGN)"

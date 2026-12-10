@@ -741,6 +741,9 @@ class ExperimentConfig:
     # B-39 M2 (P-340): samples per failed repair round.  1 restores the
     # pre-P-340 single sample; only failing files spend the extra calls.
     stage10_repair_best_of: int = 2
+    # P-347 U-2 (B-40): stage-10 snapshots kept before each re-entry.
+    # 0 disables snapshotting entirely (pre-P-347 behaviour).
+    stage10_snapshot_keep: int = 3
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     docker: DockerSandboxConfig = field(default_factory=DockerSandboxConfig)
     agentic: AgenticConfig = field(default_factory=AgenticConfig)
@@ -860,6 +863,10 @@ class MemoryConfig:
     decay_half_life_days: int = 90
     confidence_threshold: float = 0.3
     inject_at_stages: tuple[int, ...] = (1, 9, 10, 17)
+    # P-347 (B-40): cross-run lesson recall.  ``off`` restores P-346 behavior.
+    cross_run_lessons: str = "project_topic"  # off | project | project_topic
+    recall_limit: int = 5
+    recall_budget_chars: int = 800
 
 
 @dataclass(frozen=True)
@@ -1770,6 +1777,9 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
         stage10_repair_best_of=max(
             1, min(3, _safe_int(data.get("stage10_repair_best_of"), 2)),
         ),
+        stage10_snapshot_keep=max(
+            0, min(10, _safe_int(data.get("stage10_snapshot_keep"), 3)),
+        ),
         sandbox=SandboxConfig(
             python_path=sandbox_data.get("python_path", DEFAULT_PYTHON_PATH),
             gpu_required=bool(sandbox_data.get("gpu_required", False)),
@@ -1998,6 +2008,9 @@ def _parse_memory_config(data: dict[str, Any]) -> MemoryConfig:
     if not data:
         return MemoryConfig()
     stages = data.get("inject_at_stages", (1, 9, 10, 17))
+    mode = str(data.get("cross_run_lessons", "project_topic")).strip().lower()
+    if mode not in ("off", "project", "project_topic"):
+        mode = "project_topic"
     return MemoryConfig(
         enabled=bool(data.get("enabled", True)),
         store_dir=str(data.get("store_dir", ".researchclaw/memory")),
@@ -2006,6 +2019,9 @@ def _parse_memory_config(data: dict[str, Any]) -> MemoryConfig:
         decay_half_life_days=int(data.get("decay_half_life_days", 90)),
         confidence_threshold=float(data.get("confidence_threshold", 0.3)),
         inject_at_stages=tuple(int(s) for s in stages),
+        cross_run_lessons=mode,
+        recall_limit=max(1, min(20, int(data.get("recall_limit", 5)))),
+        recall_budget_chars=max(200, min(4000, int(data.get("recall_budget_chars", 800)))),
     )
 
 

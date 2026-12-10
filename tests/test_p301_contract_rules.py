@@ -63,25 +63,61 @@ class TestCrossRunContractRules:
         assert "get_dataset(config)" in text
         assert "absolute time index" in text
 
-    def test_sibling_lessons_are_summarised(self, tmp_path: Path) -> None:
+    def test_legacy_sibling_lessons_are_not_recalled(self, tmp_path: Path) -> None:
+        """P-347: unindexed legacy rows must not cross the topic boundary."""
         sibling = tmp_path / "g7-baseline-p300"
         (sibling / "evolution").mkdir(parents=True)
         (sibling / "evolution" / "lessons.jsonl").write_text(
             json.dumps({
                 "stage_num": 10,
                 "description": "Stage code_generation failed: probe monitor",
-            }) + "\n" + json.dumps({
-                "stage_num": 12,
-                "description": "ignored",
-            }) + "\n",
-            encoding="utf-8",
+            }) + "\n", encoding="utf-8",
         )
         run_dir = tmp_path / "g7-baseline-p301"
         run_dir.mkdir()
         text = cg._cross_run_contract_rules(run_dir)
-        assert "Recent Stage 10 failures" in text
-        assert "probe monitor" in text
-        assert "ignored" not in text
+        assert "probe monitor" not in text
+        assert "get_dataset(config)" in text
+
+    def test_indexed_sibling_lesson_is_recalled(self, tmp_path: Path) -> None:
+        """P-347: same project+topic index hits still reach the prompt."""
+        from researchclaw.memory.lesson_index import (
+            LessonIndex,
+            LessonRecord,
+            error_signature,
+            lesson_id_for,
+            project_key,
+            topic_key,
+        )
+
+        topic = "Change-point detection F1 score"
+        run_dir = tmp_path / "g7-baseline-p301"
+        run_dir.mkdir()
+        (run_dir / "config.yaml").write_text(
+            f"research:\n  topic: {topic}\n", encoding="utf-8"
+        )
+        project = project_key(tmp_path)
+        key = topic_key(topic)
+        sig = error_signature("ValueError: missing X")
+        idx = LessonIndex(tmp_path / ".researchclaw" / "memory")
+        idx.upsert(LessonRecord(
+            lesson_id=lesson_id_for(project, key, 10, "hard_validation", sig, "X", ("methods.py",)),
+            project_key=project,
+            topic_key=key,
+            stage_num=10,
+            gate="hard_validation",
+            error_code="hard_validation",
+            error_sig=sig,
+            files=("methods.py",),
+            symbol="X",
+            repair_action="auto_repair",
+            description="indexed sibling failure",
+            first_seen="2026-12-10T00:00:00+00:00",
+            last_seen="2026-12-10T00:00:00+00:00",
+            run_ids=("g7-baseline-p300",),
+        ))
+        text = cg._cross_run_contract_rules(run_dir)
+        assert "indexed sibling failure" in text
 
     def test_no_run_dir_returns_empty(self) -> None:
         assert cg._cross_run_contract_rules(None) == ""
