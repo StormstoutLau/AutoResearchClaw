@@ -1,7 +1,7 @@
 ---
 id: arc-cross-run-memory-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-10
 depends: [arc-cross-run-memory-IMPLEMENTATION, arc-cross-run-memory-DESIGN]
@@ -12,6 +12,7 @@ upstream: arc-cross-run-memory-IMPLEMENTATION
 
 > **状态**：Step 10 独立验收审计已执行（2026-12-10），**验收通过**（§10.2）。
 > 批 A + 批 B 全部实施；ADD 审计 41 断言 34 PASS / 7 DEVIATION，P1×1 + P2×2 已修复并补回归。
+> **C-2 已于 2026-12-12 在 B 站 Linux 验证通过**（快照/恢复、索引锁、成功索引根三项 probe PASS）。
 > **基于实施**：[IMPLEMENTATION.md](./IMPLEMENTATION.md) v1.0（Step 6 通过）。
 > **基于设计**：[DESIGN.md](./DESIGN.md) v1.0（Step 4 通过）。
 > **上游调研**：[RESEARCH.md](./RESEARCH.md) v0.1。
@@ -93,7 +94,7 @@ upstream: arc-cross-run-memory-IMPLEMENTATION
 | ID | 环境/对象 | 判据 | 状态 |
 |---|---|---|---|
 | C-1 | Python 3.11（本机） | 定向 + 全量回归可跑 | ✅ 全量 5117 passed / 6 项既有环境失败 / 111 skipped |
-| C-2 | Linux（B 站） | 快照 rename、原子写、索引锁可用 | 待 B 站部署批 ☐ |
+| C-2 | Linux（B 站） | 快照 rename、原子写、索引锁可用 | ✅ 2026-12-12 B 站 probe：`snapshot_restore_linux` / `index_lock_atomic_linux`（4 进程×25 次 upsert → 单行 occurrences=100、无 tmp 残留）/ `success_index_root_linux` 三项 PASS；`run --help` 含 `--restore-snapshot` |
 | C-3 | 零新增第三方依赖 | `pyproject.toml` 无 diff | ✅ 仅 stdlib |
 | C-4 | v1 lessons 向后兼容 | 旧 `lessons.jsonl` 可读、可追加 | ✅ T-9 |
 | C-5 | 开关默认值安全 | `cross_run_lessons=off` 时行为等同 P-346 | ✅ T-23 + `stage10_snapshot_keep=0`（T-24） |
@@ -179,6 +180,7 @@ upstream: arc-cross-run-memory-IMPLEMENTATION
 | `pytest tests -q`（E1，全量） | 全局无回归 | ✅ 5119 passed / 6 failed / 111 skipped；6 项均既有环境失败（Keras×4、Windows shell hook、bash sentinel）；对账 5084→5119(+35：批 A 16 + 批 B 17 + 审计 2) |
 | CLI `run --help`（E1） | API-6 `--restore-snapshot` 注册 | ✅ help 含该 flag |
 | 静态读码（E3） | I-2/I-7/I-8、C1-C7 接线、EH-3、DR-1/2/4/6 | ✅ 召回/成功块仅拼 prompt；evidence/M1/M3 零触碰；写盘全 try/except |
+| B 站 Linux probe（E2，2026-12-12） | C-2 快照 rename / checkpoint 原子写 / 索引锁 / 成功索引根 | ✅ 3/3 PASS（4 进程×25 次并发 upsert → 单行 occurrences=100） |
 | ADD 审计（E4，子代理机械 41 断言 + 主会话裁决） | 全部设计元素 | **34 PASS / 7 DEVIATION / 0 FAIL**；P1×1 + P2×2 已修复并补回归；P3 修文档/登记 DR-9..DR-11 |
 
 **诚实结果列**：ADD 发现 7 项偏差 ≠ 零发现。
@@ -196,18 +198,18 @@ upstream: arc-cross-run-memory-IMPLEMENTATION
 | 不变式 | 8 | 8 | 0 | 0 |
 | 错误处理 | 7 | 7 | 0 | 0 |
 | 性能与成本 | 4 | 4 | 0 | 0 |
-| 兼容性 | 5 | 4 | 0 | 1 |
+| 兼容性 | 5 | 5 | 0 | 0 |
 | TDD | 24 | 24 | 0 | 0 |
 | 文档一致性 | 7 | 7 | 0 | 0 |
-| **总计** | **67** | **66** | **0** | **1** |
+| **总计** | **67** | **67** | **0** | **0** |
 
 > 统计口径（RULE-2）：以上数字只来自 §2–§9 的逐项标记（每行有独立 ✅/待办与证据绑定），
-> 非从 pytest 总数推算。TDD 24 = 计划用例（另 10 追加见 §8 注）。唯一待办 = C-2（Linux/B 站
-> 部署批验证），不阻塞本批代码结论（同 P-342 C-4 先例）。
+> 非从 pytest 总数推算。TDD 24 = 计划用例（另 10 追加见 §8 注）。**67/67 全部通过**；
+> C-2 由 B 站 Linux probe 于 2026-12-12 验证。
 
 ### 10.2 验收决定
 
-- [x] **验收通过**：P1 项 = 0（审计 P1 已修复并补回归）；功能/接口/不变式/错误处理 66 项逐项取证通过；ADD P2 已修复，P3 修文档/登记 DR-9..DR-11；1 项兼容性待办（C-2 B 站 Linux）登记为部署批后续行动
+- [x] **验收通过**：P1 项 = 0（审计 P1 已修复并补回归）；功能/接口/不变式/错误处理逐项取证通过；ADD P2 已修复，P3 修文档/登记 DR-9..DR-11；C-2 已由 B 站 Linux probe（2026-12-12）验证通过，67/67 全绿
 - [ ] **有条件通过**：—
 - [ ] **验收失败**：—
 
@@ -239,4 +241,4 @@ upstream: arc-cross-run-memory-IMPLEMENTATION
 | Step 9 实施（批 B = U-2 + U-3） | 主会话 | 已完成（2026-12-10；17 新例全过，全量 5117 passed） |
 | Step 10 按本表逐项取证 + ADD 审计 | 主会话 | 已完成（2026-12-10；41 断言 34 PASS/7 DEV，P1+P2 修复，验收通过） |
 | 补 P-347 session 5/5 + evidence_digest | 主会话 | 待办（提交前） |
-| B 站 Stage 11 续跑验证（p346 检查点）+ C-2 Linux | 主会话 | 待办 |
+| B 站 Stage 11 续跑验证（p346 检查点）+ C-2 Linux | 主会话 | C-2 已完成（2026-12-12，3/3 probe PASS）；Stage 11 续跑待办 |
