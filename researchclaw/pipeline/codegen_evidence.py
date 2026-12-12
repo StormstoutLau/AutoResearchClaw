@@ -24,7 +24,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from researchclaw.pipeline.metric_contract import validate_metrics
+from researchclaw.pipeline.metric_contract import (
+    is_placeholder_metric,
+    normalize_metric,
+    validate_metrics,
+)
 from researchclaw.pipeline.contract_registry import (
     CONFIG_PARAM_NAMES as _CONFIG_PARAM_NAMES,
     DATASET_PARAM_NAMES as _DATASET_PARAM_NAMES,
@@ -34,6 +38,7 @@ from researchclaw.pipeline.contract_registry import (
     param_role as _param_role,
     parse_signature,
 )
+from researchclaw.pipeline.entrypoint_contract import entrypoint_issues
 from researchclaw.utils.paths import safe_join
 
 logger = logging.getLogger(__name__)
@@ -1211,10 +1216,6 @@ def entrypoint_metric_name(code: str) -> str:
     return ""
 
 
-def normalize_metric(name: str) -> str:
-    return re.sub(r"[\s\-]+", "_", str(name or "").strip().lower())
-
-
 def entrypoint_contract_issues(code: str, metric: str = "") -> list[str]:
     """P-342: entrypoint issues plus the ``METRIC_DEF`` name check.
 
@@ -1223,8 +1224,6 @@ def entrypoint_contract_issues(code: str, metric: str = "") -> list[str]:
     here).  The metric comparison is exact after ``normalize_metric`` — never a
     fuzzy match (P-328 semantics).
     """
-    from researchclaw.pipeline.entrypoint_contract import entrypoint_issues
-
     issues = list(entrypoint_issues(code))
     if not metric:
         return issues
@@ -1300,16 +1299,6 @@ def blueprint_metric(blueprint: Mapping[str, Any] | None) -> str:
     if not isinstance(blueprint, Mapping):
         return ""
     return _find_metric(blueprint)
-
-
-# B-38 M2-A: the config default is a legal token but not a scientific metric.
-# Stage 9 must replace it with a real endpoint before code generation.
-PLACEHOLDER_METRIC = "primary_metric"
-
-
-def is_placeholder_metric(name: str) -> bool:
-    """True when ``name`` is the generic config placeholder."""
-    return normalize_metric(name) == PLACEHOLDER_METRIC
 
 
 def ensure_metric_declaration(

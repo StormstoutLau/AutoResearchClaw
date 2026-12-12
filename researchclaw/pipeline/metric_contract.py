@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -20,6 +21,9 @@ ALLOWED_SOURCES = frozenset(
     {"provider", "structured", "stdout_parsed", "estimate", "fallback", "unknown"}
 )
 EXPECTATION_NAME = "metric_expectation.json"
+# B-38 M2-A: the config default is a legal token but not a scientific metric.
+# Stage 9 must replace it with a real endpoint before code generation.
+PLACEHOLDER_METRIC = "primary_metric"
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,16 @@ class MetricContractResult:
                 {"code": i.code, "detail": i.detail} for i in self.warnings
             ],
         }
+
+
+def normalize_metric(name: str) -> str:
+    """Case/whitespace/hyphen-insensitive key for metric name comparison."""
+    return re.sub(r"[\s\-]+", "_", str(name or "").strip().lower())
+
+
+def is_placeholder_metric(name: str) -> bool:
+    """True when ``name`` is the generic config placeholder."""
+    return normalize_metric(name) == PLACEHOLDER_METRIC
 
 
 def metric_values(metrics: dict[str, Any], metric_key: str) -> list[float]:
