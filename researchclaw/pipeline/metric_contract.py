@@ -9,13 +9,16 @@ provenance, not just the ``METRIC_DEF`` name.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_SOURCES = frozenset(
     {"provider", "structured", "stdout_parsed", "estimate", "fallback", "unknown"}
@@ -61,6 +64,45 @@ def normalize_metric(name: str) -> str:
 def is_placeholder_metric(name: str) -> bool:
     """True when ``name`` is the generic config placeholder."""
     return normalize_metric(name) == PLACEHOLDER_METRIC
+
+
+def plan_metric(exp_plan: str) -> str:
+    """First real metric declared by the Stage 9 plan (B-38 M2-A).
+
+    The config key used to be the only source, so a scenario-specific metric
+    (``auroc_delta``) was replaced by the ``primary_metric`` default before the
+    blueprint was even written.  Reading the plan first keeps generation tied to
+    the experiment that was designed.
+
+    P-348: promoted from ``_code_generation._plan_metric`` so Stage 10 and
+    Stage 12 share one plan parser (no second YAML implementation).
+    """
+    text = str(exp_plan or "").strip()
+    if not text:
+        return ""
+    try:
+        data = yaml.safe_load(text)
+    except Exception:  # noqa: BLE001 - unreadable plan means no plan metric
+        logger.warning("exp_plan is not readable YAML; treating as no metric")
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    raw = data.get("metrics")
+    if isinstance(raw, list):
+        items = list(raw)
+    elif raw is None:
+        items = []
+    else:
+        items = [raw]
+    for item in items:
+        if isinstance(item, dict):
+            name = item.get("name") or item.get("metric") or item.get("key")
+        else:
+            name = item
+        name = str(name or "").strip()
+        if name and not is_placeholder_metric(name):
+            return name
+    return ""
 
 
 def metric_values(metrics: dict[str, Any], metric_key: str) -> list[float]:
@@ -317,3 +359,274 @@ def load_metric_expectation(run_dir: str | Path) -> dict:
     except (OSError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+# ---------------------------------------------------------------------------
+# P-348: Stage 12 contract metric resolution
+# ---------------------------------------------------------------------------
+
+METRIC_SOURCE_NAME = "metric_source.json"
+DECLARATION_NAME = "metric_declaration.json"
+_SUFFIX_WORDS = ("score", "metric", "value")
+_DIRECTION_ALIASES = {
+    "higher": "maximize",
+    "maximize": "maximize",
+    "max": "maximize",
+    "lower": "minimize",
+    "minimize": "minimize",
+    "min": "minimize",
+}
+
+
+@dataclass(frozen=True)
+class MetricResolution:
+    """Outcome of the four-tier contract metric lookup (DESIGN §5.1)."""
+
+    key: str
+    source: str
+    placeholder_seen: bool
+    candidates: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LayerSelection:
+    """Values kept for the selected layer (DESIGN §5.3)."""
+
+    layer: str  # "path" | "mean" | "top" | ""
+    matched_key: str
+    values: tuple[float, ...]
+
+
+def candidate_keys(name: str) -> tuple[str, ...]:
+    """Expand a declared metric name into the spellings results may use.
+
+    ``Change-point detection F1 score`` yields the original name, the
+    ``snake_case`` full form and the short ``f1`` tail.  Empty or
+    symbol-only input yields ``()``.
+    """
+    text = str(name or "").strip()
+    if not text or not re.search(r"[0-9a-zA-Z]", text):
+        return ()
+    candidates: list[str] = []
+
+    def _add(value: str) -> None:
+        value = str(value or "").strip()
+        if value and value not in candidates:
+            candidates.append(value)
+
+    _add(text)
+    _add(normalize_metric(text))
+    tokens = [part for part in re.split(r"[\s\-]+", text) if part]
+    while tokens and tokens[-1].lower() in _SUFFIX_WORDS:
+        tokens.pop()
+    if tokens:
+        _add(re.sub(r"[^0-9a-z]+", "", tokens[-1].lower()))
+    return tuple(candidates)
+
+
+def metric_values_tagged(
+    metrics: Mapping[str, Any], candidates: Sequence[str],
+) -> list[tuple[str, str, float]]:
+    """Collect ``(matched_candidate, layer, value)`` triples.
+
+    Each candidate is matched with the three shapes the generated scripts use
+    (exact, ``<prefix>/<candidate>``, ``<candidate>_mean``); booleans and
+    non-numeric values are skipped.
+    """
+    if not isinstance(metrics, Mapping):
+        return []
+    wanted = [str(item).strip() for item in candidates or () if str(item or "").strip()]
+    tagged: list[tuple[str, str, float]] = []
+    for name, raw in metrics.items():
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        text = str(name)
+        for candidate in wanted:
+            if text == candidate:
+                tagged.append((candidate, "top", float(raw)))
+                break
+            if text.endswith("/" + candidate):
+                tagged.append((candidate, "path", float(raw)))
+                break
+            if text == candidate + "_mean":
+                tagged.append((candidate, "mean", float(raw)))
+                break
+    return tagged
+
+
+def select_layer(tagged: Sequence[tuple[str, str, float]]) -> LayerSelection:
+    """Short-circuit ``path > mean > top`` (DESIGN §5.3, I-3).
+
+    An empty result is a valid selection (``layer=""``) so the caller can
+    decide which failure code applies; this function never raises.
+    """
+    for layer in ("path", "mean", "top"):
+        rows = [(key, value) for key, row_layer, value in tagged if row_layer == layer]
+        if rows:
+            return LayerSelection(layer, rows[0][0], tuple(value for _, value in rows))
+    return LayerSelection("", "", ())
+
+
+def resolve_contract_metric(run_dir: str | Path, config: Any) -> MetricResolution:
+    """Resolve the primary metric: metric_source > plan > expectation > config.
+
+    Every tier requires a non-empty, non-placeholder name.  EH-1/EH-3 unreadable
+    files only log a warning and fall through to the next tier.
+    """
+    root = Path(run_dir)
+    placeholder_seen = False
+
+    def _accept(name: Any, source: str) -> MetricResolution | None:
+        nonlocal placeholder_seen
+        text = str(name or "").strip()
+        if not text:
+            return None
+        if is_placeholder_metric(text):
+            placeholder_seen = True
+            return None
+        return MetricResolution(text, source, placeholder_seen, candidate_keys(text))
+
+    source_path = root / "stage-10" / METRIC_SOURCE_NAME
+    if source_path.is_file():
+        try:
+            data = json.loads(source_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Stage 12: ignoring unreadable %s (%s)", source_path, exc)
+            data = None
+        if isinstance(data, dict):
+            hit = _accept(data.get("metric"), "metric_source")
+            if hit is not None:
+                return hit
+
+    plan_path = root / "stage-09" / "exp_plan.yaml"
+    if plan_path.is_file():
+        try:
+            plan_text = plan_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            logger.warning("Stage 12: ignoring unreadable %s (%s)", plan_path, exc)
+            plan_text = ""
+        hit = _accept(plan_metric(plan_text), "exp_plan")
+        if hit is not None:
+            return hit
+
+    hit = _accept(load_metric_expectation(root).get("metric"), "expectation")
+    if hit is not None:
+        return hit
+
+    experiment = getattr(config, "experiment", None)
+    hit = _accept(getattr(experiment, "metric_key", ""), "config")
+    if hit is not None:
+        return hit
+
+    return MetricResolution("", "missing", placeholder_seen, ())
+
+
+def _normalize_direction(value: Any) -> str:
+    if isinstance(value, bool):
+        return "maximize" if value else "minimize"
+    return _DIRECTION_ALIASES.get(str(value or "").strip().lower(), "")
+
+
+def _blueprint_direction(run_dir: Path) -> str:
+    """``higher_is_better``/``direction`` claimed by the Stage 10 blueprint.
+
+    DESIGN §5.4 gates this tier on ``metric_source.json`` existing: without it
+    Stage 10 never consumed a blueprint, so its direction must not outrank the
+    plan's.
+    """
+    stage_dir = run_dir / "stage-10"
+    if not (stage_dir / METRIC_SOURCE_NAME).is_file():
+        return ""
+    for name in ("blueprint.yaml", "architecture_spec.json"):
+        path = stage_dir / name
+        if not path.is_file():
+            continue
+        try:
+            if path.suffix == ".json":
+                data = json.loads(path.read_text(encoding="utf-8"))
+            else:
+                data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - unreadable blueprint makes no claim
+            continue
+        if isinstance(data, dict):
+            for key in ("higher_is_better", "direction", "metric_direction"):
+                direction = _normalize_direction(data.get(key))
+                if direction:
+                    return direction
+    return ""
+
+
+def _plan_direction(run_dir: Path) -> str:
+    """``direction`` claimed by ``stage-09/exp_plan.yaml``."""
+    path = run_dir / "stage-09" / "exp_plan.yaml"
+    if not path.is_file():
+        return ""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - unreadable plan makes no claim
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    for key in ("higher_is_better", "direction", "metric_direction"):
+        direction = _normalize_direction(data.get(key))
+        if direction:
+            return direction
+    raw = data.get("metrics")
+    items = list(raw) if isinstance(raw, list) else [raw] if raw else []
+    for item in items:
+        if isinstance(item, dict):
+            for key in ("higher_is_better", "direction", "metric_direction"):
+                direction = _normalize_direction(item.get(key))
+                if direction:
+                    return direction
+    return ""
+
+
+def resolve_contract_direction(
+    run_dir: str | Path, config: Any,
+) -> tuple[str, str]:
+    """Resolve ``(direction, source)``: blueprint > plan > expectation > config.
+
+    The config tier is a fallback, so its source is ``config_fallback``
+    (IMPLEMENTATION §11 F-2).  Falling back is recorded in ``logger`` and in
+    ``stage-12/metric_declaration.json`` (DESIGN §5.4, D-348-6).
+    """
+    root = Path(run_dir)
+    candidates = (
+        ("blueprint", _blueprint_direction(root)),
+        ("exp_plan", _plan_direction(root)),
+        ("expectation", _normalize_direction(load_metric_expectation(root).get("direction"))),
+    )
+    for source, direction in candidates:
+        if direction:
+            return direction, source
+
+    experiment = getattr(config, "experiment", None)
+    fallback = _normalize_direction(
+        getattr(experiment, "metric_direction", ""),
+    ) or "minimize"
+    logger.warning(
+        "Stage 12: metric direction falls back to %r (config); no blueprint, "
+        "plan or expectation declared one",
+        fallback,
+    )
+    target = root / "stage-12" / DECLARATION_NAME
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(
+                {
+                    "direction_declaration_missing": "warn",
+                    "direction": fallback,
+                    "source": "config_fallback",
+                    "stage": "12",
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        logger.warning("Stage 12: could not write %s (%s)", target, exc)
+    return fallback, "config_fallback"

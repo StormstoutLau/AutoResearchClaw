@@ -1,7 +1,7 @@
 ---
 id: arc-metric-contract-resolution-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.2
 status: draft
 date: 2026-12-13
 depends: [arc-metric-contract-resolution-DESIGN, arc-metric-contract-resolution-RESEARCH]
@@ -13,7 +13,7 @@ upstream: arc-metric-contract-resolution-DESIGN
 > **Feature**: Stage 12 指标契约解析贯通
 > **批次档位**: T1（运行时契约变更）
 > **Spec 步骤**: Step 5（本文档；Step 6 幻觉抑制审查待执行）
-> **基于设计**: [DESIGN.md](./DESIGN.md) v1.3
+> **基于设计**: [DESIGN.md](./DESIGN.md) v1.5
 > **基于调研**: [RESEARCH.md](./RESEARCH.md) v1.0
 
 ---
@@ -157,8 +157,8 @@ from researchclaw.pipeline.metric_contract import (
 
 ### 3.3 `pipeline/stage_impls/_code_generation.py`（函数迁出 + 调用改名）
 
-- 删除私有 `_plan_metric`（L157-L191），改为 `from researchclaw.pipeline.metric_contract import plan_metric`。
-- 两处调用改名（`_plan_metric(...)` → `plan_metric(...)`）：Stage 10 的 metric 解析点与其在 `metric_source.json` 中的 `plan_metric` 字段来源。
+- 删除私有 `_plan_metric`（原 L157-L191），改为 `from researchclaw.pipeline.metric_contract import plan_metric`。
+- 调用点只有一处（Stage 10 的 metric 解析点 `_plan_metric_name = plan_metric(exp_plan)`）；其结果再写入 `metric_source.json` 的 `plan_metric` 字段（v1.2 按 ADD 审计 P3-3 更正「两处」表述）。
 - `metric_source.json` 的写入结构**逐字不变**（`metric`/`source`/`config_metric`/`plan_metric`/`blueprint_metric` 五字段），Stage 12 第一档直接消费它。
 
 ### 3.4 `pipeline/stage_impls/_execution.py`（Stage 12 出口接线）
@@ -172,13 +172,12 @@ Stage 12 用解析结果替换 config 字面量，并把审计字段写进 `stag
 - 替换点：`_validate_metrics(..., metric_key=config.experiment.metric_key, ...)`（L1002-L1014）。
 - **接线顺序**：
   1. `resolution = resolve_contract_metric(run_dir, config)`；
-  2. `resolution.key == ""` → 失败 `metric_declaration_missing`（EH-6，`detail` 注明 config 值是否为占位符），**不进入** `validate_metrics`；
-  3. `resolution.key` 为占位符（`placeholder_seen` 且最终 key 仍是占位符）→ 失败 `metric_placeholder`（EH-7），**不进入** `validate_metrics`；
-  4. 否则 `candidates = resolution.candidates`，`tagged = metric_values_tagged(effective_metrics, candidates)`，`selection = select_layer(tagged)`；
-  5. `selection.layer == "top"` 且全为 `0.0` 且结果面存在 `n_predictions` → 失败 `metric_top_level_degenerate`（EH-5）；
-  6. `metric_key=resolution.key`，`direction=resolve_contract_direction(...)[0]`，`source=` 沿用既有 `stdout_parsed`/`unknown` 判定（**不改** `ALLOWED_SOURCES`）。
+  2. `resolution.key == ""` → 显式失败，**不进入** `validate_metrics`：链上出现过占位符（`placeholder_seen` 或 config 为占位符）判 `metric_placeholder`（EH-7），否则判 `metric_declaration_missing`（EH-6，`detail` 带 config 值）。二者互斥（v1.1 按 ADD 审计 P2-3 澄清）；
+  3. `candidates = resolution.candidates`，`tagged = metric_values_tagged(effective_metrics, candidates)`；≥2 个不同候选命中且数值集合不同 → 失败 `metric_ambiguous`（EH-2）；数值集合相同则取候选序首个（I-3）；
+  4. `selection = select_layer(tagged)`；`selection.layer == "top"` 且全为 `0.0` 且结果面存在 `n_predictions` → 失败 `metric_top_level_degenerate`（EH-5）；
+  5. `metric_key = selection.matched_key or resolution.key`（**命中候选优先**：蓝图全名无法命中结果短键，见 §11 F-5），`validate_metrics` 的 `metrics` 实参为**选中层的过滤映射**（键形如 `<index>/<matched_candidate>`，以复用既有三形态匹配；无命中时传原结果面），`direction=resolve_contract_direction(...)[0]`，`source=` 沿用既有 `stdout_parsed`/`unknown` 判定（**不改** `ALLOWED_SOURCES`）。
 - **阈值零改动**：`validate_metrics` 内部逻辑逐字不动（DESIGN I-4）。
-- **P-256 独立复算**（L1015-L1032）：`_primary_values` / `_recomputed_values` 两处 `metric_values(...)` 调用改为使用**同一 `resolution.key`**（否则会复现原缺陷：一条按 `f1` 复算、一条按 `primary_metric` 复算）。**判定逻辑与阈值不变**。
+- **P-256 独立复算**：`_primary_values` / `_recomputed_values` 使用**同一 `metric_key`**（命中候选；否则会复现原缺陷：一条按 `f1` 复算、一条按 `primary_metric` 复算），且 stdout 侧**只取选中层**的值——选中层在 stdout 无值时不比对（跨层比较会造出假阳性，v1.2 按 ADD 审计 P2-6 补登）。**判定逻辑与阈值不变**。
 - **审计字段写入方**（DESIGN §10.3 待决 1 的裁决）：由 **Stage 12 出口**在 `_contract.to_dict()` 之后、写盘之前合并写入——因为 `MetricContractResult` 是既有数据类（`ok`/`values`/`failures`/`warnings`），改它会波及 P-247/P-256/P-270 的既有断言。
 
   ```json
@@ -305,14 +304,14 @@ def resolve_contract_direction(run_dir: str | Path, config: Any) -> tuple[str, s
 
 | 错误场景（DESIGN §8） | 异常类型 | 处理代码 | 测试 |
 |------------------------|---------|---------|------|
-| EH-1 `metric_source.json` 损坏 | 无异常，warning + 回退 | `resolve_contract_metric` | `test_p348_metric_contract.py::test_metric_source_broken_falls_back` |
-| EH-2 多候选命中且值不同 | `MetricIssue("metric_ambiguous", ...)` | Stage 12 出口 | `::test_ambiguous_candidates_fail` |
-| EH-3 `exp_plan.yaml` YAML 坏 | 无异常，warning + 回退 | `resolve_contract_metric` | `::test_bad_exp_plan_falls_back` |
-| EH-4 `path` 层全非数值 | `metric_non_finite`（既有码） | `validate_metrics` 既有路径 | `::test_path_layer_non_finite` |
-| EH-5 仅 `top` 且全零 + 有 `n_predictions` | `metric_top_level_degenerate` | Stage 12 出口 | `::test_top_level_degenerate` |
-| EH-6 四档全失败 | `metric_declaration_missing`（含 config 是否占位符） | Stage 12 出口 | `::test_all_sources_missing` |
-| EH-7 占位符成为最终 key | `metric_placeholder` | Stage 12 出口 | `::test_placeholder_rejected` |
-| EH-8 Stage 09 缺声明 | WARN + `stage-09/metric_declaration.json` | `_experiment_design` | `::test_stage09_missing_metric_warns_and_continues` |
+| EH-1 `metric_source.json` 损坏 | 无异常，warning + 回退 | `resolve_contract_metric` | `test_p348_metric_contract.py::test_eh1_broken_metric_source_falls_through` |
+| EH-2 多候选命中且值不同 | `MetricIssue("metric_ambiguous", ...)` | Stage 12 出口 | `::test_t6_ambiguity_is_reported_by_stage12` |
+| EH-3 `exp_plan.yaml` YAML 坏 | 无异常，warning + 回退 | `resolve_contract_metric` | `::test_eh3_broken_exp_plan_falls_through` |
+| EH-4 `path` 层含非有限浮点 | `metric_non_finite`（既有码）；非数值类型视为该层未声明 | `validate_metrics` 既有路径 | 无专用用例（非有限浮点由既有 `test_metric_contract.py` 覆盖；层退避由 T-9..T-11 覆盖） |
+| EH-5 仅 `top` 且全零 + 有 `n_predictions` | `metric_top_level_degenerate` | Stage 12 出口 | `::test_t12_top_level_degenerate_is_rejected` |
+| EH-6 四档全失败且无占位符 | `metric_declaration_missing`（detail 带 config 值） | Stage 12 出口 | `::test_eh6_stage12_reports_declaration_missing` |
+| EH-7 占位符成为最终 key | `metric_placeholder` | Stage 12 出口 | `::test_t15_stage12_rejects_placeholder_key` |
+| EH-8 Stage 09 缺声明 | WARN + `stage-09/metric_declaration.json` | `_experiment_design` | `::test_t15_stage09_records_missing_metric_without_pausing` |
 
 ---
 
@@ -359,7 +358,7 @@ def resolve_contract_direction(run_dir: str | Path, config: Any) -> tuple[str, s
 
 | 模块 | 测试文件 | 测试数（计划） | 覆盖目标 |
 |------|---------|---------------|---------|
-| 解析 / 归一 / 层级 / 方向 | `tests/test_p348_metric_contract.py` | 17（T-1..T-17） | U-1..U-4 + EH-1..EH-8 |
+| 解析 / 归一 / 层级 / 方向 | `tests/test_p348_metric_contract.py` | 29（T-1..T-17 + EH-1/2/3/5/6 + P2-6 复算 + I-3/I-4/I-5 守卫，v1.2 实测） | U-1..U-4 + EH-1..EH-8 |
 | 既有契约 | `tests/test_metric_contract.py` | 既有 | 不得回退（P-247/P-256/P-270） |
 
 ### 8.2 集成测试
@@ -369,8 +368,9 @@ def resolve_contract_direction(run_dir: str | Path, config: Any) -> tuple[str, s
 
 ### 8.3 属性测试（基于不变式）
 
-- **I-5 静态守卫**：断言 `researchclaw/pipeline/metric_contract.py` 源码中**完全不出现** `codegen_evidence`（模块级与函数体内都不允许）——防 import 环与延迟 import 回归。
-- **I-4 静态守卫**：断言 `validate_metrics` 函数体文本未变（对比基线哈希）——防阈值漂移。
+- **I-5 静态守卫**：断言 `researchclaw/pipeline/metric_contract.py` 源码中**完全不出现** `codegen_evidence`（模块级与函数体内都不允许）——防 import 环与延迟 import 回归（`::test_i5_metric_contract_never_imports_codegen_evidence`）。
+- **I-4 静态守卫**：断言 `validate_metrics` / `metric_values` 函数体文本未变（对比基线 sha256）——防阈值漂移（`::test_i4_validate_metrics_body_matches_baseline`，v1.2 落地）。
+- **I-3 确定性守卫**：同一 fixture 连续两次 `select_layer` / `resolve_contract_metric` 结果逐字相等（`::test_i3_selection_is_deterministic`，v1.2 落地）。
 - **导入环守卫**：断言 `python -c "import researchclaw.pipeline.metric_contract, researchclaw.pipeline.codegen_evidence"` 在**两种导入顺序**下均成功——防双向顶层 import 回归。
 
 ---
@@ -427,8 +427,9 @@ def resolve_contract_direction(run_dir: str | Path, config: Any) -> tuple[str, s
 | F-2 | §5.4 方向解析返回 `(str, str)` 未定义第二元素 | 定义为 `source`（`blueprint`/`exp_plan`/`expectation`/`config_fallback`） | 调用方需据此决定是否留痕（DESIGN §5.4 要求兜底留痕） |
 | F-3 | §10.3 待决 1（审计字段写入方） | Stage 12 出口写盘前合并写入 | 改 `MetricContractResult` 会波及 P-247/P-256/P-270 既有断言（I-4） |
 | F-4 | §10.3 待决 2（`plan_metric()` 落点） | `metric_contract.py`（随原语同层） | v1.3 下沉后该文件已是指标名原语的归属；`_code_generation → metric_contract` 保持单向，无需经 `codegen_evidence` 中转 |
+| F-5 | §3.4 原文写「`metric_key=resolution.key`」 | 实际 `metric_key = selection.matched_key or resolution.key`，且 `validate_metrics` 的 `metrics` 实参为**选中层的过滤映射**；P-256 两侧同用该 key | 蓝图全名无法命中结果短键（`metric_values` 三形态均不匹配），且不剔除顶层退化 `0.0` 就无法满足 U-3；`validate_metrics` 本体与阈值仍逐字不动（I-4）。v1.1 按 ADD 审计 P2-5 补登 |
 
-> 四条偏离均为**实施层的必要裁决**，不改变 DESIGN 的决策与不变式；已在 §7.1 / §10.3 留痕。
+> 五条偏离均为**实施层的必要裁决**，不改变 DESIGN 的决策与不变式；已在 §7.1 / §10.3 / 本表留痕。
 > **F-1 已落地并验证**（2026-12-13）：`metric_contract.py` 全文无 `codegen_evidence` 引用；`codegen_evidence.py` 无函数体内 import；两种导入顺序均通过；定向回归 251 passed；派生统计已刷新。
 
 ---

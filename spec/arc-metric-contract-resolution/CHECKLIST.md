@@ -1,7 +1,7 @@
 ---
 id: arc-metric-contract-resolution-CHECKLIST
 type: design
-version: 1.3
+version: 1.5
 status: pending
 date: 2026-12-13
 depends: [arc-metric-contract-resolution-DESIGN]
@@ -11,7 +11,7 @@ upstream: arc-metric-contract-resolution-DESIGN
 # 检查表：Stage 12 指标契约解析贯通（P-348）
 
 > **状态**：Step 7 产出，**全部 `☐` 未实施**；Step 9 实施、Step 10 独立审计后回填。
-> **基于设计**：[DESIGN.md](./DESIGN.md) v1.3（Step 4 独立 pass 已执行：P1 `stage_health` 覆写、D-2 `plan_metric()` 复用两项发现已并入；v1.3 追加「指标名原语下沉、零延迟 import」裁决）。
+> **基于设计**：[DESIGN.md](./DESIGN.md) v1.5（Step 4 独立 pass 已执行：P1 `stage_health` 覆写、D-2 `plan_metric()` 复用两项发现已并入；v1.3 追加「指标名原语下沉、零延迟 import」裁决；v1.4 按 ADD 审计 Tier 2 澄清 EH-4/EH-6 与 W3 写盘点；v1.5 按 Tier 3 对齐 EH-2 措辞与复算同层口径）。
 > **上游取证**：[arc-b-site-stage12-metric-contract-20261212.md](../../docs/arc-b-site-stage12-metric-contract-20261212.md)。
 > **T1 待补**：`RESEARCH.md`、`IMPLEMENTATION.md` 于提交前补齐（见 DESIGN §0 档位说明）。
 

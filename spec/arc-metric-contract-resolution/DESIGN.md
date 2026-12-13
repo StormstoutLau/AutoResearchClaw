@@ -1,7 +1,7 @@
 ---
 id: arc-metric-contract-resolution-DESIGN
 type: design
-version: 1.3
+version: 1.5
 status: verified
 date: 2026-12-13
 depends: []
@@ -93,6 +93,7 @@ results.metrics ──→ metric_values_tagged(candidates) ──→ select_laye
 | R5 | `stage-12/runs/*.json` 的 `metrics` | 读 | 被匹配的结果面 |
 | W1 | `stage-12/metric_contract.json` | 写 | 增 `resolved_key` / `resolved_source` / `layer` / `matched_candidate` / `placeholder_seen` |
 | W2 | `stage-09/metric_declaration.json` | 写 | 缺声明时落 `metric_declaration_missing: warn`（**独立文件**；不写 `stage_health.json`——executor 独占覆写，见 Step 4 发现 1） |
+| W3 | `stage-12/metric_declaration.json` | 写 | 方向四档全缺失时落 config 兜底（§5.4；由 `resolve_contract_direction` 在 Stage 12 出口写出，v1.4 补登记） |
 
 ## 5. 接口定义
 
@@ -182,11 +183,11 @@ Stage 09 出口（**Q1 裁决 = 方案②**）：`exp_plan` 无法给出可用�
 | ID | 触发 | 行为 |
 |---|---|---|
 | EH-1 | `metric_source.json` 缺失/损坏（JSON 坏） | 记 `warning`，回退下一档；不中断 |
-| EH-2 | 归一多候选命中且值不同 | 失败 `metric_ambiguous`，`detail` 列出候选与各自值域 |
+| EH-2 | 归一多候选命中且值不同 | 失败 `metric_ambiguous`，`detail` 列出候选与各自取值集合（v1.5 按 ADD 审计 P3-4 与实现措辞对齐） |
 | EH-3 | `exp_plan.yaml` YAML 解析失败 | 视为「未声明」，回退下一档；记 `warning` |
-| EH-4 | `path` 层存在但全为非数值 | 失败 `metric_non_finite`（沿用既有码） |
+| EH-4 | `path` 层取值含非有限浮点（NaN/Inf） | 失败 `metric_non_finite`（沿用既有码）；**非数值类型**（字符串/布尔）不参与该层，视为该层未声明，按 §5.3 退到下一层或报 `metric_missing`（v1.4 按 ADD 审计澄清） |
 | EH-5 | 仅 `top` 层且全为 `0.0`，同时存在 `n_predictions` | 失败 `metric_top_level_degenerate` |
-| EH-6 | 四档全失败（Stage 12） | 失败 `metric_declaration_missing`，并注明 `config` 值是否为占位符；Stage 09 缺声明**不产生**此码（Q1 裁决，仅 WARN） |
+| EH-6 | 四档全失败（Stage 12）**且链上未出现占位符** | 失败 `metric_declaration_missing`，`detail` 注明 `config` 值；链上出现占位符（最终只能取到占位符）归 EH-7。Stage 09 缺声明**不产生**此码（Q1 裁决，仅 WARN）（v1.4 按 ADD 审计澄清 EH-6/EH-7 触发面） |
 | EH-7 | 占位符最终成为 `key` | 失败 `metric_placeholder`，**不进入** `validate_metrics` |
 
 ## 9. 对实施的输入
@@ -194,7 +195,7 @@ Stage 09 出口（**Q1 裁决 = 方案②**）：`exp_plan` 无法给出可用�
 ### 9.1 工程约束
 
 - 零新增第三方依赖（仅 stdlib + 既有 `yaml`）。
-- 新函数均为纯函数或只读文件，便于单测；除 W1/W2 外无写盘。
+- 新函数均为纯函数或只读文件，便于单测；除 W1/W2/W3 外无写盘。
 - `metric_values` 签名**逐字不动**；候选匹配与层级标注走新函数 `metric_values_tagged`，既有三处调用点语义不变。
 - 测试基线：`tests/test_metric_contract.py` 全绿不得回退（P-247 / P-256 / P-270）。
 
@@ -248,3 +249,25 @@ Stage 09 出口（**Q1 裁决 = 方案②**）：`exp_plan` 无法给出可用�
 | 调用方影响 | — | 无：4 个调用方仍从 `codegen_evidence` 取符号（该模块经模块级 import 持有同名属性） |
 
 > 代码侧已在本次修订中落地（`metric_contract.py` 新增 `PLACEHOLDER_METRIC` / `normalize_metric` / `is_placeholder_metric`，`codegen_evidence.py` 删除同名定义并改为引入）；验收读数见 IMPLEMENTATION §11。
+
+### 10.5 v1.4 修订（2026-12-13，ADD 审计 Tier 2 修复）
+
+来源：[arc-p348-metric-contract-audit-20261213.md](../../docs/arc-p348-metric-contract-audit-20261213.md)（ADD 审计：0 P0 / 1 P1 / 7 P2 / 4 P3）。本次只做**文档澄清与写盘点补登**，不改变任何决策与不变式：
+
+| 项 | v1.3 | v1.4 | 审计项 |
+|---|---|---|---|
+| 写盘点清单 | 只有 W1/W2 | 增 **W3** `stage-12/metric_declaration.json`（§5.4 早已要求，§4.3 漏登） | P2-2 |
+| §9.1 写盘约束 | 「除 W1/W2 外无写盘」 | 「除 W1/W2/**W3** 外无写盘」 | P2-2 |
+| EH-4 | 「`path` 层存在但全为非数值 → `metric_non_finite`」 | 明确**非有限浮点**走 `metric_non_finite`；**非数值类型**视为该层未声明（退层或 `metric_missing`） | P2-1 |
+| EH-6 | 「四档全失败 → `metric_declaration_missing`」 | 增「**且链上未出现占位符**」；占位符归 EH-7（与 CHECKLIST 场景 D 一致） | P2-3 |
+| §5.4 蓝图档 | 「经 `metric_source.json` 存在性判定」 | 措辞不变，代码侧补齐该判定（`_blueprint_direction` 先查 `metric_source.json`） | P2-4 |
+
+### 10.6 v1.5 修订（2026-12-13，ADD 审计 Tier 3 修复）
+
+同一审计报告的 Tier 3：仅措辞对齐与「复算只比对同一层」的口径登记，不改变任何决策与不变式。
+
+| 项 | v1.4 | v1.5 | 审计项 |
+|---|---|---|---|
+| EH-2 `detail` | 「列出候选与各自值域」 | 「列出候选与各自**取值集合**」（与实现 `key=[sorted(values)]` 一致） | P3-4 |
+| §5.4 方向兜底 source | 未定义取值 | 与 IMPLEMENTATION F-2 对齐为 `config_fallback`（代码侧同步） | P3-2 |
+| P-256 复算口径 | 「两侧同一 key」 | 「两侧同一 key **且同一层**；选中层在 stdout 无值时不比对」（避免跨层比较造出假阳性） | P2-6 |

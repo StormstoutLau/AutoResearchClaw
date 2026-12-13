@@ -36,9 +36,16 @@ from researchclaw.pipeline._helpers import (
     _write_stage_meta,
 )
 from researchclaw.pipeline.metric_contract import (
+    LayerSelection,
+    MetricContractResult,
     MetricIssue,
+    is_placeholder_metric,
     load_metric_expectation,
     metric_values,
+    metric_values_tagged,
+    resolve_contract_direction,
+    resolve_contract_metric,
+    select_layer,
     validate_metrics as _validate_metrics,
     write_metric_expectation,
 )
@@ -999,26 +1006,124 @@ def _execute_experiment_run(
                 if isinstance(structured_results.get(_key), dict):
                     _per_condition = structured_results[_key]
                     break
-        _contract = _validate_metrics(
-            effective_metrics or {},
-            metric_key=config.experiment.metric_key,
-            direction=str(getattr(config.experiment, "metric_direction", "") or ""),
-            source="stdout_parsed" if effective_metrics else "unknown",
-            n_eval=(
-                int(_contract_n_eval) if _contract_n_eval is not None else None
-            ),
-            baseline=_contract_baseline,
-            canary=_contract_canary,
-            expected_conditions=_expectation.get("expected_conditions"),
-            per_condition=_per_condition,
-        )
+        _effective = effective_metrics or {}
+        # P-348 (U-1..U-3): the config key used to be the only source, so a
+        # blueprint-declared name never matched the short result keys and the
+        # default placeholder failed as ``metric_missing``.  Resolve through
+        # metric_source > exp_plan > expectation > config, then normalise the
+        # name shapes and keep only the highest layer.
+        _resolution = resolve_contract_metric(run_dir, config)
+        _selection = LayerSelection("", "", ())
+        if not _resolution.key:
+            _config_metric = str(
+                getattr(config.experiment, "metric_key", "") or "",
+            )
+            if _resolution.placeholder_seen or is_placeholder_metric(_config_metric):
+                _contract = MetricContractResult(
+                    False,
+                    [MetricIssue(
+                        "metric_placeholder",
+                        "no real metric declared; config metric_key="
+                        f"{_config_metric!r} is the placeholder",
+                    )],
+                )
+            else:
+                _contract = MetricContractResult(
+                    False,
+                    [MetricIssue(
+                        "metric_declaration_missing",
+                        "no usable metric in metric_source/exp_plan/expectation/config"
+                        f" (config metric_key={_config_metric!r})",
+                    )],
+                )
+            _contract_metrics = {}
+            _metric_key = ""
+        else:
+            _tagged = metric_values_tagged(_effective, _resolution.candidates)
+            _groups: dict[str, set[float]] = {}
+            for _candidate, _layer_name, _value in _tagged:
+                _groups.setdefault(_candidate, set()).add(_value)
+            if len({frozenset(values) for values in _groups.values()}) > 1:
+                # EH-2: two candidates hit with different values — never pick
+                # the first one silently (I-1/I-2).
+                _contract = MetricContractResult(
+                    False,
+                    [MetricIssue(
+                        "metric_ambiguous",
+                        "candidates matched different values: "
+                        + "; ".join(
+                            f"{key}={sorted(values)}"
+                            for key, values in _groups.items()
+                        ),
+                    )],
+                )
+                _contract_metrics = {}
+                _metric_key = ""
+            else:
+                if _groups:
+                    _first = next(
+                        candidate for candidate in _resolution.candidates
+                        if candidate in _groups
+                    )
+                    _tagged = [row for row in _tagged if row[0] == _first]
+                _selection = select_layer(_tagged)
+                _metric_key = _selection.matched_key or _resolution.key
+                # Keep only the selected layer so a degenerate top-level ``0.0``
+                # can never pollute the per-condition values (U-3).
+                _contract_metrics = (
+                    {
+                        f"{index}/{_selection.matched_key}": value
+                        for index, value in enumerate(_selection.values)
+                    }
+                    if _selection.matched_key
+                    else _effective
+                )
+                _direction, _ = resolve_contract_direction(run_dir, config)
+                _contract = _validate_metrics(
+                    _contract_metrics,
+                    metric_key=_metric_key,
+                    direction=_direction,
+                    source="stdout_parsed" if effective_metrics else "unknown",
+                    n_eval=(
+                        int(_contract_n_eval)
+                        if _contract_n_eval is not None else None
+                    ),
+                    baseline=_contract_baseline,
+                    canary=_contract_canary,
+                    expected_conditions=_expectation.get("expected_conditions"),
+                    per_condition=_per_condition,
+                )
+                if (
+                    _selection.layer == "top"
+                    and _selection.values
+                    and all(abs(v) <= 1e-12 for v in _selection.values)
+                    and "n_predictions" in _effective
+                ):
+                    # EH-5: zeroed top-level key next to real per-condition
+                    # results means the evaluation never ran (D-348-5).
+                    _contract.failures.append(MetricIssue(
+                        "metric_top_level_degenerate",
+                        "top-level metric is all zero while n_predictions exists; "
+                        "the evaluation did not run",
+                    ))
+                    _contract.ok = False
         # P-256 (R-253d): independent recomputation from a second parse path.
-        _primary_values = metric_values(
-            effective_metrics or {}, config.experiment.metric_key,
-        )
-        _recomputed_values = metric_values(
-            stdout_metrics, config.experiment.metric_key,
-        )
+        # Both sides use the same resolved key, otherwise the check compares
+        # ``f1`` against the ``primary_metric`` literal again.  Only the layer
+        # the contract validated is cross-checked: a stdout that never printed
+        # that layer gives nothing to compare, and comparing it against another
+        # layer would fabricate a mismatch (ADD audit P2-6).
+        _primary_values = metric_values(_contract_metrics, _metric_key)
+        if _selection.layer:
+            _recomputed_values = [
+                value
+                for _, _layer_name, value in metric_values_tagged(
+                    stdout_metrics or {}, [_metric_key],
+                )
+                if _layer_name == _selection.layer
+            ]
+        else:
+            _recomputed_values = metric_values(stdout_metrics, _metric_key)
         if _primary_values and _recomputed_values:
             _primary_max = max(_primary_values)
             _recomputed_max = max(_recomputed_values)
@@ -1030,8 +1135,16 @@ def _execute_experiment_run(
                     f"stdout={_recomputed_max:.6g}",
                 ))
                 _contract.ok = False
+        _contract_payload = _contract.to_dict()
+        _contract_payload.update({
+            "resolved_key": _resolution.key,
+            "resolved_source": _resolution.source,
+            "layer": _selection.layer,
+            "matched_candidate": _selection.matched_key,
+            "placeholder_seen": _resolution.placeholder_seen,
+        })
         (stage_dir / "metric_contract.json").write_text(
-            json.dumps(_contract.to_dict(), indent=2), encoding="utf-8",
+            json.dumps(_contract_payload, indent=2), encoding="utf-8",
         )
         if not _contract.ok:
             _contract_reason = "; ".join(

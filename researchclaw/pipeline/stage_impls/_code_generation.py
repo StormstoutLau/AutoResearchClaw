@@ -31,13 +31,13 @@ from researchclaw.pipeline.codegen_evidence import (
     evaluate_stage10_evidence,
     file_contract_violations,
     import_resolution_issues,
-    is_placeholder_metric,
     load_blueprint,
     missing_symbols,
     resolve_metric,
     symbol_contract_block,
     write_evidence_report,
 )
+from researchclaw.pipeline.metric_contract import plan_metric
 from researchclaw.pipeline.repair_trace import (
     digest as _repair_digest,
     record as _record_repair_trace,
@@ -152,43 +152,6 @@ def _quarantine_stale(
             ", ".join(moved),
         )
     return moved
-
-
-def _plan_metric(exp_plan: str) -> str:
-    """First real metric declared by the Stage 9 plan (B-38 M2-A).
-
-    The config key used to be the only source, so a scenario-specific metric
-    (``auroc_delta``) was replaced by the ``primary_metric`` default before the
-    blueprint was even written.  Reading the plan first keeps generation tied to
-    the experiment that was designed.
-    """
-    text = str(exp_plan or "").strip()
-    if not text:
-        return ""
-    try:
-        import yaml
-
-        data = yaml.safe_load(text)
-    except Exception:  # noqa: BLE001 - unreadable plan means no plan metric
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    raw = data.get("metrics")
-    if isinstance(raw, list):
-        items = list(raw)
-    elif raw is None:
-        items = []
-    else:
-        items = [raw]
-    for item in items:
-        if isinstance(item, dict):
-            name = item.get("name") or item.get("metric") or item.get("key")
-        else:
-            name = item
-        name = str(name or "").strip()
-        if name and not is_placeholder_metric(name):
-            return name
-    return ""
 
 
 def _experiment_sources(exp_dir: Path, files: dict[str, str]) -> dict[str, str]:
@@ -2708,9 +2671,10 @@ def _execute_code_generation_impl(
 
     exp_plan = _read_prior_artifact(run_dir, "exp_plan.yaml") or ""
     # B-38 M2-A: the plan's metric is the design's real endpoint; the config
-    # key is only the fallback for legacy runs.  Stage 9 pauses when neither
-    # has a real metric, so this branch is a migration path, not a silent pass.
-    _plan_metric_name = _plan_metric(exp_plan)
+    # key is only the fallback for legacy runs.  P-348: Stage 9 records a
+    # warning when neither has a real metric instead of pausing, so this branch
+    # stays a migration path that is visible in the log.
+    _plan_metric_name = plan_metric(exp_plan)
     metric = _plan_metric_name or config.experiment.metric_key
     if _plan_metric_name:
         logger.info(

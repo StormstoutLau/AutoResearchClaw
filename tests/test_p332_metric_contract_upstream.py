@@ -1,4 +1,4 @@
-"""P-332 / B-38 M2-A: upstream metric contract.
+﻿"""P-332 / B-38 M2-A: upstream metric contract.
 
 The p327 failure had a syntactically valid but semantically empty metric
 (``primary_metric``).  Option A requires a real metric before code generation:
@@ -13,7 +13,7 @@ import pytest
 
 from researchclaw.config import ExperimentConfig
 from researchclaw.pipeline.codegen_evidence import ensure_metric_declaration
-from researchclaw.pipeline.stage_impls._code_generation import _plan_metric
+from researchclaw.pipeline.metric_contract import plan_metric
 from researchclaw.pipeline.stage_impls._experiment_design import _metric_contract_gap
 from researchclaw.plan import add_experiment_nodes, build_initial_plan
 
@@ -94,20 +94,20 @@ def test_add_experiment_nodes_uses_declared_metric() -> None:
 
 def test_plan_metric_reads_first_real_metric() -> None:
     yaml_text = "metrics:\n  - auroc\n  - f1\n"
-    assert _plan_metric(yaml_text) == "auroc"
+    assert plan_metric(yaml_text) == "auroc"
 
 
 def test_plan_metric_reads_mapping_shape() -> None:
     yaml_text = "metrics:\n  - name: auroc\n    direction: maximize\n"
-    assert _plan_metric(yaml_text) == "auroc"
+    assert plan_metric(yaml_text) == "auroc"
 
 
 def test_plan_metric_ignores_placeholder() -> None:
-    assert _plan_metric("metrics:\n  - primary_metric\n") == ""
+    assert plan_metric("metrics:\n  - primary_metric\n") == ""
 
 
 def test_plan_metric_handles_bad_yaml() -> None:
-    assert _plan_metric("metrics: [") == ""
+    assert plan_metric("metrics: [") == ""
 
 
 # ---------------------------------------------------------------------------
