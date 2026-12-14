@@ -431,10 +431,11 @@ def _execute_experiment_design(
     # this file already supports (str, dict, list[str], list[dict]).
     _required_any = ("baselines", "proposed_methods", "ablations")
     _normalized = {k: _normalize_plan_field(plan.get(k)) for k in _required_any}
-    # B-38 M2-A: a plan without a real metric must pause here, not hand the
-    # generic `primary_metric` default to code generation.
+    # B-38 M2-A: a plan without a real metric is a gap.  P-348 (Q1 = option 2)
+    # downgraded it from PAUSE to a recorded warning — the design prompt never
+    # asks for a primary metric, so pausing here would strand every future run.
     _metric_gap = _metric_contract_gap(plan)
-    if not any(_normalized.values()) or _metric_gap:
+    if not any(_normalized.values()):
         _missing = [k for k in _required_any if not _normalized[k]]
         if _metric_gap:
             _missing.append("metrics")
@@ -470,6 +471,29 @@ def _execute_experiment_design(
             ),
             evidence_refs=("stage-09/plan_meta.json",),
             decision="schema_deficient",
+        )
+    if _metric_gap:
+        # P-348 (Q1 = option 2): the experiment-design prompt never asks the
+        # model for a primary metric, so pausing here would strand every future
+        # run.  Record the missing declaration in its own file and continue;
+        # the blueprint (Stage 10) or the placeholder gate (Stage 12) decides.
+        # ``stage_health.json`` is written by the executor afterwards and would
+        # erase this entry, hence the dedicated file.
+        (stage_dir / "metric_declaration.json").write_text(
+            json.dumps(
+                {
+                    "metric_declaration_missing": "warn",
+                    "gap": _metric_gap,
+                    "detail": "experiment plan declares no real metric",
+                    "stage": "09",
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        logger.warning(
+            "Stage 9: %s — recorded metric_declaration.json and continuing",
+            _metric_gap,
         )
     # ── BA: BenchmarkAgent — intelligent dataset/baseline selection ──────
     _benchmark_plan = None
