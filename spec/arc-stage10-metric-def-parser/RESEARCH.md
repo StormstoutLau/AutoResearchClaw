@@ -1,9 +1,9 @@
 ---
 id: arc-stage10-metric-def-parser-RESEARCH
 type: design
-version: 1.0
+version: 1.1
 status: verified
-date: 2026-12-09
+date: 2026-12-15
 depends: [arc-stage10-last-good-entrypoint, arc-stage10-metric-contract-upstream]
 upstream: arc-master-roadmap
 ---
@@ -122,10 +122,10 @@ p340 的 6 次入口拒绝（21:33–13:12 区间）同一文案；P-341 R-4 当
 
 ### 5.1 建议的两级验证
 
-| 级别 | 内容 | 耗时 |
-|---|---|---|
-| **Tier 1（先做）** | 热修部署后，在 B 站直接用 `entrypoint_last_good.py` 跑 `entrypoint_contract_issues(..., 全名)`（应 `[]`），再跑 `_ensure_entrypoint(llm=None)`（应原样返回）；这是确定性验证，不消耗 LLM | 1–2 分钟 |
-| **Tier 2** | 完整 Stage 10 重跑 `g7-baseline-p343`，确认端到端通过入口与 evidence | 1.5–2 h |
+| 级别 | 内容 | 耗时 | 状态 |
+|---|---|---|---|
+| **Tier 1（先做）** | 热修部署后，在 B 站直接用 `entrypoint_last_good.py` 跑 `entrypoint_contract_issues(..., 全名)`（应 `[]`），再跑 `_ensure_entrypoint(llm=None)`（应原样返回）；这是确定性验证，不消耗 LLM | 1–2 分钟 | ✅ 已通过 |
+| **Tier 2** | 完整 Stage 10 重跑 `g7-baseline-p343`，确认端到端通过入口与 evidence | 1.5–2 h | ✅ 已通过（2026-12-15，C 站；见 §8） |
 
 ## 6. 外部参考
 
@@ -180,7 +180,43 @@ _METRIC_DEF_RE = re.compile(r"METRIC_DEF:\s*([^|\n;]+)")
 | 本地 P-3xx | **282 passed**（含 P-343 6 例与 P-328 修正） |
 | B 站部署 | 备份 `AutoResearchClaw-main.bak-p343-20261209-231305`；`PARSER 'Change-point detection F1 score'` |
 | **Tier 1**（真实快照 `entrypoint_last_good.py`） | `PARSED='Change-point detection F1 score'`、`ISSUES=[]`、`_ensure_entrypoint` 原样返回、`TIER1_OK` |
-| Tier 2（端到端重跑） | 待执行（`g7-baseline-p343`） |
+| Tier 2（端到端重跑） | ✅ **已通过**（2026-12-15，C 站，第三次尝试；见 §8） |
 
 **停机记录**：`g7-baseline-p342` 于 2026-12-09 23:1x 停止（tmux `p342-stage10` 会话已关闭），
 run 目录与 stage-10 现场完整保留。
+
+## 8. Tier 2 验证记录（2026-12-15，C 站）
+
+**现场**：C 站（`seaviv`）run `~/arc-runs/g7-baseline-p343`；模型 `halogen-qwen3.8-flash-next`（halogen 0.20.7，`127.0.0.1:8080`）；源码 `~/arc-p348-src`。
+
+**实验性偏离**（仅部署机，未改仓库）：
+
+| 项 | 值 | 原因 |
+|---|---|---|
+| `thinking_core_max_tokens` | 2048 → **4096** | 前两次尝试的 monitor 生成质量不足 |
+| `PROBE_REPAIR_ROUNDS` | 3 → **5**（部署源码改动） | 前次 attempt 在 3 轮用尽后仍剩一个恒值 monitor |
+| pylint | **4.1.5**（与 B 站同版） | 原 C 站缺 pylint，静态门禁被降级 |
+| `code_version` | `0.5.0+ae30a689`（manifest 已对齐，`patched_for` 留痕） | `_code_generation.py` 字节变化 |
+
+**三次尝试**：
+
+| 尝试 | 耗时 | 结果 |
+|---|---|---|
+| 1 | 1769.1 s | `evaluate.py` 空抽取（模型输出无代码）——与目标缺陷无关 |
+| 2 | 5678.9 s | 集成 probe 失败：两个 monitor `score()` 恒值（std=0）——与目标缺陷无关 |
+| 3 | **3746.2 s** | **PASS** |
+
+**第三次读数**：
+
+| 项 | 值 |
+|---|---|
+| verdict | `status=done` / `verdict=pass` / `exit_class=ok` / `decision=proceed` |
+| gates | **6/6 pass**：alignment、metric_scan、smoke、probe、entrypoint、evidence |
+| 入口证据 | `entrypoint_last_good.py` L112 `METRIC_DEF: Change-point detection F1 score`（全名未被截断）；entrypoint gate pass |
+| probe | 日志无 `monitor_constant` 记录 |
+| 静态门禁 | `static gate found 28 issue(s) in 1 file(s)`（pylint 实际执行） |
+| 资源 | tokens 47,878,352；attempts 29；repair rounds 18 |
+
+**经验机制生效核对**：同 run overlay 1,360 字符（首条为上一次 monitor 恒值教训）；跨 run 召回 stage 10 命中 3 条（先播种 B 站 72 条历史 lesson 到 `~/arc-runs/.researchclaw/memory`）。
+
+**结论**：`METRIC_DEF` 多词指标名解析缺陷在真实端到端重跑中**未复现**，入口契约按全名通过；Tier 2 闭环。证据保留：`p343-tier2-retry2.log/stdout`、`stage-10.bak-tier2-attempt1/2`、`deploy_manifest.bak-attempt3-pre.json`。
