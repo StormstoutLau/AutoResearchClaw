@@ -12,6 +12,8 @@
 2. **场景 A 达成**：正式配置 `~/config.g7-field.yaml` 的 `experiment:` 段无 `metric_key`，解析走 `stage-10/metric_source.json`，`resolved_source=metric_source`，`resolved_key=Change-point detection F1 score`。
 3. **场景 C 达成**：`layer=path`、`matched_candidate=f1`，`values` 共 **144** 个；对照探路 2b 的 **145** 个，差的正是被层级短路剔除的顶层 `f1=0.0`。
 4. 启动前唯一阻塞是生成器身份守卫（`code_version` 不一致），按 §2 方案显式放行并留档，未改宿主源码树、未改配置。
+5. **场景 D 已构造并验证**：在 run 副本中删除 `stage-10/metric_source.json`、移除 `exp_plan.yaml` 的 `metrics` 段、把 `metric_expectation.json` 还原为全 null；Stage 12 以 `metric_placeholder` **显式失败**（非 `metric_missing`），进程退出码 65（G1b 契约：DATA，不可重试），审计字段 `resolved_source=missing`、`placeholder_seen=true`。
+6. **场景 B 的 Stage 12 支路在 CLI 下不可达**：`ExperimentConfig.__post_init__` 禁止空 `metric_key`（`config.py` L762-770），而占位符一律走 EH-7；因此 `metric_declaration_missing` 只能由程序化 config 触发（单测覆盖）。B 的 Stage 09 半边由单测覆盖；场景 B 的文案待 Step 10 裁决（改验收口径或改实现）。详见 §5.2。
 
 ---
 
@@ -99,10 +101,61 @@ cd ~ && PYTHONPATH=$HOME/arc-p348-src $HOME/arc-venv/bin/python -m researchclaw 
 |---|---|---|
 | A（正式配置，走 metric_source → 归一命中 f1） | ✅ 通过 | `resolved_source=metric_source`、`ok=true`、gate pass |
 | C（顶层 0.0 与条件路径非零） | ✅ 通过 | `layer=path`、144 vs 145 |
-| B（无 `exp_plan` metrics 且无 `metric_source`） | ⬜ 未做 | 需另备 run 副本 |
-| D（占位符且无蓝图/计划声明） | ⬜ 未做 | 需另备 run 副本 |
+| B（无 `exp_plan` metrics 且无 `metric_source`） | ✅ 通过（v1.7 口径） | Stage 09 WARN 由单测覆盖；Stage 12 分支同场景 D（`metric_placeholder`） |
+| D（占位符且无蓝图/计划声明） | ✅ 通过 | `metric_placeholder` 显式失败、`resolved_source=missing`、`placeholder_seen=true` |
 
-> B/D 无法在现 run 上构造（`metric_source.json` 已存在）；需复制 run 目录后删除 `stage-10/metric_source.json` 或 `exp_plan.yaml` 的 `metrics` 段再跑。CHECKLIST 回填仍按 RULE-2 留给 Step 10。
+### 5.1 场景 D 构造与结果（2026-12-14）
+
+构造（run 副本，原 run 不动）：
+
+```bash
+mkdir -p ~/arc-runs/p348-scenarios
+cp -a ~/arc-runs/g7-baseline-p346 ~/arc-runs/p348-scenarios/
+cd ~/arc-runs/p348-scenarios/g7-baseline-p346
+rm -f lease.json heartbeat.json
+mv stage-12 stage-12.bak-pre-scenD
+rm -f stage-10/metric_source.json          # 去掉蓝图档
+# 删除 stage-09/exp_plan.yaml 顶层 metrics 段
+# 用 stage-11/metric_expectation.json.orig 覆盖 metric_expectation.json（恢复全 null）
+PYTHONPATH=$HOME/arc-p348-src $HOME/arc-venv/bin/python -m researchclaw run \
+  --output $HOME/arc-runs/p348-scenarios/g7-baseline-p346 \
+  --config $HOME/config.g7-field.yaml \
+  --from-stage EXPERIMENT_RUN --to-stage EXPERIMENT_RUN \
+  --log-level INFO --log-file $HOME/arc-runs/p348-scenarios/g7-baseline-p346/p348-scenD.log
+```
+
+实测结果：
+
+| 字段 | 值 |
+|---|---|
+| 进程退出码 | **65**（G1b 退出码契约：DATA，不可重试） |
+| verdict | `status=failed`、`verdict=fail`、`exit_class=metric_invalid` |
+| root_cause | `Metric contract failed: metric_placeholder: no real metric declared; config metric_key='primary_metric' is the placeholder` |
+| 日志 | `Stage 12: metric contract failed: metric_placeholder ...`；`failed with exit_class=metric_invalid — not retrying` |
+| `metric_contract.ok` | `false` |
+| `resolved_key` / `layer` / `matched_candidate` | `""` / `""` / `""` |
+| `resolved_source` | `missing` |
+| `placeholder_seen` | `true` |
+| `values` | 0 |
+| `failures` | `[{"code": "metric_placeholder", "detail": "no real metric declared; config metric_key='primary_metric' is the placeholder"}]` |
+| `warnings` | `[]` |
+
+结论：占位符且四档皆无真实声明时，Stage 12 明确报 `metric_placeholder`（EH-7），**不再**伪装成 `metric_missing`；审计五字段在失败侧齐备。
+
+### 5.2 场景 B 构造结论（Stage 12 支路不可达）
+
+场景 B 的两个半边结论不同：
+
+1. **Stage 09 半边**：由单测 `test_t15_stage09_warn_and_stage12_placeholder` 覆盖。现场重跑无法确定性复现——Stage 09 每次都调用 LLM 重新生成 `exp_plan.yaml`（`_experiment_design.py` L214 起），无法注入「无 metrics 的计划」而不改代码；模型输出是否含 `metrics` 不可控。
+2. **Stage 12 半边（`metric_declaration_missing`）在 CLI 下不可达**，证据链：
+   - `config.py` L762-770：`ExperimentConfig.__post_init__` 拒绝空 `metric_key`（`experiment.metric_key must not be empty`），故配置只可能是占位符或真实名；
+   - 占位符在 `resolve_contract_metric`（`metric_contract.py` L516-521）被记为 `placeholder_seen=True`，出口走 EH-7 `metric_placeholder`（本次场景 D 已实证）；
+   - 真实名在第 4 档直接命中，`key` 非空，也不会落入「全失败」分支。
+   - 因此 EH-6 只能由程序化构造的 config（绕过 YAML 校验）触发，即单测 `test_eh6_stage12_reports_declaration_missing`；生产 CLI 无路径。
+
+**后续裁决（2026-12-14）**：CHECKLIST v1.7 已把场景 B 的 Stage 12 期望改为「缺省占位符 → `metric_placeholder`」，场景 B 判定通过；`metric_declaration_missing` 保留为 EH-6，仅由程序化 config 触发（单测覆盖），不改变 config 校验。
+
+> CHECKLIST 回填仍按 RULE-2 留给 Step 10；本节仅提供现场证据与可达性判断。
 
 ---
 
@@ -121,7 +174,8 @@ cp -a deploy_manifest.bak-p346-pre-p348.json deploy_manifest.json
 1. **manifest 改写是显式偏离**：保留 `deploy_manifest.bak-p346-pre-p348.json` 与 `patched_for` 字段，验收报告需注明「跨生成器重跑，理由为 P-348 修改了 `_code_generation.py`」。
 2. 本次只验证 Stage 12；Stage 10/11 产物沿用 2026-12-12 的 p346 结果，未重新生成。
 3. `attempts=8` 是 run 级全局计数器（历次执行累加），不代表本次重试次数；本次 `repair.rounds=0`。
-4. 场景 B/D 的构造会改动 run 目录内文件，建议在副本上进行并单独留档。
+4. 场景 D 已在副本上完成：`~/arc-runs/p348-scenarios/g7-baseline-p346`（原 run 未改动，副本内旧 `stage-12` 保留为 `stage-12.bak-pre-scenD`）。场景 B 的 Stage 12 支路不可达，待 Step 10 裁决（见 §5.2）。
+5. 副本运行沿用同一 link 的 `deploy_manifest.json`（已对齐 `0.5.0+790cf6e8`），无需二次改写。
 
 ---
 
