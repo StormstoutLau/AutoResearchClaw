@@ -1192,6 +1192,176 @@ def _apply_drift_guard(
     )
 
 
+_IDENT_REVIEW_NAME = "identifiability_review.json"
+_IDENT_REVIEW_STATE = "identifiability_review_state.json"
+_IDENT_ATTRIBUTION_LEVELS = ("A", "B", "C", "D", "E")
+# F-4（P-371）：只有这些 deficiency 类型意味着「本次结果无法判定」，才值得
+# 让人工写一份可识别性复核。质量类缺陷（种子不足、超参、崩溃、超时…）不在此列。
+_IDENT_TRIGGER_DEFICIENCIES = frozenset({
+    "unidentifiable",       # U-4 新增：声明明确缺 controls / baselines / 真值
+    "no_conditions",        # 没有任何条件跑完 ⇒ 无结果可判
+    "no_baseline",          # 缺基线 ⇒ 改进量无意义
+    "identical_conditions",  # 条件间无差异 ⇒ 无法归因
+    "synthetic_data",       # 仅拿到合成兜底数据 ⇒ 结论不成立
+})
+
+
+def _review_complete(review: object) -> tuple[bool, str]:
+    """复核记录是否齐备：确认位 + A..E 归因 + ≥1 证据锚点。"""
+    if not isinstance(review, dict) or not review:
+        return False, "identifiability review missing"
+    if review.get("confirmed") is not True:
+        return False, "identifiability review not confirmed"
+    attribution = str(review.get("attribution") or "").strip().upper()
+    if attribution not in _IDENT_ATTRIBUTION_LEVELS:
+        return False, "identifiability review attribution must be one of A..E"
+    evidence = review.get("evidence")
+    anchors = [item for item in evidence if str(item).strip()] if isinstance(evidence, list) else []
+    if not anchors:
+        return False, "identifiability review needs at least one evidence anchor"
+    return True, ""
+
+
+def _review_template(draft: dict, triggers: list[str]) -> dict:
+    """给 reviewer 的待填模板——草稿只读，归因留空（不代填，Q-5）。"""
+    return {
+        "confirmed": False,
+        "attribution": "",
+        "attribution_levels": list(_IDENT_ATTRIBUTION_LEVELS),
+        "attribution_legend": (
+            "A machine error / B design bias / C parameters / D data / "
+            "E unidentifiable"
+        ),
+        "evidence": [],
+        "reviewer": "",
+        "reviewer_model": "",
+        "triggers": triggers,
+        "draft": draft,
+        "instructions": (
+            "Fill attribution (A..E) with evidence anchors, set confirmed=true, "
+            "then resume. Until this review exists, a null result is NOT a "
+            "falsified idea."
+        ),
+    }
+
+
+def _identifiability_review_gate(run_dir: Path, stage_dir: Path) -> StageResult | None:
+    """B-42 U-5：Stage 15 的复核前置。
+
+    触发范围按评审 F-4 收窄：草稿含 ``unidentifiable`` 标记、或 ``deficiencies``
+    非空、或 PaperMode ∈ {negative_result, preliminary_study}。**全绿草稿不暂停**
+    ——否则每条 run 都要人工复核，成本不可接受。
+
+    复核记录载体（D-3 裁决）= 独立文件 ``identifiability_review.json``：
+    ``stage_verdict`` 属 Stage 18/20 的论文判审语义，混用会让两套结论互相覆盖。
+    记录须含 ``confirmed: true`` + ``attribution`` ∈ A..E + 非空 ``evidence``；
+    未齐备一律 PAUSED，因此未复核无法进入 Stage 16。
+
+    不做：不自动生成归因结论（Q-5 明确否决全自动），也不提供绕过开关。
+    """
+    diagnosis_path = run_dir / "experiment_diagnosis.json"
+    if not diagnosis_path.is_file():
+        # F-2（P-371）：agent-mode 沙箱按设计跳过 Stage 14 诊断，因此这里没有
+        # 输入。跳过是预期行为，但必须留痕——否则运维无法判断本门是「放行」
+        # 还是「从未生效」。
+        logger.info(
+            "Stage 15: identifiability review skipped — no experiment_diagnosis.json "
+            "(agent-mode sandboxes skip Stage 14 diagnosis by design)",
+        )
+        return None
+    try:
+        payload = json.loads(diagnosis_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        logger.warning(
+            "Stage 15: identifiability review skipped — experiment_diagnosis.json "
+            "is unreadable: %s",
+            exc,
+        )
+        return None
+    if not isinstance(payload, dict):
+        logger.warning(
+            "Stage 15: identifiability review skipped — experiment_diagnosis.json "
+            "is not an object",
+        )
+        return None
+
+    diagnosis = payload.get("diagnosis")
+    diagnosis = diagnosis if isinstance(diagnosis, dict) else {}
+    draft = diagnosis.get("identifiability_draft")
+    draft = draft if isinstance(draft, dict) else {}
+    deficiencies = diagnosis.get("deficiencies")
+    deficiencies = deficiencies if isinstance(deficiencies, list) else []
+    quality = payload.get("quality_assessment")
+    mode = str((quality if isinstance(quality, dict) else {}).get("mode") or "")
+
+    triggers: list[str] = []
+    # F-4（P-371）：触发面从「任意 deficiency」收窄到**可识别性相关**的类型。
+    # 用 `INSUFFICIENT_SEEDS`（severity=minor）这类质量缺陷去要人工写一份
+    # identifiability_review.json 属于过度拦截，与项目防 strand 取向冲突。
+    for item in deficiencies:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "")
+        if kind in _IDENT_TRIGGER_DEFICIENCIES:
+            triggers.append(f"deficiency={kind}")
+    # 声明已给且明确缺项 ⇒ 也属可识别性问题（覆盖 U-4 未及记 deficiency 的情形）
+    if str(draft.get("status") or "") == "declared" and any(
+        draft.get(field) is False
+        for field in ("controls_present", "baselines_present", "ground_truth_defined")
+    ):
+        triggers.append("draft_gap")
+    if mode in ("negative_result", "preliminary_study"):
+        triggers.append(f"paper_mode={mode}")
+    if not triggers:
+        return None
+
+    review_path = run_dir / _IDENT_REVIEW_NAME
+    review: object = {}
+    if review_path.is_file():
+        try:
+            review = json.loads(review_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            review = {}
+    ok, reason = _review_complete(review)
+
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    safe_join(stage_dir, _IDENT_REVIEW_STATE).write_text(
+        json.dumps(
+            {
+                "required": not ok,
+                "triggers": triggers,
+                "reason": reason,
+                "review": review if isinstance(review, dict) else {},
+                "draft": draft,
+                "checked": _utcnow_iso(),
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    if ok:
+        logger.info("Stage 15: identifiability review present (%s)", ", ".join(triggers))
+        return None
+    if not review_path.is_file():
+        safe_join(run_dir, _IDENT_REVIEW_NAME).write_text(
+            json.dumps(_review_template(draft, triggers), indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    logger.warning(
+        "Stage 15: paused for identifiability review (%s): %s",
+        ", ".join(triggers), reason,
+    )
+    return StageResult(
+        stage=Stage.RESEARCH_DECISION,
+        status=StageStatus.PAUSED,
+        artifacts=(_IDENT_REVIEW_STATE,),
+        error=reason,
+        evidence_refs=(f"stage-15/{_IDENT_REVIEW_STATE}",),
+        decision="awaiting_identifiability_review",
+    )
+
+
 def _agent_requirements_decision(
     *,
     stage_dir: Path,
@@ -1309,6 +1479,13 @@ def _execute_research_decision(
     llm: LLMClient | None = None,
     prompts: PromptManager | None = None,
 ) -> StageResult:
+    # B-42 U-5: identifiability review is a precondition for *any* decision, so
+    # it runs before the agent-mode gate as well.  An unidentifiable run must not
+    # reach Stage 16 with an automatic PROCEED (Q-5: no full automation).
+    _ident_pause = _identifiability_review_gate(run_dir, stage_dir)
+    if _ident_pause is not None:
+        return _ident_pause
+
     # ----------------------------------------------------------------------
     # Agent-mode requirements gate (collider_agent / biology_agent / stat_agent).
     # When the manifest declares a `requirements:` list, audit the run via

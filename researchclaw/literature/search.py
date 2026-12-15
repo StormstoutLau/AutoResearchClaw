@@ -253,14 +253,29 @@ def search_papers_multi_query(
     openalex_email: str = "",
     openalex_api_key: str = "",
     inter_query_delay: float = 1.5,
+    deadline_s: float | None = None,
 ) -> list[Paper]:
     """Run multiple queries and return deduplicated union.
 
     Adds a delay between queries to respect rate limits.
+
+    ``deadline_s`` is a wall-clock budget for the whole loop (0/None = no
+    budget): once it is spent the remaining queries are skipped and whatever
+    was retrieved is returned.  This bounds the cost a flaky source can impose
+    on a stage — a single S2 429 chain otherwise costs tens of seconds per
+    query (P-369).
     """
     all_papers: list[Paper] = []
+    started = time.monotonic()
 
     for i, q in enumerate(queries):
+        if deadline_s and time.monotonic() - started >= deadline_s:
+            logger.warning(
+                "Search budget %.1fs exhausted after %d/%d queries; "
+                "returning %d paper(s)",
+                deadline_s, i, len(queries), len(all_papers),
+            )
+            break
         if i > 0:
             time.sleep(inter_query_delay)
         results = search_papers(

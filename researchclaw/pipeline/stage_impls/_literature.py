@@ -453,6 +453,10 @@ def _execute_literature_collect(
             openalex_email=literature_config.openalex_email,
             openalex_api_key=openalex_api_key,
             inter_query_delay=literature_config.inter_query_delay_sec,
+            # F-6（P-371）：主检索的墙钟预算独立于 novelty 的 20 s。默认 0
+            # （不限），因为主检索本就按查询数 × 每查询上限收敛，硬套小预算
+            # 会砍召回。
+            deadline_s=literature_config.collect_deadline_s,
         )
         if papers:
             real_search_succeeded = True

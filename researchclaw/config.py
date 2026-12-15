@@ -328,6 +328,15 @@ class LiteratureSearchConfig:
     sources: tuple[str, ...] = ("openalex", "semantic_scholar", "arxiv")
     max_results_per_query: int = 40
     inter_query_delay_sec: float = 1.5
+    # P-369: wall-clock budget for a multi-query search (0 disables).  Without
+    # it a novelty check inherits S2's 429 retries/back-off and the breaker
+    # cooldown (120 s → 600 s), so stage runtime becomes unpredictable.
+    search_deadline_s: float = 20.0
+    # P-371 (F-6): budget for the Stage 04 *primary* collection.  Default 0 =
+    # no budget: primary collection legitimately fans out over expanded queries
+    # and is already bounded by max_results_per_query, so forcing the novelty
+    # budget here would cut recall (a quality regression, not a fix).
+    collect_deadline_s: float = 0.0
     openalex_email: str = "researchclaw@users.noreply.github.com"
     openalex_api_key: str = ""
     openalex_api_key_env: str = "OPENALEX_API_KEY"
@@ -744,6 +753,16 @@ class ExperimentConfig:
     # P-347 U-2 (B-40): stage-10 snapshots kept before each re-entry.
     # 0 disables snapshotting entirely (pre-P-347 behaviour).
     stage10_snapshot_keep: int = 3
+    # B-35 P1 (P-358): inject matched domain skills into Stage 10 generation
+    # prompts.  Empty overlay leaves the prompt byte-identical, so disabling
+    # this restores pre-P-358 behaviour exactly.
+    stage10_skills_overlay: bool = True
+    # Hard character cap on the injected overlay; 0 disables truncation.
+    stage10_skills_max_chars: int = 1200
+    # B-42 U-1 (P-363): Stage 9 refuses a plan with no control / baseline /
+    # ground truth (exit_class=unidentifiable).  Disable only to unblock a
+    # legacy run whose plan predates the prompt change.
+    identifiability_gate: bool = True
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     docker: DockerSandboxConfig = field(default_factory=DockerSandboxConfig)
     agentic: AgenticConfig = field(default_factory=AgenticConfig)
@@ -1667,6 +1686,20 @@ def _parse_literature_search_config(data: dict[str, Any]) -> LiteratureSearchCon
         s2_api_key_env=str(
             data.get("s2_api_key_env", LiteratureSearchConfig.s2_api_key_env)
         ),
+        search_deadline_s=max(
+            0.0,
+            _safe_float(
+                data.get("search_deadline_s"),
+                LiteratureSearchConfig.search_deadline_s,
+            ),
+        ),
+        collect_deadline_s=max(
+            0.0,
+            _safe_float(
+                data.get("collect_deadline_s"),
+                LiteratureSearchConfig.collect_deadline_s,
+            ),
+        ),
     )
 
 
@@ -1780,6 +1813,11 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
         stage10_snapshot_keep=max(
             0, min(10, _safe_int(data.get("stage10_snapshot_keep"), 3)),
         ),
+        stage10_skills_overlay=bool(data.get("stage10_skills_overlay", True)),
+        stage10_skills_max_chars=max(
+            0, min(8000, _safe_int(data.get("stage10_skills_max_chars"), 1200)),
+        ),
+        identifiability_gate=bool(data.get("identifiability_gate", True)),
         sandbox=SandboxConfig(
             python_path=sandbox_data.get("python_path", DEFAULT_PYTHON_PATH),
             gpu_required=bool(sandbox_data.get("gpu_required", False)),

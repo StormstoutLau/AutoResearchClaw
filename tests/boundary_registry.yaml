@@ -1,4 +1,4 @@
-# Boundary registry (M4-D6) — single source of truth for host-boundary debt.
+﻿# Boundary registry (M4-D6) — single source of truth for host-boundary debt.
 #
 # Keys are (relpath, qualname, ordinal); line numbers are deliberately absent.
 # ordinal is the 1-based position inside one (relpath, qualname) ordered by
@@ -956,4 +956,28 @@ write_sites:
     policy: safe_join
     reason: "P-274 prior-stage inputs copied into branches/<id>/"
     owner: P-106
+    expires: null
+  - id: W-037
+    relpath: researchclaw/pipeline/tool_events.py
+    qualname: append_event
+    ordinal: 1
+    policy: safe_join
+    reason: "P-361 tool audit ledger appended to run_dir/tool_events.jsonl; filename is a module constant"
+    owner: P-361
+    expires: null
+  - id: W-038
+    relpath: researchclaw/pipeline/stage_impls/_analysis.py
+    qualname: _identifiability_review_gate
+    ordinal: 1
+    policy: safe_join
+    reason: "P-368 U-5 stage-scoped review state (stage-15/identifiability_review_state.json); filename is a module constant, base is the stage dir"
+    owner: P-368
+    expires: null
+  - id: W-039
+    relpath: researchclaw/pipeline/stage_impls/_analysis.py
+    qualname: _identifiability_review_gate
+    ordinal: 2
+    policy: safe_join
+    reason: "P-368 U-5 review template at run_dir/identifiability_review.json; filename is a module constant, base is the run dir"
+    owner: P-368
     expires: null

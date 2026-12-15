@@ -61,7 +61,31 @@ def test_source_requires_date_and_verification() -> None:
         ])],
     })
     assert any("date must be YYYY-MM-DD" in issue for issue in issues)
-    assert any("not verified" in issue for issue in issues)
+    assert any("existence-verified" in issue for issue in issues)
+
+
+def test_source_accepts_explicit_existence_flag() -> None:
+    """Q-3′ S1: the explicit flag replaces the overloaded ``verified``."""
+    source = _source()
+    source.pop("verified")
+    source["existence_verified"] = True
+    payload = {"claims": [_claim([source, _source("https://b", layer="T2")])]}
+    assert validate_evidence(payload) == []
+
+
+def test_source_requires_existence_flag_when_alias_absent() -> None:
+    source = _source()
+    source.pop("verified")
+    issues = validate_evidence({"claims": [_claim([source, _source("https://b")])]})
+    assert any("existence-verified" in issue for issue in issues)
+
+
+def test_content_verified_is_not_required_by_existence_check() -> None:
+    """S1 only splits the fields; content support is not yet a gate."""
+    source = _source()                       # legacy alias only, no content flag
+    assert "content_verified" not in source
+    payload = {"claims": [_claim([source, _source("https://b", layer="T2")])]}
+    assert validate_evidence(payload) == []
 
 
 def test_empty_evidence_fails_closed() -> None:

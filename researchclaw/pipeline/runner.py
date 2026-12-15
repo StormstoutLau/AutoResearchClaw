@@ -648,6 +648,21 @@ def _run_experiment_diagnosis(run_dir: Path, config: RCConfig, run_id: str) -> N
             except (json.JSONDecodeError, OSError):
                 pass
 
+        # B-42 U-4: the Stage 10 blueprint declares how the run stays judgeable
+        # (D-5=A landing point: ``blueprint.identifiability``).  A missing
+        # declaration leaves the draft undetermined — it never invents a verdict.
+        identifiability = None
+        for candidate in sorted(run_dir.glob("stage-10*/architecture_spec.json")):
+            try:
+                blueprint = json.loads(candidate.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            if isinstance(blueprint, dict) and isinstance(
+                blueprint.get("identifiability"), dict,
+            ):
+                identifiability = blueprint["identifiability"]
+                break
+
         # Run diagnosis
         diag = diagnose_experiment(
             experiment_summary=summary,
@@ -655,6 +670,7 @@ def _run_experiment_diagnosis(run_dir: Path, config: RCConfig, run_id: str) -> N
             refinement_log=ref_log,
             stdout=stdout.strip(),
             stderr=stderr.strip(),
+            identifiability=identifiability,
         )
 
         # Run quality assessment

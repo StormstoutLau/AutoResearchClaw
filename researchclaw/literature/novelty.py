@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from typing import Any
@@ -182,6 +183,23 @@ def _compute_similarity(
 # ---------------------------------------------------------------------------
 
 
+def _search_budget(
+    sources: Sequence[str] | None, deadline_s: float | None,
+) -> dict[str, Any]:
+    """只把**显式给定**的检索预算传给 ``search_papers_multi_query``。
+
+    ``None`` 表示沿用检索模块自己的默认源与无预算——默认值只在一处定义，
+    避免「改了 A 忘了 B」的漂移。空序列 ``()`` 是**显式要求不检索**，与
+    ``None`` 语义不同，必须透传（F-7 / P-371）。
+    """
+    budget: dict[str, Any] = {}
+    if sources is not None:
+        budget["sources"] = tuple(sources)
+    if deadline_s is not None:
+        budget["deadline_s"] = deadline_s
+    return budget
+
+
 def check_novelty(
     topic: str,
     hypotheses_text: str,
@@ -190,6 +208,8 @@ def check_novelty(
     max_search_results: int = 30,
     similarity_threshold: float = 0.25,
     s2_api_key: str = "",
+    sources: Sequence[str] | None = None,
+    deadline_s: float | None = None,
 ) -> dict[str, Any]:
     """Check whether the proposed research has significant overlap with existing work.
 
@@ -208,6 +228,11 @@ def check_novelty(
         Minimum similarity to flag a paper as potentially overlapping.
     s2_api_key:
         Optional Semantic Scholar API key.
+    sources:
+        Search backends to use (``config.literature_search.sources``).  ``None``
+        keeps the search module's own default order (P-369).
+    deadline_s:
+        Wall-clock budget for the multi-query search (0/None = no budget).
 
     Returns
     -------
@@ -233,6 +258,7 @@ def check_novelty(
             queries,
             limit_per_query=min(15, max_search_results),
             s2_api_key=s2_api_key,
+            **_search_budget(sources, deadline_s),
         )
         total_papers_retrieved = len(found)
         for paper in found[:max_search_results]:

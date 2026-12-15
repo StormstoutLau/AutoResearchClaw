@@ -106,6 +106,8 @@ def test_stage9_hook_writes_claim_records(tmp_path: Path) -> None:
 
 
 def _plan_yaml() -> str:
+    # U-1（P-363）的 B 档会因缺 controls / ground_truth 直接 FAILED；本用例只验
+    # Stage 09 的 claim 工件，故补齐可识别性声明（P-370）。
     return (
         "baselines:\n"
         "  - name: ResNet-50\n"
@@ -117,6 +119,14 @@ def _plan_yaml() -> str:
         "datasets: [CIFAR-10]\n"
         "metrics: [accuracy]\n"
         "objectives: Improve accuracy by 2% over the baseline.\n"
+        "controls:\n"
+        "  positive:\n"
+        "    condition_ref: positive_control\n"
+        "  negative:\n"
+        "    condition_ref: negative_control\n"
+        "ground_truth:\n"
+        "  definition: labelled CIFAR-10 test split\n"
+        "  ambiguity_rule: exact label match\n"
     )
 
 

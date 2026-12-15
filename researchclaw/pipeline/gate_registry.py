@@ -48,6 +48,14 @@ STAGE_GATES: tuple[StageGate, ...] = (
     StageGate("entrypoint", 20),
     StageGate("metric_scan", 25),
     StageGate("evidence", 30),
+    # B-42 U-3: identifiability declarations vs delivery.  Sits between the
+    # evidence gate (30) and the probe (40) as a declaration only — Stage 10
+    # still runs the probe before the evidence gate during the migration
+    # period (D-284-5).  A violation exits as ``unidentifiable`` (DATA), not
+    # ``hard_contract``: the delivery may be shippable while the design is
+    # still unjudgeable.  An absent declaration block is a warn, never a fail
+    # (P-348: never gate on a declaration the generation side does not emit).
+    StageGate("identifiability", 35, "critical", "unidentifiable"),
     StageGate("probe", 40, exit_class="probe_contract"),
     StageGate("grant", 50),
     StageGate("metric_quality", 100, exit_class="metric_invalid", owner="stage12"),

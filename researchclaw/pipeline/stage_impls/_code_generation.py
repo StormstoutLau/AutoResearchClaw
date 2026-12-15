@@ -84,6 +84,11 @@ from researchclaw.pipeline.stage10_preflight import (
     validate_stage10_candidate,
     write_preflight_report,
 )
+from researchclaw.pipeline.identifiability import (
+    evaluate_blueprint as _evaluate_identifiability,
+    plan_conditions as _plan_conditions,
+    write_identifiability_report as _write_identifiability_report,
+)
 from researchclaw.pipeline.stage10_repair_transaction import (
     NoProgressTracker,
     evaluate_round,
@@ -2640,6 +2645,41 @@ def _execute_code_generation(
             _write_protocol_profile_best_effort(stage_dir)
 
 
+def _stage10_skills_overlay(run_dir: Path, config: RCConfig) -> str:
+    """B-35 P1 (P-358): matched domain skills for Stage 10 prompts.
+
+    Reuses the shared overlay builder so evolution lessons, MetaClaw skills and
+    matched ``SkillRegistry`` skills resolve exactly as they do for every other
+    stage; Stage 10 is the only stage that previously had no overlay at all.
+
+    Returns an empty string on any failure — skills are advisory and must never
+    break code generation; an empty result leaves the prompt byte-identical to
+    the pre-P-358 behaviour.
+    """
+    if not bool(getattr(config.experiment, "stage10_skills_overlay", True)):
+        return ""
+    try:
+        from researchclaw.pipeline._helpers import _get_evolution_overlay
+
+        text = _get_evolution_overlay(
+            run_dir,
+            "code_generation",
+            config=config,
+            topic=str(getattr(config.research, "topic", "") or ""),
+        )
+    except Exception:  # noqa: BLE001 - overlay is advisory only
+        logger.debug("Stage 10: skills overlay unavailable", exc_info=True)
+        return ""
+    if not text:
+        return ""
+    limit = max(
+        0, int(getattr(config.experiment, "stage10_skills_max_chars", 1200) or 0)
+    )
+    if limit and len(text) > limit:
+        text = text[:limit] + "\n… (skills overlay truncated)"
+    return text
+
+
 def _execute_code_generation_impl(
     stage_dir: Path,
     run_dir: Path,
@@ -3186,6 +3226,7 @@ def _execute_code_generation_impl(
                     "ground claims in authoritative sources."
                 ),
                 topic=config.research.topic,
+                run_dir=run_dir,
             )
             _merged = build_evidence({
                 "claims": (
@@ -3226,6 +3267,11 @@ def _execute_code_generation_impl(
         except Exception:  # noqa: BLE001 - unavailable tools degrade, not crash
             logger.debug("Research tools unavailable", exc_info=True)
 
+        _skills_overlay = _stage10_skills_overlay(run_dir, config)
+        if _skills_overlay:
+            logger.info(
+                "Stage 10: skills overlay injected (%d chars)", len(_skills_overlay)
+            )
         _agent = _CodeAgent(
             llm=llm,
             prompts=_pm,
@@ -3235,6 +3281,7 @@ def _execute_code_generation_impl(
             experiment_config=config.experiment,
             domain_profile=_domain_profile,
             code_search_result=_code_search_result,
+            skills_overlay=_skills_overlay,
         )
         # P-309: signatures of installed packages named in the plan, so the
         # generator cannot misremember an API that is already on disk.
@@ -5239,6 +5286,53 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     _record_gate(stage_dir, "evidence", "pass")
     for _warning in _evidence.warnings:
         logger.warning("Stage 10 evidence warning: %s", _warning)
+
+    # B-42 U-3: identifiability declarations (``blueprint.identifiability``, the
+    # D-5=A landing point) vs the delivered code.  An absent block is a warn —
+    # never a failure — because the generation side does not reliably emit it
+    # yet and gating on absence would strand every run (P-348).  Only a block
+    # that is present *and* violated fails the stage, as ``unidentifiable``
+    # (DATA): the delivery ships, the design stays unjudgeable.
+    try:
+        _ident = _evaluate_identifiability(
+            load_blueprint(stage_dir), dict(files), _plan_conditions(exp_plan),
+        )
+    except Exception:  # noqa: BLE001 - an audit gate must not kill the stage
+        logger.warning("Stage 10: identifiability gate crashed", exc_info=True)
+        _ident = {
+            "status": "undeclared", "issues": [], "codes": [],
+            "detail": "identifiability gate crashed",
+        }
+    try:
+        _write_identifiability_report(stage_dir, _ident)
+    except OSError as exc:
+        logger.warning("Stage 10: could not write identifiability report: %s", exc)
+    if _ident["status"] == "fail":
+        _record_gate(
+            stage_dir, "identifiability", "fail",
+            exit_class="unidentifiable",
+            reason="; ".join(_ident["codes"]),
+        )
+        logger.error(
+            "Stage 10: identifiability gate failed (%s): %s",
+            ",".join(_ident["codes"]), _ident["detail"],
+        )
+        return StageResult(
+            stage=Stage.CODE_GENERATION,
+            status=StageStatus.FAILED,
+            artifacts=tuple(artifacts) + ("identifiability_report.json",),
+            evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
+            error="identifiability gate failed: " + "; ".join(_ident["codes"]),
+            exit_class="unidentifiable",
+        )
+    if _ident["status"] == "undeclared":
+        _record_gate(
+            stage_dir, "identifiability", "warn",
+            exit_class="unidentifiable", reason="identifiability_undeclared",
+        )
+    else:
+        _record_gate(stage_dir, "identifiability", "pass")
+
 
     # P-256 (R-253c): post-write content check; failures are recorded as
     # ``grant_denied`` (write_grant.json + grant_denied.jsonl) and do not

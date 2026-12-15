@@ -136,6 +136,113 @@ def _metric_contract_gap(plan: Any) -> str:
     return "metrics_placeholder" if names else "metrics_missing"
 
 
+def _non_empty(value: Any) -> bool:
+    """True when a control/ground-truth slot actually carries content."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict)):
+        return bool(value)
+    return True
+
+
+def _ground_truth_blocks(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """收集真值声明：顶层 ``ground_truth`` + 每个 dataset 的嵌套块。
+
+    B-42 P-372：现场两个 run（p346 / p343）都把真值写在
+    ``datasets[].ground_truth``（键为 ``true_changepoint_time`` 这类），只读
+    顶层会把「已声明」误判成「缺失」。
+    """
+    blocks: list[dict[str, Any]] = []
+    top = plan.get("ground_truth")
+    if isinstance(top, dict):
+        blocks.append(top)
+    datasets = plan.get("datasets")
+    if isinstance(datasets, (list, tuple)):
+        for item in datasets:
+            if not isinstance(item, dict):
+                continue
+            nested = item.get("ground_truth")
+            if isinstance(nested, dict):
+                blocks.append(nested)
+    return blocks
+
+
+def _ground_truth_defined(plan: dict[str, Any]) -> bool:
+    """顶层必须给 ``definition``；嵌套形态只要求任一非空条目（键名随域而定）。"""
+    top = plan.get("ground_truth")
+    if isinstance(top, dict) and str(top.get("definition") or "").strip():
+        return True
+    datasets = plan.get("datasets")
+    if isinstance(datasets, (list, tuple)):
+        for item in datasets:
+            if not isinstance(item, dict):
+                continue
+            nested = item.get("ground_truth")
+            if isinstance(nested, dict) and any(
+                _non_empty(value) for value in nested.values()
+            ):
+                return True
+    return False
+
+
+def identifiability_gaps(plan: Any) -> tuple[list[str], list[str]]:
+    """B-42 U-1 (P-363, revised P-372): split missing declarations.
+
+    Returns ``(unrecoverable, recoverable)``:
+
+    * **unrecoverable** — a null result would be uninterpretable: a missing
+      positive/negative control, a missing baseline, or no ground-truth
+      declaration at all (neither top-level nor any ``datasets[].ground_truth``).
+      The caller **pauses**; a human must add the control or disable the gate.
+    * **recoverable** — seeds, the metric tolerance and the ground-truth
+      ambiguity rule can be settled at analysis time without changing the
+      design, so the caller records a warning instead of blocking (P-348
+      precedent: never gate on a declaration the generation side does not
+      reliably produce).
+
+    P-372 moved ``ambiguity_rule`` from unrecoverable to recoverable and made
+    the ground-truth check shape-tolerant: both field plans declare the truth
+    as ``datasets[].ground_truth`` and neither declares a near-miss rule.
+
+    Pure function over the parsed ``exp_plan`` mapping.
+    """
+    unrecoverable: list[str] = []
+    recoverable: list[str] = []
+    if not isinstance(plan, dict):
+        return (["plan"], recoverable)
+
+    controls = plan.get("controls")
+    controls = controls if isinstance(controls, dict) else {}
+    for key in ("positive", "negative"):
+        if not _non_empty(controls.get(key)):
+            unrecoverable.append(f"controls.{key}")
+
+    if not _normalize_plan_field(plan.get("baselines")):
+        unrecoverable.append("baselines")
+
+    truth_blocks = _ground_truth_blocks(plan)
+    if not _ground_truth_defined(plan):
+        unrecoverable.append("ground_truth.definition")
+    elif not any(str(block.get("ambiguity_rule") or "").strip() for block in truth_blocks):
+        recoverable.append("ground_truth.ambiguity_rule")
+
+    power = plan.get("power")
+    power = power if isinstance(power, dict) else {}
+    if not _non_empty(power.get("seeds")):
+        recoverable.append("power.seeds")
+
+    metric_definition = plan.get("metric_definition")
+    metric_definition = (
+        metric_definition if isinstance(metric_definition, dict) else {}
+    )
+    if not _non_empty(metric_definition.get("tolerance")):
+        recoverable.append("metric_definition.tolerance")
+
+    return (unrecoverable, recoverable)
+
+
 def _execute_experiment_design(
     stage_dir: Path,
     run_dir: Path,
@@ -150,6 +257,10 @@ def _execute_experiment_design(
         config, run_dir, include_goal=True, include_hypotheses=True
     )
     plan: dict[str, Any] | None = None
+    # P-372: 计划来源。BUG-12 兜底 plan 是占位设计（无 controls / 真值），
+    # 对它跑可识别性门只会把「LLM 输出 YAML 失败」升级成一次暂停，因此
+    # 兜底路径只留痕、不判档（判档只针对模型自己生成的计划）。
+    _plan_source = "llm"
 
     # ── Domain detection ──────────────────────────────────────────────────
     # Detect the research domain early so we can adapt experiment design
@@ -402,6 +513,7 @@ def _execute_experiment_design(
                     "risks": ["validity threats", "confounding variables"],
                     "compute_budget": {"max_gpu": 1, "max_hours": 4},
                 }
+                _plan_source = "fallback_hypotheses"
 
     if plan is None:
         # BUG-12: Use domain-aware names instead of fully generic placeholders
@@ -422,6 +534,7 @@ def _execute_experiment_design(
             "risks": ["validity threats", "confounding variables"],
             "compute_budget": {"max_gpu": 1, "max_hours": 4},
         }
+        _plan_source = "fallback_topic"
 
     # Schema-deficit guard: when the LLM returned a parseable dict that
     # bypassed every fallback cascade (because plan was never None) but
@@ -472,11 +585,101 @@ def _execute_experiment_design(
             evidence_refs=("stage-09/plan_meta.json",),
             decision="schema_deficient",
         )
+
+    # ── B-42 U-1 (P-363, revised P-372): identifiability tiers ────────────
+    # A: nothing to add (the schema-deficit guard above already paused).
+    # B: no positive/negative control, no baseline, or no ground truth at all
+    #    ⇒ PAUSED.  P-363 returned FAILED here; the field run showed 2/2 real
+    #    plans (p346 / p343) carry no `controls`, so FAILED turned "the plan
+    #    predates the prompt" into "the run is lost".  A pause keeps the
+    #    refusal to proceed but lets an operator add the control — or set
+    #    `experiment.identifiability_gate=false` — and resume.
+    # C: seeds / tolerance / ambiguity rule are recoverable — warn and go on
+    #    (P-348 precedent: never gate on what the generator may not emit).
+    #
+    # BUG-12 fallback plans are placeholder designs by construction.  Gating
+    # them would turn "the LLM failed to emit YAML" into a pause and defeat the
+    # fallback, so they are only recorded (provenance) and never judged.
+    _ident_gate = bool(getattr(config.experiment, "identifiability_gate", True))
+    if _ident_gate and _plan_source == "llm":
+        _unrecoverable, _recoverable = identifiability_gaps(plan)
+        if _unrecoverable:
+            (stage_dir / "plan_meta.json").write_text(
+                json.dumps(
+                    {
+                        "outcome": "unidentifiable_design",
+                        "missing_unrecoverable": _unrecoverable,
+                        "missing_recoverable": _recoverable,
+                        "received_keys": sorted(plan.keys()),
+                        "next_action": (
+                            "Add controls.positive / controls.negative (or set "
+                            "experiment.identifiability_gate=false), then resume "
+                            "stage 09. A null result without a control cannot be "
+                            "told apart from a broken experiment."
+                        ),
+                        "note": (
+                            "Plan lacks a positive/negative control, a baseline, "
+                            "or any ground-truth declaration. The pipeline paused "
+                            "instead of running an uninterpretable design."
+                        ),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            logger.warning(
+                "Stage 9: plan is not identifiable (missing %s) — pausing for "
+                "controls instead of failing the run",
+                ", ".join(_unrecoverable),
+            )
+            return StageResult(
+                stage=Stage.EXPERIMENT_DESIGN,
+                status=StageStatus.PAUSED,
+                artifacts=("plan_meta.json",),
+                error=(
+                    "E_IDENTIFIABILITY_GAPS: experiment plan is not identifiable: "
+                    "missing " + ", ".join(_unrecoverable)
+                ),
+                evidence_refs=("stage-09/plan_meta.json",),
+                decision="unidentifiable_design",
+            )
+        if _recoverable:
+            (stage_dir / "identifiability_gaps.json").write_text(
+                json.dumps(
+                    {"missing_recoverable": _recoverable, "policy": "warn"},
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            logger.warning(
+                "Stage 9: identifiability gaps recorded as WARN: %s",
+                ", ".join(_recoverable),
+            )
+    elif _ident_gate:
+        (stage_dir / "plan_meta.json").write_text(
+            json.dumps(
+                {
+                    "outcome": "identifiability_not_gated",
+                    "plan_source": _plan_source,
+                    "received_keys": sorted(plan.keys()),
+                    "note": (
+                        "Plan was synthesized by the BUG-12 fallback cascade, so "
+                        "it is a placeholder design: the identifiability gate is "
+                        "skipped and the run stays on the degraded path."
+                    ),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        logger.warning(
+            "Stage 9: identifiability gate skipped for %s plan", _plan_source,
+        )
+
     if _metric_gap:
         # P-348 (Q1 = option 2): the experiment-design prompt never asks the
         # model for a primary metric, so pausing here would strand every future
-        # run.  Record the missing declaration in its own file and continue;
-        # the blueprint (Stage 10) or the placeholder gate (Stage 12) decides.
+        # run.  Record the missing declaration in its own file and continue;        # the blueprint (Stage 10) or the placeholder gate (Stage 12) decides.
         # ``stage_health.json`` is written by the executor afterwards and would
         # erase this entry, hence the dedicated file.
         (stage_dir / "metric_declaration.json").write_text(

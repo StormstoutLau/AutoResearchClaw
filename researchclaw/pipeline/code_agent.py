@@ -107,6 +107,22 @@ class ModuleExtractionError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
+def _compose_module_prompt_parts(
+    base_user: str, contract_block: str = "", overlay: str = "",
+) -> str:
+    """B-35 P1 (P-358): append optional blocks in a fixed order.
+
+    Contract first, then skills.  When both are empty the input is returned
+    unchanged, which keeps the pre-P-358 prompt byte-identical.
+    """
+    extra = ""
+    if contract_block:
+        extra += "\n\n" + contract_block
+    if overlay:
+        extra += "\n\n" + overlay
+    return base_user + extra if extra else base_user
+
+
 def _blueprint_inputs_digest(topic: str, exp_plan: str, metric: str) -> str:
     """Inputs that determine the blueprint (B-33 L2 minimal set)."""
     from researchclaw.pipeline.step_journal import hash_text
@@ -504,6 +520,7 @@ class CodeAgent:
         experiment_config: Any | None = None,
         domain_profile: Any | None = None,
         code_search_result: Any | None = None,
+        skills_overlay: str = "",
     ) -> None:
         self._llm = llm
         self._pm = prompts
@@ -513,6 +530,9 @@ class CodeAgent:
         self._exp_config = experiment_config
         self._domain_profile = domain_profile
         self._code_search_result = code_search_result
+        # B-35 P1 (P-358): matched domain skills, already truncated by the
+        # caller.  Empty means the prompt stays byte-identical to pre-P-358.
+        self._skills_overlay = skills_overlay
         self._calls = 0
         self._runs = 0
         self._log: list[str] = []
@@ -721,6 +741,19 @@ class CodeAgent:
                 version=getattr(sp, "version", ""),
             )
             self._log_event("  Injected domain context into blueprint prompt")
+
+        # B-35 P1 / O-1 (P-359): the blueprint is a plan, so matched skills
+        # belong there as well — Phase 2 per-file prompts already receive the
+        # overlay.  Reuses the same composer so both paths stay byte-identical
+        # when the overlay is empty.
+        _bp_user = _compose_module_prompt_parts(sp.user, "", self._skills_overlay)
+        if _bp_user != sp.user:
+            sp = type(sp)(
+                system=sp.system,
+                user=_bp_user,
+                version=getattr(sp, "version", ""),
+            )
+            self._log_event("  Injected matched skills into blueprint prompt")
 
         _start = (
             self._model_limits().default_output_tokens or DEFAULT_OUTPUT_TOKENS
@@ -2000,11 +2033,14 @@ class CodeAgent:
                     exp_plan=exp_plan[:4000],  # Truncate to avoid token overflow
                     pkg_hint=pkg_hint,
                 )
-                if not _contract_block:
+                _user = _compose_module_prompt_parts(
+                    base.user, _contract_block, self._skills_overlay,
+                )
+                if _user == base.user:
                     return base
                 return type(base)(
                     system=base.system,
-                    user=base.user + "\n\n" + _contract_block,
+                    user=_user,
                     version=getattr(base, "version", ""),
                 )
 

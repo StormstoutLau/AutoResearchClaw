@@ -5,6 +5,14 @@ that produced it.  A claim is only accepted when it carries at least two
 independent sources, at least one of them T1, each source dated and marked
 verified.  When a retrieval tool fails, the failure must be recorded with its
 fallback; an empty result with no recorded degradation fails closed.
+
+Q-3′ S1 (B-42 §9.2): ``verified`` was a single flag meaning "the tool returned
+this ref", yet it was read as "the claim is supported by this source".  Sources
+now carry two explicit flags — ``existence_verified`` (identifier came back
+from a tool) and ``content_verified`` (the source body was read and actually
+supports the statement).  ``verified`` stays accepted as a legacy alias of the
+former so stored payloads keep validating; nothing in this module sets
+``content_verified`` — only a read-back of the source body may do that.
 """
 
 from __future__ import annotations
@@ -19,6 +27,15 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MAX_ISSUES = 40
 
 
+def _source_flag(source: dict, *keys: str) -> bool:
+    """True when any of ``keys`` is truthy.
+
+    Used for the existence check so both the explicit ``existence_verified``
+    and the legacy ``verified`` alias are accepted (Q-3′ S1).
+    """
+    return any(bool(source.get(key)) for key in keys)
+
+
 def _validate_source(index: int, source: Any) -> list[str]:
     label = f"claim sources[{index}]"
     if not isinstance(source, dict):
@@ -30,8 +47,11 @@ def _validate_source(index: int, source: Any) -> list[str]:
         issues.append(f"{label}: layer must be one of {sorted(SOURCE_LAYERS)}")
     if not _DATE_RE.match(str(source.get("date") or "")):
         issues.append(f"{label}: date must be YYYY-MM-DD")
-    if not source.get("verified"):
-        issues.append(f"{label}: source not verified")
+    if not _source_flag(source, "existence_verified", "verified"):
+        issues.append(
+            f"{label}: source not existence-verified "
+            "(set existence_verified, or the legacy alias verified)"
+        )
     return issues
 
 
@@ -108,6 +128,12 @@ def evidence_from_code_search(result: Any, *, today: str) -> dict[str, Any]:
             "layer": "T3",
             "date": today,
             "version": getattr(repo, "updated_at", "") or "unknown",
+            # Q-3′ S1: repo search returns an identifier, not the repo body, so
+            # existence is confirmed while content support is not.
+            "existence_verified": bool(
+                getattr(repo, "html_url", "") or getattr(repo, "full_name", "")
+            ),
+            "content_verified": False,
             "verified": bool(
                 getattr(repo, "html_url", "") or getattr(repo, "full_name", "")
             ),

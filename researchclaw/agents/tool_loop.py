@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -44,6 +45,8 @@ class ToolCallRecord:
     arguments: dict[str, Any]
     ok: bool
     result: dict[str, Any]
+    # P-361 (B-42 Q-4): wall time per tool call, recorded in tool_events.jsonl.
+    elapsed_ms: float = 0.0
 
 
 @dataclass
@@ -138,6 +141,7 @@ def run_tool_loop(
             logger.warning("tool loop call budget (%d) exhausted", max_calls)
             break
         name, arguments = request
+        _started = time.monotonic()
         try:
             payload = executor(name, arguments)
             ok = True
@@ -145,7 +149,13 @@ def run_tool_loop(
             payload = {"success": False, "error": str(exc)}
             ok = False
         calls.append(
-            ToolCallRecord(name=name, arguments=arguments, ok=ok, result=payload)
+            ToolCallRecord(
+                name=name,
+                arguments=arguments,
+                ok=ok,
+                result=payload,
+                elapsed_ms=round((time.monotonic() - _started) * 1000.0, 3),
+            )
         )
         messages.append({"role": "assistant", "content": last_text})
         messages.append({

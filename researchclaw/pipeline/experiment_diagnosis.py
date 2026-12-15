@@ -37,6 +37,10 @@ class DeficiencyType(enum.Enum):
     PERMISSION_ERROR = "permission_error"
     DATASET_UNAVAILABLE = "dataset_unavailable"
     GPU_OOM = "gpu_oom"
+    # B-42 U-4: the run cannot be judged at all (no controls / no baseline /
+    # ground truth undefined).  Distinct from "the experiment failed": an
+    # unidentifiable result must never be written up as a falsified idea.
+    UNIDENTIFIABLE = "unidentifiable"
 
 
 @dataclass
@@ -63,6 +67,8 @@ class ExperimentDiagnosis:
     conditions_failed: list[str] = field(default_factory=list)
     total_planned: int = 0
     completion_rate: float = 0.0
+    # B-42 U-4: mechanical draft (never an attribution conclusion).
+    identifiability_draft: dict = field(default_factory=dict)
 
     def has_critical(self) -> bool:
         return any(d.severity == "critical" for d in self.deficiencies)
@@ -111,6 +117,7 @@ class ExperimentDiagnosis:
             "conditions_failed": self.conditions_failed,
             "total_planned": self.total_planned,
             "completion_rate": self.completion_rate,
+            "identifiability_draft": self.identifiability_draft,
         }
 
 
@@ -249,6 +256,7 @@ def diagnose_experiment(
     experiment_plan: dict | None = None,
     *,
     prior_diagnoses: list[dict] | None = None,
+    identifiability: dict | None = None,
 ) -> ExperimentDiagnosis:
     """Analyze experiment failures and produce structured diagnosis.
 
@@ -266,6 +274,9 @@ def diagnose_experiment(
         The designed experiment plan (planned conditions).
     prior_diagnoses:
         Previous diagnosis results (to avoid recommending same fix twice).
+    identifiability:
+        The Stage 10 ``blueprint.identifiability`` block, when the run declared
+        one.  Only feeds the mechanical draft — never an attribution verdict.
     """
     diag = ExperimentDiagnosis()
 
@@ -314,7 +325,10 @@ def diagnose_experiment(
     # 11. Near-random accuracy (BUG-204)
     _check_near_random_accuracy(diag, experiment_summary)
 
-    # 12. No conditions at all
+    # 12. Identifiability draft (B-42 U-4) — mechanical fields only
+    _check_identifiability(diag, experiment_summary, identifiability)
+
+    # 13. No conditions at all
     if not completed_conditions:
         diag.deficiencies.append(Deficiency(
             type=DeficiencyType.NO_CONDITIONS_COMPLETED,
@@ -644,6 +658,234 @@ def _check_insufficient_seeds(diag: ExperimentDiagnosis, summary: dict) -> None:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# B-42 U-4: identifiability draft (mechanical fields only)
+# ---------------------------------------------------------------------------
+
+_IDENT_KEYS = (
+    "controls_present",
+    "baselines_present",
+    "ground_truth_defined",
+    "n_pred_zero_ratio",
+    "threshold_sources",
+    "split_disjoint",
+    "hyperparams_aligned",
+)
+
+
+def _present(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict)):
+        return bool(value)
+    return True
+
+
+_N_PRED_KEYS = ("n_pred", "n_predictions")
+
+
+def _n_pred_entries(rows: object) -> list[float]:
+    """从 dict 列表取 ``n_pred`` / ``n_predictions`` 读数并数值化。"""
+    if not isinstance(rows, (list, tuple)):
+        return []
+    values: list[float] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for key in _N_PRED_KEYS:
+            if key in row:
+                try:
+                    values.append(float(row[key]))
+                except (TypeError, ValueError):
+                    pass
+                break
+    return values
+
+
+def _n_pred_from_structured(structured: object) -> list[float]:
+    """读 ``structured_results`` 的 ``conditions[条件][seed_N]`` 形态。
+
+    现场 p346 的 ``runs/sandbox/_project_1/results.json`` 把读数放在
+    ``conditions`` → ``seed_0..2`` → ``n_predictions``，既不在 ``records``
+    也不在 ``metrics_summary``，所以 U-4 原先恒得 ``None``（P-372）。
+    """
+    if not isinstance(structured, dict):
+        return []
+    conditions = structured.get("conditions")
+    if isinstance(conditions, dict):
+        cond_values = list(conditions.values())
+    elif isinstance(conditions, list):
+        cond_values = conditions
+    else:
+        return []
+    values: list[float] = []
+    for condition in cond_values:
+        if not isinstance(condition, dict):
+            continue
+        seeds = condition.get("seeds")
+        if isinstance(seeds, dict):
+            entries = list(seeds.values())
+        elif isinstance(seeds, list):
+            entries = seeds
+        else:
+            entries = [
+                value for key, value in condition.items()
+                if str(key).startswith("seed_") and isinstance(value, dict)
+            ]
+        values.extend(_n_pred_entries(entries))
+    return values
+
+
+def _n_pred_zero_ratio(summary: dict) -> tuple[float | None, str]:
+    """``n_pred == 0`` 的比例与读数来源；无 n_pred 数据时返回 ``(None, ...)``。"""
+    records = None
+    for key in ("records", "results", "evaluations"):
+        candidate = summary.get(key)
+        if isinstance(candidate, list) and candidate:
+            records = candidate
+            break
+    if records is not None:
+        values = _n_pred_entries(records)
+        if values:
+            zeros = sum(1 for value in values if value == 0)
+            return zeros / len(values), f"{len(values)} records, {zeros} with n_pred=0"
+    structured = _n_pred_from_structured(summary.get("structured_results"))
+    if structured:
+        zeros = sum(1 for value in structured if value == 0)
+        return (
+            zeros / len(structured),
+            f"{len(structured)} structured_results readings, {zeros} at 0",
+        )
+    metrics = summary.get("metrics_summary")
+    if isinstance(metrics, dict):
+        values = []
+        for key, val in metrics.items():
+            if "n_pred" not in str(key).lower():
+                continue
+            raw = val.get("max", val) if isinstance(val, dict) else val
+            try:
+                values.append(float(raw))
+            except (TypeError, ValueError):
+                continue
+        if values:
+            zeros = sum(1 for value in values if value == 0)
+            return zeros / len(values), f"{len(values)} n_pred metrics, {zeros} at 0"
+    return None, "no n_pred reading in experiment_summary.json"
+
+
+def _split_disjoint_from(implementation: dict) -> bool | None:
+    """按区间实算 split 是否不相交（不采信自报的 ``disjoint``）。"""
+    split = implementation.get("calibration_split")
+    if not isinstance(split, dict) or not split:
+        return None
+    calibration = split.get("calibration")
+    evaluation = split.get("evaluation")
+    if not (
+        isinstance(calibration, (list, tuple)) and len(calibration) >= 2
+        and isinstance(evaluation, (list, tuple)) and len(evaluation) >= 2
+    ):
+        return None
+    try:
+        low, high = float(calibration[0]), float(calibration[1])
+        other_low, other_high = float(evaluation[0]), float(evaluation[1])
+    except (TypeError, ValueError):
+        return None
+    return max(low, other_low) > min(high, other_high)
+
+
+def _check_identifiability(
+    diag: ExperimentDiagnosis, summary: dict, identifiability: dict | None,
+) -> None:
+    """B-42 U-4：只填机械可判字段，并在**确定缺失**时记 ``UNIDENTIFIABLE``。
+
+    「读得到就判定、读不到就 None」——绝不用 ``False`` 冒充「已判定的缺失」。
+    不推断成因、不落 A..E 归因结论（那是 Stage 15 复核的职责，Q-5 否决全自动）。
+    """
+    ratio, ratio_source = _n_pred_zero_ratio(summary if isinstance(summary, dict) else {})
+    draft: dict[str, Any] = {key: None for key in _IDENT_KEYS}
+    draft["n_pred_zero_ratio"] = ratio
+    draft["threshold_sources"] = []
+    draft["status"] = "undeclared"
+    draft["evidence"] = {
+        "declaration": "stage-10/architecture_spec.json#identifiability",
+        "n_pred": ratio_source,
+    }
+    diag.identifiability_draft = draft
+
+    if not isinstance(identifiability, dict) or not identifiability:
+        draft["evidence"]["declaration"] = (
+            "no identifiability block in the Stage 10 blueprint"
+        )
+        logger.info("U-4: no identifiability declaration — draft stays undetermined")
+        return
+
+    draft["status"] = "declared"
+    controls = identifiability.get("controls")
+    controls = controls if isinstance(controls, dict) else {}
+    draft["controls_present"] = all(
+        _present(controls.get(slot)) for slot in ("positive", "negative")
+    )
+    draft["baselines_present"] = _present(identifiability.get("baselines"))
+    truth = identifiability.get("ground_truth")
+    truth = truth if isinstance(truth, dict) else {}
+    draft["ground_truth_defined"] = bool(str(truth.get("definition") or "").strip())
+
+    implementation = identifiability.get("implementation")
+    implementation = implementation if isinstance(implementation, dict) else {}
+    thresholds = implementation.get("thresholds")
+    if isinstance(thresholds, (list, tuple)):
+        draft["threshold_sources"] = [
+            str(entry.get("calibration_source") or "missing")
+            for entry in thresholds if isinstance(entry, dict)
+        ]
+    draft["split_disjoint"] = _split_disjoint_from(implementation)
+    hyperparams = implementation.get("hyperparams")
+    if isinstance(hyperparams, (list, tuple)) and hyperparams:
+        draft["hyperparams_aligned"] = all(
+            not (
+                "design_value" in entry
+                and entry.get("code_value") is not None
+                and entry.get("design_value") != entry.get("code_value")
+            )
+            for entry in hyperparams if isinstance(entry, dict)
+        )
+    draft["evidence"].update({
+        "controls": "identifiability.controls.positive/negative",
+        "baselines": "identifiability.baselines",
+        "ground_truth": "identifiability.ground_truth.definition",
+        "thresholds": f"{len(draft['threshold_sources'])} declared",
+        "calibration_split": "identifiability.implementation.calibration_split",
+        "hyperparams": (
+            f"{len(hyperparams)} declared"
+            if isinstance(hyperparams, (list, tuple)) else "0 declared"
+        ),
+    })
+
+    missing = [
+        label for label, key in (
+            ("positive/negative controls", "controls_present"),
+            ("baselines", "baselines_present"),
+            ("ground_truth.definition", "ground_truth_defined"),
+        ) if draft[key] is False
+    ]
+    if missing:
+        diag.deficiencies.append(Deficiency(
+            type=DeficiencyType.UNIDENTIFIABLE,
+            severity="critical",
+            description=(
+                "The run cannot be judged — " + ", ".join(missing)
+                + " missing from the identifiability declaration."
+            ),
+            suggested_fix=(
+                "Declare the missing design elements in the blueprint "
+                "identifiability block and re-run. A null result here means "
+                "unidentifiable, never 'the idea was falsified'."
+            ),
+        ))
 
 
 def _get_planned_conditions(plan: dict | None, summary: dict) -> set[str]:
