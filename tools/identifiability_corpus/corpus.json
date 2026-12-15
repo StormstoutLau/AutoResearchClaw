@@ -14,8 +14,13 @@
     "identifiability_claim_unimplemented",
     "identifiability_metric_undefined"
   ],
+  "expansion_note": "D-6（P-364）：由 16 例扩至 20 例——为 identifiability_control_not_in_plan / baseline_not_in_plan / ground_truth_undefined / claim_unimplemented 各补 1 正例，使 10 条码全部有正例覆盖（D-4 评审 F-3：原正例只覆盖 6/10 码，「16 例全部命中」无法证明其余四条的实现正确）。",
   "families": {
     "control-missing": { "code": "identifiability_control_missing", "positive": 3, "negative": 1 },
+    "control-not-in-plan": { "code": "identifiability_control_not_in_plan", "positive": 1, "negative": 0 },
+    "baseline-not-in-plan": { "code": "identifiability_baseline_not_in_plan", "positive": 1, "negative": 0 },
+    "ground-truth-undefined": { "code": "identifiability_ground_truth_undefined", "positive": 1, "negative": 0 },
+    "claim-unimplemented": { "code": "identifiability_claim_unimplemented", "positive": 1, "negative": 0 },
     "metric-target-mismatch": { "code": "identifiability_metric_undefined", "positive": 2, "negative": 1 },
     "threshold-uncalibrated": { "code": "identifiability_threshold_uncalibrated", "positive": 2, "negative": 1 },
     "split-overlap": { "code": "identifiability_split_overlap", "positive": 2, "negative": 1 },
@@ -300,6 +305,78 @@
         "hyperparams": [{ "name": "hidden_dim", "code_value": 24 }]
       },
       "notes": "代码有值但设计未声明"
+    },
+    {
+      "id": "control-ref-absent-from-plan",
+      "family": "control-not-in-plan",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_control_not_in_plan"],
+      "plan": { "conditions": ["arima", "proposed", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "notes": "controls.positive 引用 positive_control，但该条件不在 plan.conditions ⇒ 对照永不执行，阳性对照形同虚设"
+    },
+    {
+      "id": "baseline-ref-absent-from-plan",
+      "family": "baseline-not-in-plan",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_baseline_not_in_plan"],
+      "plan": { "conditions": ["proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "notes": "baselines 引用 arima，但该条件不在 plan.conditions ⇒ 无基线可比，改进量无意义"
+    },
+    {
+      "id": "ground-truth-definition-absent",
+      "family": "ground-truth-undefined",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_ground_truth_undefined"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "notes": "ground_truth 只有标注者与歧义规则，definition 空缺 ⇒ 真值对象不可判定，指标无从对账"
+    },
+    {
+      "id": "claim-declared-but-unimplemented",
+      "family": "claim-unimplemented",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_claim_unimplemented"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" },
+        "claims": [{ "id": "C1", "text": "proposed 在 gradual ramp 上比 arima 更早检出" }]
+      },
+      "implementation": {
+        "claim_implementation": [{ "claim_id": "C1", "code_ref": "experiment/main.py:412", "consistent": false }]
+      },
+      "notes": "C1 在设计中被声明，但代码侧 consistent=false（`code_ref` 指向的实现与声明不符）⇒ 断言无实现支撑"
     },
     {
       "id": "clean-all-green",

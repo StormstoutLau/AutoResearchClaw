@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-preflight-findings-RESEARCH
 type: design
-version: 0.5
+version: 0.6
 status: draft
 date: 2026-12-15
 depends: [arc-identifiability-preflight-evidence-RESEARCH]
@@ -342,13 +342,19 @@ upstream: arc-master-roadmap
 | 语料族 | 覆盖码 | 最小样本 |
 |---|---|---|
 | `identifiability-control-missing` | 缺阳性 / 缺阴性 / 缺基线（3 变体） | 3 正 + 1 负 |
+| `identifiability-control-not-in-plan` | 对照引用的 condition 不在 `plan.conditions` | 1 正 |
+| `identifiability-baseline-not-in-plan` | 基线引用的 condition 不在 `plan.conditions` | 1 正 |
+| `identifiability-ground-truth-undefined` | `ground_truth.definition` 缺失（只有标注者 / 歧义规则） | 1 正 |
+| `identifiability-claim-unimplemented` | `claim_implementation[].code_ref` 不可达或 `consistent=false` | 1 正 |
 | `identifiability-metric-target-mismatch` | 检测目标 onset vs peak vs level 错配 | 2 正 + 1 负 |
 | `identifiability-threshold-uncalibrated` | 硬编码阈值无标定来源 | 2 正 + 1 负 |
 | `identifiability-split-overlap` | 校准段与评估段相交 | 2 正 + 1 负 |
 | `identifiability-hyperparam-drift` | 声明值与代码值不一致 | 2 正 + 1 负 |
 | `clean` | 全绿基线（防假阳性） | 1 |
 
-**最小合计 16 例**（11 正 + 4 负 + 1 clean）。负例必须存在，否则无法度量误报。
+**最小合计 20 例**（15 正 + 4 负 + 1 clean）。负例必须存在，否则无法度量误报。
+
+> **P-364 / D-6 扩容**：原规格 16 例（11 正 + 4 负 + 1 clean）中，10 条码只有 6 条有正例；`control_not_in_plan` / `baseline_not_in_plan` / `ground_truth_undefined` / `claim_unimplemented` 四条无正例 ⇒ 「全部命中」不能证明这四条码的实现正确（B-42 DESIGN §10.2 F-3）。已各补 1 正例至 **20 例**，10/10 码有正例，并由 `scripts/identifiability_corpus_check.py` 的 **C-7** 守门（无正例的码报红）。
 
 外部支撑（三条，均为 G-E 的设计依据）：
 

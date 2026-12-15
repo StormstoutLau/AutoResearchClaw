@@ -1,10 +1,10 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-DESIGN
 type: design
-version: 1.1
+version: 1.2
 status: verified
 date: 2026-12-16
-review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-6，P1/P2 已并入修订；见 §10）
+review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）
 depends: [arc-identifiability-gates-and-forced-tooling-RESEARCH, arc-identifiability-preflight-findings-RESEARCH, arc-identifiability-corpus-CHECKLIST, arc-tool-events-ledger-CHECKLIST]
 upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 ---
@@ -12,7 +12,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 # 设计：可识别性门禁的五个可回退单元
 
 > **Spec 步骤**：T1 的设计步（本批只落 DESIGN，零代码；实施分 U-1..U-5 逐批进行）。
-> **输入**：RESEARCH §4-§5（机制）、findings §9.2/§9.3（声明 schema 与 10 条规则）、[语料 16 例](../../tools/identifiability_corpus/corpus.json)、[tool_events 账本](../arc-tool-events-ledger/DESIGN.md)。
+> **输入**：RESEARCH §4-§5（机制）、findings §9.2/§9.3（声明 schema 与 10 条规则）、[语料 20 例](../../tools/identifiability_corpus/corpus.json)、[tool_events 账本](../arc-tool-events-ledger/DESIGN.md)。
 > **裁决约束**：B-42 §9 / §9.2（Q-1 三分、Q-2 不恢复 metric 硬门、Q-3′ 两维、Q-4 独立账本、Q-5 草稿+复核）+ findings §4（7 条修订）+ Q-3′ S1 已实施。
 
 ## 1. 单元切分
@@ -143,9 +143,11 @@ upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 
 ### 4.3 语料对账
 
-用 `tools/identifiability_corpus/corpus.json` 的 16 例做离线参数化测试：每例的 `expected_codes` 必须与校验器输出一致（正例命中、负例为空）。这是 G-E 语料的**首个消费者**。
+用 `tools/identifiability_corpus/corpus.json` 的 20 例做离线参数化测试：每例的 `expected_codes` 必须与校验器输出一致（正例命中、负例为空）。这是 G-E 语料的**首个消费者**。
 
 **评审 F-3（P2）**：语料正例只覆盖 10 条码中的 **6 条**；`identifiability_control_not_in_plan` / `identifiability_baseline_not_in_plan` / `identifiability_ground_truth_undefined` / `identifiability_claim_unimplemented` 四条**无正例**。§4.3 的「16 例全部命中」不能证明这四条码的实现正确。处置：U-3 实施批须把语料扩至 **20 例**（每码 ≥1 正例）并同步更新 findings §12.2 与自检器的计数声明（见 §9 D-6）。
+
+> **已闭环（P-364 / D-6）**：语料已扩至 **20 例**（15 正 + 4 负 + 1 clean），10/10 码有正例；findings §12.2 与自检器计数同步；`scripts/identifiability_corpus_check.py` 新增 **C-7** 码覆盖门（无正例的码报红）与 `codes=10/10` 读数。U-3 的语料前置解除。
 
 ### 4.4 层级关系（评审 F-5 澄清）
 
@@ -219,7 +221,7 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 | 批次 | 单元 | 档位 | 验收 |
 |---|---|---|---|
 | 下一批 | U-1 + U-2 | T1 | Stage 09 三档有测试；**生成侧 prompt 扩展（§2.6）同步落地**；`unidentifiable` 映射与不重试有用例 |
-| 再下一批 | U-3 | T1 | 语料扩至 20 例（D-6）后全部命中；声明产物落点按 D-5 裁决实现；Stage 10 全套回归绿 |
+| 再下一批 | U-3 | T1 | 语料已扩至 20 例（D-6，P-364）后全部命中；声明产物落点按 D-5 裁决实现；Stage 10 全套回归绿 |
 | 并行可行 | U-4 | T1 | 草稿字段齐备；`E` 不被写成「证伪」 |
 | 依赖 U-4 | U-5 | T1 | 未复核 → PAUSED；复核后放行 |
 
@@ -227,10 +229,12 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 
 | ID | 事项 |
 |---|---|
-| D-1 | `tolerance_scale_mismatch` 的「比值阈值」取值需在 U-3 实施批用 16 例语料标定（语料已含 `tolerance=3 / min_effect=24` 与对齐例 `8/24`） |
+| D-1 | `tolerance_scale_mismatch` 的「比值阈值」取值需在 U-3 实施批用 20 例语料标定（语料已含 `tolerance=3 / min_effect=24` 与对齐例 `8/24`） |
 | D-2 | `hyperparam_drift` 的 `code_value` 提取范围（只读 `main.py` 常量 vs AST 全模块）需 U-3 定 |
 | D-3 | U-5 的复核记录载体（新文件 `identifiability_review.json` vs 复用 `stage_verdict`）待实施批定 |
 | D-4 | ~~本 DESIGN 尚未经独立 pass 评审~~ → **已完成**（见 §10） |
+| D-5 | ~~声明落点（扩展蓝图 schema vs 新建并行文件）~~ → **已裁决 = A**：取扩展蓝图 schema（`blueprint.identifiability`），随 `_write_canonical_blueprint` 落盘，不新建并行文件；U-1 生成侧已按此实施（P-363） |
+| D-6 | ~~语料 16→20（F-3，U-3 前置）~~ → **已完成**（P-364）：补四条无正例码各 1 正例至 20 例，findings §12.2 与自检器计数同步，自检器新增 C-7 码覆盖门（10/10） |
 
 ## 10. 独立评审记录（D-4，2026-12-16）
 
@@ -242,7 +246,7 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 |---|---|---|
 | A 锚点（10） | `_experiment_design` L432（`_required_any`）/ L438（整体残缺分支）/ L475（metric WARN）/ L657-680（hitl 重写）；`exit_codes` L64-76 无 `unidentifiable`；`stages` L334-341 RETRY 分支存在；`gate_registry` evidence=30 / probe=40 且 order=35 空闲；`experiment_diagnosis` 14 类 + 11 检查（含 `near_random_accuracy`）；`_code_generation` L3213-3216 evidence 失败硬 `raise`；`prompts/ml.py` L370-371 Required keys 清单 | 10/10 |
 | B 符号与不存在性（4） | `advance()` 签名收 `status` 而非 `StageResult`（runner 侧禁 RETRY 的前提成立）；`_STAGE_EXIT_CLASS` 无 `unidentifiable`（U-2 必要性成立）；`ToolCallRecord.elapsed_ms` 已由 P-361 加好（U-4 草稿可读）；前端全部 js/html **无 `exit_class` 引用**（F-6） | 4/4 |
-| C 可追溯（3） | U-3 十码与 findings §9.3 一一对应；语料 16 例计数与 findings §12.2 一致（但正例覆盖见 F-3）；U-4 输出字段与 §5.3 的 Q-5 约束一致 | 3/3 |
+| C 可追溯（3） | U-3 十码与 findings §9.3 一一对应；语料计数与 findings §12.2 一致（评审时 16 例，P-364 后 20 例）；U-4 输出字段与 §5.3 的 Q-5 约束一致 | 3/3 |
 | D 依赖（2） | U-3 依赖 U-2（映射先存在）；U-5 依赖 U-4（草稿先存在） | 2/2 |
 | E 一致性（3） | §7 六约束对账完整；Q-2-C1（metric 不入 B 档）在 §2.3 落实；Q-5（否决全自动）在 §5.3/§6 落实 | 3/3 |
 
@@ -252,7 +256,7 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 |---|---|---|---|
 | F-1 | P1 | Stage 09 prompt 不请求 controls / ground_truth / power ⇒ 只做校验侧则**每条 run 命中 B 档 fail-fast**（重演 P-348「硬门 strand」） | **已并入 §2.6**：生成侧 prompt + `exp_plan` schema 扩展为 U-1 必要组成，落点依赖 D-5 裁决 |
 | F-2 | P1 | U-3 的「声明」产物（thresholds / calibration_split / hyperparams / claim_implementation）**产出方未定义**；且 findings §4 F-5（挂载既有产物，不新建并行文件）仍未裁决 | **已并入 §4.5**：按 E-D3 三分级列产出方（D 禁 LLM / L 模型填+交叉验证 / X 禁止），落点 A/B/C 待 D-5 裁决 |
-| F-3 | P2 | 语料正例只覆盖 10 码中的 **6 条**；`control_not_in_plan` / `baseline_not_in_plan` / `ground_truth_undefined` / `claim_unimplemented` 无正例 ⇒ 「16 例全部命中」无法证明这四条码正确 | **已并入 §4.3 + §8**：U-3 批扩至 20 例（D-6） |
+| F-3 | P2 | 语料正例只覆盖 10 码中的 **6 条**；`control_not_in_plan` / `baseline_not_in_plan` / `ground_truth_undefined` / `claim_unimplemented` 无正例 ⇒ 「16 例全部命中」无法证明这四条码正确 | **已闭环（P-364）**：语料扩至 20 例（15 正 + 4 负 + 1 clean），10/10 码有正例；findings §12.2 与自检器计数同步；自检器新增 C-7 码覆盖门 |
 | F-4 | P2 | §2.2 B 档触发列表漏 `ground_truth`（与 §2.3 表不一致） | **已修正 §2.2** |
 | F-5 | P2 | U-5 复核触发范围未定义 —— 全绿草稿也会暂停 ⇒ 每条 run 都要人工复核 | **已收窄 §6**：仅 unidentifiable / 有 deficiencies / 负结果模式时暂停 |
 | F-6 | P3 | U-2「事件白名单 / 前端常量」改动面未定 | **已证实前端无 `exit_class` 引用**，§3.1 落定为「无改动面，仅补映射单测」 |
@@ -261,6 +265,6 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 ### 10.3 评审结论
 
 设计成立；F-1 是唯一会**阻断实施**的发现（不修则 U-1 上线即全量 fail-fast），已通过 §2.6 把生成侧纳入 U-1 范围并挂 D-5 裁决。其余发现为一致性修正与覆盖面补齐，均已就地合并。U-1 的批次验收（§8）已按评审结论更新。
-| D-5 | ~~**声明产物落点裁决（F-2，U-3 前置）**~~ → **已裁决 = A（2026-12-16）**：扩展蓝图 schema（`blueprint.identifiability`），随 `_write_canonical_blueprint` 落盘；不新建并行文件 | 已裁决 |
-| D-6 | **语料扩容 16→20**（F-3，U-3 前置）：补 `control_not_in_plan` / `baseline_not_in_plan` / `ground_truth_undefined` / `claim_unimplemented` 各 1 正例，同步更新 findings §12.2 与自检器计数 |
+
+> **P-364 机械同步**：§10.2 的 F-3 已闭环（语料 16→20，10/10 码有正例），D-5/D-6 状态回填至 §9；本文件内容未发生设计变更，仅计数与状态同步。
 | D-7 | **条件集的机械定义**（F-7）：`exp_plan.yaml` 无独立 `conditions` 键 ⇒ 条件集 = `baselines ∪ proposed_methods ∪ ablations` 的名称并集，U-1/U-3 实施批按此实现 |

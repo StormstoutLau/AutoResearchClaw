@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-16
 depends: [arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION]
@@ -27,6 +27,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | C-9 | 开关默认开、可关、关闭后旧 plan 放行 | `test_gate_is_enabled_by_default_and_disableable`、`test_gate_can_be_disabled_for_legacy_plans` | ✅ |
 | C-10 | 生成侧三域 prompt 均请求 `controls` / `ground_truth` | [ml.py L370-379](../../researchclaw/prompts/ml.py#L370-L379)、[hep.py L501-510](../../researchclaw/prompts/hep.py#L501-L510)、[biology.py L107-116](../../researchclaw/prompts/biology.py#L107-L116) | ✅ |
 | C-11 | 完整 plan 不被误拦 | `test_complete_plan_is_not_rejected_by_the_gate`、`test_complete_plan_has_no_gaps` | ✅ |
+| C-12 | U-3 语料前置：20 例且 10/10 码有正例（D-6，P-364） | `python scripts/identifiability_corpus_check.py` → `cases=20 positive=15 negative=5 families=10 codes=10/10 violations=0`；`test_every_code_has_a_positive_case`、`test_uncovered_code_is_reported`；[corpus.json](../../tools/identifiability_corpus/corpus.json) | ✅ |
 
 ## 2. 测试与回归
 
@@ -50,7 +51,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | O-1 | B 档为硬失败：现有 plan 无 controls 会导致 Stage 09 FAILED | 有意收紧；prompt 已同步请求；可用 `experiment.identifiability_gate=false` 临时放行 |
 | O-2 | 三个域 prompt 已改，但**其他域变体**（如 economics / physics 非 HEP）未逐一检查 | 若存在其它 `experiment_design` prompt 变体，须在 U-3 批补 |
 | O-3 | 未在真实端点验证模型是否稳定产出 `controls` / `ground_truth` | 首个现场 run 观察；若产出率低，需在 prompt 加 few-shot 或放宽 B 档 |
-| O-4 | U-3（Stage 10 忠实度门）尚未实施 | 下一批；D-5 已裁决 A（扩展蓝图 schema） |
+| O-4 | U-3（Stage 10 忠实度门）尚未实施；语料前置已解除（P-364 / D-6：20 例、10/10 码有正例） | 下一批；D-5 已裁决 A（扩展蓝图 schema） |
 
 ## 5. 回退确认
 

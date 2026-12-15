@@ -22,14 +22,35 @@ def test_corpus_passes_its_own_check() -> None:
 
 
 def test_corpus_matches_findings_spec_counts() -> None:
-    """findings §12.2: 16 cases = 11 positive + 4 negative + 1 clean."""
+    """findings §12.2: 20 cases = 15 positive + 4 family negatives + 1 clean（P-364 扩至 20）。"""
     cases = _payload()["cases"]
     positives = [c for c in cases if c["polarity"] == "positive"]
     negatives = [c for c in cases if c["polarity"] == "negative"]
-    assert len(cases) == 16
-    assert len(positives) == 11
+    assert len(cases) == 20
+    assert len(positives) == 15
     assert len(negatives) == 5          # 4 族负例 + 1 clean
     assert sum(1 for c in cases if c["family"] == "clean") == 1
+
+
+def test_every_code_has_a_positive_case() -> None:
+    """P-364 / D-6（D-4 评审 F-3）：10 条码每条至少一个正例，否则「全部命中」不成立。"""
+    payload = _payload()
+    covered = {
+        code
+        for case in payload["cases"]
+        if case["polarity"] == "positive"
+        for code in case["expected_codes"]
+    }
+    assert covered == set(payload["code_vocabulary"])
+
+
+def test_uncovered_code_is_reported() -> None:
+    """C-7 守门：抽掉唯一覆盖某码的正例后，自检器必须报红而不是静默通过。"""
+    payload = copy.deepcopy(_payload())
+    payload["cases"] = [
+        c for c in payload["cases"] if c["id"] != "claim-declared-but-unimplemented"
+    ]
+    assert any("[C-7]" in item for item in icc.check(payload))
 
 
 def test_corpus_declares_every_family_code() -> None:

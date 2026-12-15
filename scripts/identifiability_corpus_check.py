@@ -1,17 +1,20 @@
 #!/usr/bin/env python
 """identifiability corpus 结构自检（P-360 / B-42 G-E 语料）。
 
-用途：锁定 findings §12.2 的 16 例规格，使 B-42 实施有唯一可读的语料真值源。
+用途：锁定 findings §12.2 的 **20 例**规格（P-364 / D-6 由 16 例扩容后），
+使 B-42 实施有唯一可读的语料真值源。
 **不实现业务校验规则**——`expected_codes` 是规格声明，由未来的 identifiability
 校验器消费（B-42 实施批）。
 
 检查项：
   C-1 顶层 schema_version / code_vocabulary / families / cases 齐备
-  C-2 用例数 = families 声明之和（16）
+  C-2 用例数 = families 声明之和（20）
   C-3 每族 polarity 分布 = 声明（positive / negative 计数）
   C-4 每例 expected_codes 均为 code_vocabulary 成员
   C-5 positive 例 expected_codes 非空；negative 例必须为空
   C-6 每例齐备 id / family / polarity / plan.conditions / design
+  C-7 code_vocabulary 每条码至少被一个正例覆盖（D-4 评审 F-3：无正例的码
+      无法用「全部命中」证明其实现正确）
 
 退出码：0 通过 / 1 违规 / 2 文件或 JSON 错误（fail-closed）。
 只读零副作用。
@@ -117,6 +120,19 @@ def check(payload: dict) -> list[str]:
             bad.append(f"[C-5] {at} positive 例的 expected_codes 不得为空")
         if pol == "negative" and codes:
             bad.append(f"[C-5] {at} negative 例的 expected_codes 必须为空: {codes}")
+
+    # C-7 码覆盖率（P-364 / D-6）：每条码至少一个正例能触发它，否则「全部命中」只
+    # 证明了已覆盖的那几条码（D-4 评审 F-3）。
+    covered: set[str] = set()
+    for case in cases:
+        if not isinstance(case, dict) or case.get("polarity") != "positive":
+            continue
+        codes = case.get("expected_codes")
+        if isinstance(codes, list):
+            covered.update(str(code) for code in codes)
+    for code in vocab:
+        if code not in covered:
+            bad.append(f"[C-7] 码 {code!r} 无正例覆盖")
     return bad
 
 
@@ -139,10 +155,20 @@ def main(argv: list[str]) -> int:
     cases = payload.get("cases") or []
     positives = sum(1 for c in cases if isinstance(c, dict) and c.get("polarity") == "positive")
     negatives = sum(1 for c in cases if isinstance(c, dict) and c.get("polarity") == "negative")
+    vocab = payload.get("code_vocabulary") or []
+    covered = {
+        str(code)
+        for c in cases
+        if isinstance(c, dict)
+        and c.get("polarity") == "positive"
+        and isinstance(c.get("expected_codes"), list)
+        for code in c["expected_codes"]
+    }
     print(
         f"identifiability-corpus: cases={len(cases)} "
         f"positive={positives} negative={negatives} "
-        f"families={len(payload.get('families') or {})} violations={len(bad)}"
+        f"families={len(payload.get('families') or {})} "
+        f"codes={len(covered & set(vocab))}/{len(vocab)} violations={len(bad)}"
     )
     for item in bad:
         print(f"  [FAIL] {item}")
