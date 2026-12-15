@@ -328,6 +328,10 @@ class LiteratureSearchConfig:
     sources: tuple[str, ...] = ("openalex", "semantic_scholar", "arxiv")
     max_results_per_query: int = 40
     inter_query_delay_sec: float = 1.5
+    # P-369: wall-clock budget for a multi-query search (0 disables).  Without
+    # it a novelty check inherits S2's 429 retries/back-off and the breaker
+    # cooldown (120 s → 600 s), so stage runtime becomes unpredictable.
+    search_deadline_s: float = 20.0
     openalex_email: str = "researchclaw@users.noreply.github.com"
     openalex_api_key: str = ""
     openalex_api_key_env: str = "OPENALEX_API_KEY"
@@ -1676,6 +1680,13 @@ def _parse_literature_search_config(data: dict[str, Any]) -> LiteratureSearchCon
         s2_api_key=str(data.get("s2_api_key", "")),
         s2_api_key_env=str(
             data.get("s2_api_key_env", LiteratureSearchConfig.s2_api_key_env)
+        ),
+        search_deadline_s=max(
+            0.0,
+            _safe_float(
+                data.get("search_deadline_s"),
+                LiteratureSearchConfig.search_deadline_s,
+            ),
         ),
     )
 

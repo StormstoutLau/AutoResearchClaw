@@ -293,11 +293,17 @@ def _execute_hypothesis_gen(
 
         candidates_text = _read_prior_artifact(run_dir, "candidates.jsonl") or ""
         papers_seen = _parse_jsonl_rows(candidates_text) if candidates_text else []
+        # P-369: the novelty search follows the configured backends and a
+        # wall-clock budget.  Without both, a flaky source (S2 429 → retries →
+        # 120 s breaker cooldown) makes Stage 08 runtime unpredictable.
+        _lit = getattr(config, "literature_search", None)
         novelty_report = check_novelty(
             topic=config.research.topic,
             hypotheses_text=hypotheses_md,
             papers_already_seen=papers_seen,
             s2_api_key=getattr(config.llm, "s2_api_key", ""),
+            sources=getattr(_lit, "sources", None),
+            deadline_s=getattr(_lit, "search_deadline_s", None),
         )
         (stage_dir / "novelty_report.json").write_text(
             json.dumps(novelty_report, indent=2, ensure_ascii=False),
