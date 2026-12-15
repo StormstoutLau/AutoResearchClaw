@@ -957,3 +957,11 @@ write_sites:
     reason: "P-274 prior-stage inputs copied into branches/<id>/"
     owner: P-106
     expires: null
+  - id: W-037
+    relpath: researchclaw/pipeline/tool_events.py
+    qualname: append_event
+    ordinal: 1
+    policy: safe_join
+    reason: "P-361 tool audit ledger appended to run_dir/tool_events.jsonl; filename is a module constant"
+    owner: P-361
+    expires: null

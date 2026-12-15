@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import date
+from pathlib import Path
 from typing import Any, Callable
 
 from researchclaw.agents.tool_loop import ToolSpec, run_tool_loop
@@ -31,6 +32,50 @@ _ATOM = "{http://www.w3.org/2005/Atom}"
 _ALLOWED_SCHEMES = {"https"}
 _BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost")
 _BLOCKED_HOSTS = {"localhost", "metadata.google.internal"}
+
+# R-1 (B-42 §9.2 R1-1): the evidence layer describes the **indexed object**,
+# not the retrieval tool.  A journal article reached through Crossref is still
+# a primary source; a dataset or a peer-review report is not.
+_CROSSREF_T1_TYPES = frozenset({
+    "journal-article",
+    "proceedings-article",
+    "book-chapter",
+    "posted-content",
+})
+# OpenAlex exposes the same distinction with its own vocabulary.  Only the
+# explicitly non-primary object types are demoted; everything else (including
+# ``article`` / ``preprint`` and an absent ``type``) stays T1, because demoting
+# on missing metadata would break Stage 10's evidence contract (it requires
+# >=1 T1 source and raises on violation).
+_OPENALEX_T2_TYPES = frozenset({
+    "dataset",
+    "peer-review",
+    "supplementary-materials",
+    "libguides",
+    "paratext",
+})
+
+
+def _layer_from_object_type(object_type: Any, t1_types: frozenset[str],
+                            t2_types: frozenset[str] | None,
+                            default_layer: str = "T1") -> tuple[str, str]:
+    """Derive ``(layer, type)`` from an indexed object type.
+
+    R-1 (B-42 §9.2 R1-1/R1-2): the layer is a property of the indexed object.
+    ``t2_types`` is a deny-list (OpenAlex); when it is ``None`` the mapping is
+    an allow-list (Crossref, per R1-1 "everything else is T2").
+
+    A **missing** type keeps ``default_layer`` — the tool's historical layer —
+    so a metadata gap can neither silently promote nor silently demote a
+    source.  The returned ``type`` is empty in that case, which keeps the gap
+    auditable.
+    """
+    ctype = str(object_type or "").strip().lower()
+    if not ctype:
+        return default_layer, ""
+    if t2_types is not None:
+        return ("T2" if ctype in t2_types else "T1"), ctype
+    return ("T1" if ctype in t1_types else "T2"), ctype
 
 
 class UnsafeUrlError(ValueError):
@@ -99,11 +144,15 @@ def search_openalex(query: str, *, limit: int = 5) -> dict[str, Any]:
         return {"success": False, "error": str(exc)}
     results = []
     for work in payload.get("results") or []:
+        layer, object_type = _layer_from_object_type(
+            work.get("type"), frozenset(), _OPENALEX_T2_TYPES,
+        )
         results.append({
             "ref": work.get("doi") or work.get("id") or "",
             "title": work.get("title") or "",
             "date": str(work.get("publication_date") or "")[:10],
-            "layer": "T1",
+            "layer": layer,
+            "type": object_type,
         })
     return {"success": True, "results": results}
 
@@ -119,6 +168,9 @@ def lookup_crossref(doi: str) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "error": str(exc)}
     message = payload.get("message") or {}
+    layer, object_type = _layer_from_object_type(
+        message.get("type"), _CROSSREF_T1_TYPES, None, default_layer="T2",
+    )
     return {
         "success": True,
         "results": [{
@@ -127,7 +179,8 @@ def lookup_crossref(doi: str) -> dict[str, Any]:
             "date": str(
                 (message.get("issued") or {}).get("date-parts", [[""]])[0][0] or ""
             ),
-            "layer": "T2",
+            "layer": layer,
+            "type": object_type,
         }],
     }
 
@@ -193,7 +246,12 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def claims_from_tool_calls(calls: list[Any], *, today: str) -> dict[str, Any]:
-    """Aggregate successful tool results into evidence-contract claims."""
+    """Aggregate successful tool results into evidence-contract claims.
+
+    R-3 (B-42 §9.2): ``verified`` below means "the tool returned this ref" —
+    an *existence* signal, not a content check.  Content verification is Q-3′
+    S1's ``content_verified`` and is deliberately not set here.
+    """
     sources: list[dict[str, Any]] = []
     degradations: list[dict[str, Any]] = []
     for call in calls:
@@ -210,8 +268,13 @@ def claims_from_tool_calls(calls: list[Any], *, today: str) -> dict[str, Any]:
             {
                 "ref": item.get("ref", ""),
                 "layer": item.get("layer", "T3"),
+                "type": item.get("type", ""),
                 "date": item.get("date") or today,
                 "version": item.get("date") or "unknown",
+                # Q-3′ S1: metadata search confirms the identifier exists; it
+                # does not read the source body, so content stays unverified.
+                "existence_verified": bool(item.get("ref")),
+                "content_verified": False,
                 "verified": bool(item.get("ref")),
             }
             for item in payload.get("results") or []
@@ -247,8 +310,13 @@ def collect_research_evidence(
     system: str,
     topic: str,
     today: str | None = None,
+    run_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Run one bounded research loop and return an evidence payload."""
+    """Run one bounded research loop and return an evidence payload.
+
+    P-361 (B-42 Q-4): when ``run_dir`` is given, every tool call is appended to
+    ``tool_events.jsonl`` so the audit trail is independent of ``steps.jsonl``.
+    """
     day = today or date.today().isoformat()
     result = run_tool_loop(
         llm,
@@ -265,6 +333,13 @@ def collect_research_evidence(
         max_calls=4,
         max_tokens=2048,
     )
+    if run_dir is not None:
+        try:
+            from researchclaw.pipeline.tool_events import append_tool_calls
+
+            append_tool_calls(run_dir, result.calls)
+        except Exception:  # noqa: BLE001 - audit trail is advisory
+            logger.debug("tool_events append failed", exc_info=True)
     payload = claims_from_tool_calls(result.calls, today=day)
     if not result.calls:
         payload["degradations"].append({

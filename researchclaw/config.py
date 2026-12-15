@@ -744,6 +744,12 @@ class ExperimentConfig:
     # P-347 U-2 (B-40): stage-10 snapshots kept before each re-entry.
     # 0 disables snapshotting entirely (pre-P-347 behaviour).
     stage10_snapshot_keep: int = 3
+    # B-35 P1 (P-358): inject matched domain skills into Stage 10 generation
+    # prompts.  Empty overlay leaves the prompt byte-identical, so disabling
+    # this restores pre-P-358 behaviour exactly.
+    stage10_skills_overlay: bool = True
+    # Hard character cap on the injected overlay; 0 disables truncation.
+    stage10_skills_max_chars: int = 1200
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     docker: DockerSandboxConfig = field(default_factory=DockerSandboxConfig)
     agentic: AgenticConfig = field(default_factory=AgenticConfig)
@@ -1779,6 +1785,10 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
         ),
         stage10_snapshot_keep=max(
             0, min(10, _safe_int(data.get("stage10_snapshot_keep"), 3)),
+        ),
+        stage10_skills_overlay=bool(data.get("stage10_skills_overlay", True)),
+        stage10_skills_max_chars=max(
+            0, min(8000, _safe_int(data.get("stage10_skills_max_chars"), 1200)),
         ),
         sandbox=SandboxConfig(
             python_path=sandbox_data.get("python_path", DEFAULT_PYTHON_PATH),

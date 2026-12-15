@@ -1,0 +1,328 @@
+{
+  "schema_version": 1,
+  "spec": "B-42 §9.2 / findings §12.2 (G-E)",
+  "mapping_note": "findings §12.2 规定复用 gate_replay 的目录形态；当前尚无 identifiability 校验器消费 files/，为避免建 40 个暂时无人读取的文件，先以单表语料锁定规格，待 B-42 实施时按需展开为目录（偏离已登记于 P-360 IMPLEMENTATION §3）。",
+  "code_vocabulary": [
+    "identifiability_control_missing",
+    "identifiability_control_not_in_plan",
+    "identifiability_baseline_not_in_plan",
+    "identifiability_ground_truth_undefined",
+    "identifiability_tolerance_scale_mismatch",
+    "identifiability_threshold_uncalibrated",
+    "identifiability_split_overlap",
+    "identifiability_hyperparam_drift",
+    "identifiability_claim_unimplemented",
+    "identifiability_metric_undefined"
+  ],
+  "families": {
+    "control-missing": { "code": "identifiability_control_missing", "positive": 3, "negative": 1 },
+    "metric-target-mismatch": { "code": "identifiability_metric_undefined", "positive": 2, "negative": 1 },
+    "threshold-uncalibrated": { "code": "identifiability_threshold_uncalibrated", "positive": 2, "negative": 1 },
+    "split-overlap": { "code": "identifiability_split_overlap", "positive": 2, "negative": 1 },
+    "hyperparam-drift": { "code": "identifiability_hyperparam_drift", "positive": 2, "negative": 0 },
+    "clean": { "code": "", "positive": 0, "negative": 1 }
+  },
+  "cases": [
+    {
+      "id": "control-missing-positive",
+      "family": "control-missing",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_control_missing"],
+      "plan": { "conditions": ["arima", "proposed", "negative_control", "ablation_a"] },
+      "design": {
+        "controls": { "positive": null, "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" } },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 3, "tolerance_unit": "rows" }
+      },
+      "notes": "阳性对照缺失"
+    },
+    {
+      "id": "control-missing-negative",
+      "family": "control-missing",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_control_missing"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "ablation_a"] },
+      "design": {
+        "controls": { "positive": { "condition_ref": "positive_control", "expected_direction": "increase" }, "negative": null },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 3, "tolerance_unit": "rows" }
+      },
+      "notes": "阴性对照缺失"
+    },
+    {
+      "id": "control-baseline-missing",
+      "family": "control-missing",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_control_missing"],
+      "plan": { "conditions": ["proposed", "positive_control", "negative_control", "ablation_a"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 3, "tolerance_unit": "rows" }
+      },
+      "notes": "基线缺失"
+    },
+    {
+      "id": "control-complete",
+      "family": "control-missing",
+      "polarity": "negative",
+      "expected_codes": [],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control", "ablation_a"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 3, "tolerance_unit": "rows" }
+      },
+      "notes": "三样齐全，不应报错"
+    },
+    {
+      "id": "metric-target-undeclared",
+      "family": "metric-target-mismatch",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_metric_undefined"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1" }
+      },
+      "notes": "metric 存在但 detection_target 未声明"
+    },
+    {
+      "id": "metric-target-scale-mismatch",
+      "family": "metric-target-mismatch",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_tolerance_scale_mismatch"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 3, "tolerance_unit": "rows" },
+        "min_observable_effect": { "value": 24, "unit": "rows" }
+      },
+      "notes": "容差 3 远小于最小信号宽度 24（gradual ramp）"
+    },
+    {
+      "id": "metric-target-aligned",
+      "family": "metric-target-mismatch",
+      "polarity": "negative",
+      "expected_codes": [],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" },
+        "min_observable_effect": { "value": 24, "unit": "rows" }
+      },
+      "notes": "容差与信号尺度可比"
+    },
+    {
+      "id": "threshold-hardcoded-justified-missing",
+      "family": "threshold-uncalibrated",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_threshold_uncalibrated"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "implementation": {
+        "thresholds": [{ "name": "frechet_threshold", "value": 1.5, "calibration_source": "constant_justified" }]
+      },
+      "notes": "常量阈值但无 justification_ref"
+    },
+    {
+      "id": "threshold-source-invalid",
+      "family": "threshold-uncalibrated",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_threshold_uncalibrated"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "implementation": {
+        "thresholds": [{ "name": "z_cut", "value": 3.0, "calibration_source": "copy_pasted" }]
+      },
+      "notes": "calibration_source 不在允许枚举（calibrated/literature/constant_justified）"
+    },
+    {
+      "id": "threshold-calibrated",
+      "family": "threshold-uncalibrated",
+      "polarity": "negative",
+      "expected_codes": [],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "implementation": {
+        "thresholds": [
+          { "name": "frechet_threshold", "value": 2.4, "calibration_source": "calibrated", "justification_ref": "calibration_split/q95" },
+          { "name": "z_cut", "value": 3.0, "calibration_source": "literature", "justification_ref": "doi:10.1000/example" }
+        ]
+      },
+      "notes": "阈值有标定来源"
+    },
+    {
+      "id": "split-overlap-range",
+      "family": "split-overlap",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_split_overlap"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "implementation": {
+        "calibration_split": { "calibration": [0, 300], "evaluation": [250, 511], "disjoint": true }
+      },
+      "notes": "区间 [0,300] 与 [250,511] 相交，尽管 disjoint 自报 true"
+    },
+    {
+      "id": "split-not-disjoint",
+      "family": "split-overlap",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_split_overlap"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "implementation": {
+        "calibration_split": { "calibration": [0, 200], "evaluation": [300, 511], "disjoint": false }
+      },
+      "notes": "disjoint 自报 false"
+    },
+    {
+      "id": "split-disjoint",
+      "family": "split-overlap",
+      "polarity": "negative",
+      "expected_codes": [],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "implementation": {
+        "calibration_split": { "calibration": [0, 200], "evaluation": [300, 511], "disjoint": true }
+      },
+      "notes": "两段不相交且自报一致"
+    },
+    {
+      "id": "hyperparam-drift-steps",
+      "family": "hyperparam-drift",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_hyperparam_drift"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "implementation": {
+        "hyperparams": [{ "name": "n_train_steps", "design_value": 2000, "code_value": 300 }]
+      },
+      "notes": "设计 2000 步，代码 300 步（p346 实况）"
+    },
+    {
+      "id": "hyperparam-drift-undeclared",
+      "family": "hyperparam-drift",
+      "polarity": "positive",
+      "expected_codes": ["identifiability_hyperparam_drift"],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" }
+      },
+      "implementation": {
+        "hyperparams": [{ "name": "hidden_dim", "code_value": 24 }]
+      },
+      "notes": "代码有值但设计未声明"
+    },
+    {
+      "id": "clean-all-green",
+      "family": "clean",
+      "polarity": "negative",
+      "expected_codes": [],
+      "plan": { "conditions": ["arima", "proposed", "positive_control", "negative_control", "ablation_a"] },
+      "design": {
+        "controls": {
+          "positive": { "condition_ref": "positive_control", "expected_direction": "increase" },
+          "negative": { "condition_ref": "negative_control", "expected_direction": "no_effect" }
+        },
+        "baselines": [{ "condition_ref": "arima" }],
+        "ground_truth": { "definition": "annotated change points", "annotator": "human", "ambiguity_rule": "±3 rows" },
+        "metric_definition": { "name": "f1", "detection_target": "onset", "tolerance": 8, "tolerance_unit": "rows" },
+        "min_observable_effect": { "value": 24, "unit": "rows" }
+      },
+      "implementation": {
+        "thresholds": [{ "name": "frechet_threshold", "value": 2.4, "calibration_source": "calibrated", "justification_ref": "calibration_split/q95" }],
+        "calibration_split": { "calibration": [0, 200], "evaluation": [300, 511], "disjoint": true },
+        "hyperparams": [{ "name": "n_train_steps", "design_value": 2000, "code_value": 2000 }]
+      },
+      "notes": "全绿基线，用于度量误报"
+    }
+  ]
+}

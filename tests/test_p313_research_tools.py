@@ -119,3 +119,95 @@ def test_collect_records_no_call_degradation(monkeypatch) -> None:
     payload = rt.collect_research_evidence(object(), system="s", topic="t")
     assert payload["claims"] == []
     assert payload["degradations"][0]["tool"] == "research_tools"
+
+
+# ---------------------------------------------------------------- R-1 (B-42 §9.2)
+# The evidence layer describes the indexed object, not the retrieval tool.
+
+
+def _crossref_payload(object_type: str) -> bytes:
+    message: dict = {
+        "DOI": "10.1000/a", "title": ["A"], "issued": {"date-parts": [[2023]]},
+    }
+    if object_type:
+        message["type"] = object_type
+    return json.dumps({"message": message}).encode()
+
+
+def _openalex_payload(object_type: str) -> bytes:
+    work: dict = {
+        "doi": "https://doi.org/10.1000/a", "title": "A",
+        "publication_date": "2023-05-06",
+    }
+    if object_type:
+        work["type"] = object_type
+    return json.dumps({"results": [work]}).encode()
+
+
+@pytest.mark.parametrize("object_type", [
+    "journal-article", "proceedings-article", "book-chapter", "posted-content",
+])
+def test_crossref_primary_types_are_t1(monkeypatch, object_type: str) -> None:
+    """R1-1: a primary publication reached through Crossref must stay T1."""
+    monkeypatch.setattr(rt, "_http_get", lambda url, accept="": _crossref_payload(object_type))
+    result = rt.lookup_crossref("10.1000/a")["results"][0]
+    assert result["layer"] == "T1"
+    assert result["type"] == object_type
+
+
+@pytest.mark.parametrize("object_type", ["dataset", "peer-review", "reference-entry"])
+def test_crossref_non_primary_types_are_t2(monkeypatch, object_type: str) -> None:
+    """R1-1: everything else is T2 — never promoted to primary evidence."""
+    monkeypatch.setattr(rt, "_http_get", lambda url, accept="": _crossref_payload(object_type))
+    assert rt.lookup_crossref("10.1000/a")["results"][0]["layer"] == "T2"
+
+
+def test_crossref_missing_type_keeps_legacy_t2(monkeypatch) -> None:
+    """A metadata gap must not silently promote a source (zero regression)."""
+    monkeypatch.setattr(rt, "_http_get", lambda url, accept="": _crossref_payload(""))
+    result = rt.lookup_crossref("10.1000/a")["results"][0]
+    assert result["layer"] == "T2"
+    assert result["type"] == ""
+
+
+@pytest.mark.parametrize("object_type", [
+    "dataset", "peer-review", "supplementary-materials",
+])
+def test_openalex_non_primary_types_are_t2(monkeypatch, object_type: str) -> None:
+    """R1-2: OpenAlex demotes only explicitly non-primary object types."""
+    monkeypatch.setattr(rt, "_http_get", lambda url, accept="": _openalex_payload(object_type))
+    assert rt.search_openalex("x")["results"][0]["layer"] == "T2"
+
+
+@pytest.mark.parametrize("object_type", ["article", "preprint", ""])
+def test_openalex_primary_and_missing_types_stay_t1(monkeypatch, object_type: str) -> None:
+    """R1-2: primary objects and metadata gaps keep the historical T1 layer."""
+    monkeypatch.setattr(rt, "_http_get", lambda url, accept="": _openalex_payload(object_type))
+    assert rt.search_openalex("x")["results"][0]["layer"] == "T1"
+
+
+def test_claims_carry_object_type() -> None:
+    """The derived object type must survive aggregation for audit."""
+    calls = [_record("lookup_crossref", {"success": True, "results": [
+        {"ref": "https://doi.org/10.1000/a", "date": "2023-01-01",
+         "layer": "T1", "type": "journal-article"},
+        {"ref": "https://doi.org/10.1000/b", "date": "2023-01-01",
+         "layer": "T1", "type": "journal-article"},
+    ]})]
+    payload = rt.claims_from_tool_calls(calls, today="2026-12-15")
+    assert payload["claims"][0]["sources"][0]["type"] == "journal-article"
+    assert validate_evidence(payload) == []
+
+
+def test_claims_split_existence_and_content_flags() -> None:
+    """Q-3′ S1: metadata search confirms existence, never content."""
+    calls = [_record("search_arxiv", {"success": True, "results": [
+        {"ref": "https://arxiv.org/abs/1", "date": "2024-01-02", "layer": "T1"},
+        {"ref": "https://arxiv.org/abs/2", "date": "2024-02-03", "layer": "T1"},
+    ]})]
+    payload = rt.claims_from_tool_calls(calls, today="2026-12-15")
+    source = payload["claims"][0]["sources"][0]
+    assert source["existence_verified"] is True
+    assert source["content_verified"] is False
+    assert source["verified"] is True      # legacy alias kept for consumers
+    assert validate_evidence(payload) == []

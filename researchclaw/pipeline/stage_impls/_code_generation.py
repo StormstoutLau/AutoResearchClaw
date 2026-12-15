@@ -2640,6 +2640,41 @@ def _execute_code_generation(
             _write_protocol_profile_best_effort(stage_dir)
 
 
+def _stage10_skills_overlay(run_dir: Path, config: RCConfig) -> str:
+    """B-35 P1 (P-358): matched domain skills for Stage 10 prompts.
+
+    Reuses the shared overlay builder so evolution lessons, MetaClaw skills and
+    matched ``SkillRegistry`` skills resolve exactly as they do for every other
+    stage; Stage 10 is the only stage that previously had no overlay at all.
+
+    Returns an empty string on any failure — skills are advisory and must never
+    break code generation; an empty result leaves the prompt byte-identical to
+    the pre-P-358 behaviour.
+    """
+    if not bool(getattr(config.experiment, "stage10_skills_overlay", True)):
+        return ""
+    try:
+        from researchclaw.pipeline._helpers import _get_evolution_overlay
+
+        text = _get_evolution_overlay(
+            run_dir,
+            "code_generation",
+            config=config,
+            topic=str(getattr(config.research, "topic", "") or ""),
+        )
+    except Exception:  # noqa: BLE001 - overlay is advisory only
+        logger.debug("Stage 10: skills overlay unavailable", exc_info=True)
+        return ""
+    if not text:
+        return ""
+    limit = max(
+        0, int(getattr(config.experiment, "stage10_skills_max_chars", 1200) or 0)
+    )
+    if limit and len(text) > limit:
+        text = text[:limit] + "\n… (skills overlay truncated)"
+    return text
+
+
 def _execute_code_generation_impl(
     stage_dir: Path,
     run_dir: Path,
@@ -3186,6 +3221,7 @@ def _execute_code_generation_impl(
                     "ground claims in authoritative sources."
                 ),
                 topic=config.research.topic,
+                run_dir=run_dir,
             )
             _merged = build_evidence({
                 "claims": (
@@ -3226,6 +3262,11 @@ def _execute_code_generation_impl(
         except Exception:  # noqa: BLE001 - unavailable tools degrade, not crash
             logger.debug("Research tools unavailable", exc_info=True)
 
+        _skills_overlay = _stage10_skills_overlay(run_dir, config)
+        if _skills_overlay:
+            logger.info(
+                "Stage 10: skills overlay injected (%d chars)", len(_skills_overlay)
+            )
         _agent = _CodeAgent(
             llm=llm,
             prompts=_pm,
@@ -3235,6 +3276,7 @@ def _execute_code_generation_impl(
             experiment_config=config.experiment,
             domain_profile=_domain_profile,
             code_search_result=_code_search_result,
+            skills_overlay=_skills_overlay,
         )
         # P-309: signatures of installed packages named in the plan, so the
         # generator cannot misremember an API that is already on disk.
