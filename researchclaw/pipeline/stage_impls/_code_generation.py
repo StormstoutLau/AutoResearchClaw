@@ -84,6 +84,11 @@ from researchclaw.pipeline.stage10_preflight import (
     validate_stage10_candidate,
     write_preflight_report,
 )
+from researchclaw.pipeline.identifiability import (
+    evaluate_blueprint as _evaluate_identifiability,
+    plan_conditions as _plan_conditions,
+    write_identifiability_report as _write_identifiability_report,
+)
 from researchclaw.pipeline.stage10_repair_transaction import (
     NoProgressTracker,
     evaluate_round,
@@ -5281,6 +5286,53 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     _record_gate(stage_dir, "evidence", "pass")
     for _warning in _evidence.warnings:
         logger.warning("Stage 10 evidence warning: %s", _warning)
+
+    # B-42 U-3: identifiability declarations (``blueprint.identifiability``, the
+    # D-5=A landing point) vs the delivered code.  An absent block is a warn —
+    # never a failure — because the generation side does not reliably emit it
+    # yet and gating on absence would strand every run (P-348).  Only a block
+    # that is present *and* violated fails the stage, as ``unidentifiable``
+    # (DATA): the delivery ships, the design stays unjudgeable.
+    try:
+        _ident = _evaluate_identifiability(
+            load_blueprint(stage_dir), dict(files), _plan_conditions(exp_plan),
+        )
+    except Exception:  # noqa: BLE001 - an audit gate must not kill the stage
+        logger.warning("Stage 10: identifiability gate crashed", exc_info=True)
+        _ident = {
+            "status": "undeclared", "issues": [], "codes": [],
+            "detail": "identifiability gate crashed",
+        }
+    try:
+        _write_identifiability_report(stage_dir, _ident)
+    except OSError as exc:
+        logger.warning("Stage 10: could not write identifiability report: %s", exc)
+    if _ident["status"] == "fail":
+        _record_gate(
+            stage_dir, "identifiability", "fail",
+            exit_class="unidentifiable",
+            reason="; ".join(_ident["codes"]),
+        )
+        logger.error(
+            "Stage 10: identifiability gate failed (%s): %s",
+            ",".join(_ident["codes"]), _ident["detail"],
+        )
+        return StageResult(
+            stage=Stage.CODE_GENERATION,
+            status=StageStatus.FAILED,
+            artifacts=tuple(artifacts) + ("identifiability_report.json",),
+            evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
+            error="identifiability gate failed: " + "; ".join(_ident["codes"]),
+            exit_class="unidentifiable",
+        )
+    if _ident["status"] == "undeclared":
+        _record_gate(
+            stage_dir, "identifiability", "warn",
+            exit_class="unidentifiable", reason="identifiability_undeclared",
+        )
+    else:
+        _record_gate(stage_dir, "identifiability", "pass")
+
 
     # P-256 (R-253c): post-write content check; failures are recorded as
     # ``grant_denied`` (write_grant.json + grant_denied.jsonl) and do not

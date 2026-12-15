@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-CHECKLIST
 type: design
-version: 1.2
+version: 1.3
 status: accepted
 date: 2026-12-16
 depends: [arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION]
@@ -29,6 +29,10 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | C-11 | 完整 plan 不被误拦 | `test_complete_plan_is_not_rejected_by_the_gate`、`test_complete_plan_has_no_gaps` | ✅ |
 | C-12 | U-3 语料前置：20 例且 10/10 码有正例（D-6，P-364） | `python scripts/identifiability_corpus_check.py` → `cases=20 positive=15 negative=5 families=10 codes=10/10 violations=0`；`test_every_code_has_a_positive_case`、`test_uncovered_code_is_reported`；[corpus.json](../../tools/identifiability_corpus/corpus.json) | ✅ |
 | C-13 | D-1 比值阈值 0.2、D-2 取 `ast_all`（P-366） | `python scripts/identifiability_calibration.py` → `D-1 points=3 interval=(0.125, 0.333333] threshold=0.2 reverse_refuted=True` / `D-2 ast_all tp=3 fp=0 fn=0` / `推荐 ast_all（达标）`；[DESIGN §11](../arc-identifiability-gates-and-forced-tooling/DESIGN.md)；`test_recommended_threshold_sits_inside_interval_with_margin`、`test_ast_all_is_perfect_on_labeled_fixtures`、`test_non_declarative_usages_are_not_reported` | ✅ |
+| C-14 | U-3 十码校验器对 20 例语料逐例命中（P-367） | `pytest tests/test_p367_identifiability_gate_u3.py` **34 passed**（含 20 例参数化对账 + `test_corpus_covers_every_code` 双向锁）；[identifiability.py](../../researchclaw/pipeline/identifiability.py) | ✅ |
+| C-15 | gate 注册 order=35 / `exit_class=unidentifiable`，且不扰动硬契约顺序 | `test_gate_registered_between_evidence_and_probe`、`test_contract_order_unchanged_by_the_new_gate`；[gate_registry.py](../../researchclaw/pipeline/gate_registry.py) | ✅ |
+| C-16 | 声明缺失只告警、声明被违反才失败（P-348 边界） | `test_missing_block_is_undeclared_not_failure`、`test_declared_but_violated_block_fails` | ✅ |
+| C-17 | 接线位置与出口类（源码级守卫） | `test_codegen_wires_the_gate_after_evidence_with_unidentifiable_exit` | ✅ |
 
 ## 2. 测试与回归
 
@@ -52,7 +56,10 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | O-1 | B 档为硬失败：现有 plan 无 controls 会导致 Stage 09 FAILED | 有意收紧；prompt 已同步请求；可用 `experiment.identifiability_gate=false` 临时放行 |
 | O-2 | 三个域 prompt 已改，但**其他域变体**（如 economics / physics 非 HEP）未逐一检查 | 若存在其它 `experiment_design` prompt 变体，须在 U-3 批补 |
 | O-3 | 未在真实端点验证模型是否稳定产出 `controls` / `ground_truth` | 首个现场 run 观察；若产出率低，需在 prompt 加 few-shot 或放宽 B 档 |
-| O-4 | U-3（Stage 10 忠实度门）尚未实施；语料前置已解除（P-364 / D-6：20 例、10/10 码有正例） | 下一批；D-5 已裁决 A（扩展蓝图 schema） |
+| O-4 | U-3 已实施（P-367）：十码 + gate order=35 + 20 例对账 | 语料前置已解除（P-364 / D-6）；D-5 落点已按 A 落地（`blueprint.identifiability`） |
+| O-5 | U-3 **端到端未测**：跑通 `_code_generation` 需真实蓝图与真实生成，本批只用源码级接线守卫锁住顺序 / 出口类 / 工件名 | 首个现场 run 时核对 `identifiability_report.json` 的 `status` 与 gate 记录；若接线被重构挪位，守卫测试会红 |
+| O-6 | `claim_implementation[].code_ref` 只校验「指向已交付文件」，未解析 `file:line` 可达性（findings §9.3 原始要求） | 留后续批；当前口径已在 DESIGN §4.7 记录为残余风险 |
+| O-7 | D-2 的超参提取器尚未在真实 Stage-10 产物上复测（标定用的是合成夹具） | 首个现场 run 后用真实产物跑 `scripts/identifiability_calibration.py` 的对照；若出现 YAML / 环境变量 / argparse 表达则结论失效（DESIGN §11.2 kill criterion） |
 
 ## 5. 回退确认
 

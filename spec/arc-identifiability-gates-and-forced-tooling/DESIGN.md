@@ -1,10 +1,10 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-DESIGN
 type: design
-version: 1.3
+version: 1.4
 status: verified
 date: 2026-12-16
-review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）
+review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7
 depends: [arc-identifiability-gates-and-forced-tooling-RESEARCH, arc-identifiability-preflight-findings-RESEARCH, arc-identifiability-corpus-CHECKLIST, arc-tool-events-ledger-CHECKLIST]
 upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 ---
@@ -165,9 +165,26 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 
 落点须先裁决（§9 D-5）：**A** 扩展蓝图 schema（`blueprint.identifiability`）随 `_write_canonical_blueprint` 落盘 / **B** 新建 `stage-10/identifiability.json`（与 F-5「不新建并行文件」的建议冲突，需用户裁决）/ **C** 只从代码静态提取（放弃 L 级字段，覆盖面降为 D 级可判项）。
 
-### 4.4 回退
+### 4.6 回退
 
 从 `gate_registry.py` 摘除 gate 注册项，`validate_stage10_candidate` 不再调用新码族函数；语料与自检器保留（无运行时引用）。
+
+### 4.7 实施记录（P-367）
+
+| # | 落地内容 | 位置 |
+|---|---|---|
+| 1 | 十码校验器纯函数 `identifiability_issues(design, implementation, plan_conditions, code_values, sources)`；`literal_declarations` / `hyperparameter_values` 落地 D-2 的全模块字面量提取；`TOLERANCE_RATIO_THRESHOLD = 0.2` 落地 D-1 | [identifiability.py](../../researchclaw/pipeline/identifiability.py) |
+| 2 | gate 注册 `identifiability`：order=35、severity=critical、`exit_class=unidentifiable`；**不进** `CONTRACT_GATE_ORDER`（那是硬契约流水线的顺序声明，本门为附加层且失败出口类不同） | [gate_registry.py](../../researchclaw/pipeline/gate_registry.py) |
+| 3 | 声明落点 = **D-5=A**：`blueprint.identifiability`。`_write_canonical_blueprint` 原样 dump 整个 dict ⇒ **落盘函数零改动**、不新建并行文件 | `code_agent.py`（零 diff） |
+| 4 | 生成侧：`architecture_planning` prompt 增第 13 条要求 + YAML 示例（controls / baselines / ground_truth / metric_definition / min_observable_effect / implementation） | [shared.py](../../researchclaw/prompts/shared.py) |
+| 5 | 接线：证据门通过后、grant 之前调用；违反 ⇒ `FAILED` + `exit_class=unidentifiable` + `identifiability_report.json` | [_code_generation.py](../../researchclaw/pipeline/stage_impls/_code_generation.py) |
+| 6 | 条件集按 **D-7** 由 `plan_conditions(exp_plan)` 取 `baselines ∪ proposed_methods ∪ ablations`；解析失败 ⇒ 空集 ⇒ **跳过**引用判据（读不到计划 ≠ 计划没声明） | [identifiability.py](../../researchclaw/pipeline/identifiability.py) |
+
+**fail-closed 边界**：蓝图无 `identifiability` 块 ⇒ `undeclared` ⇒ gate 记 `warn`，**不失败**（P-348：生成侧尚不可靠产出该块，按缺失判红会 strand 每条 run）。有块且被违反 ⇒ 硬失败。
+
+**对账读数**：20 例语料逐例命中；`test_corpus_covers_every_code` 双向锁住「语料有正例 ⇔ 判据有实现」，防止再加码时只改一侧。
+
+**残余风险**：① **端到端未测**——跑通 `_code_generation` 需真实蓝图与真实生成，本批以源码级接线守卫（顺序 + 出口类 + 工件名）代替，登记 CHECKLIST O-5；② D-2 提取器尚未在真实产物上复测（§11.2 的 kill criterion 仍然有效）；③ `claim_implementation[].code_ref` 目前只校验「指向已交付文件」，未解析 `file:line` 可达性（findings §9.3 的原始要求），留后续批补。
 
 ## 5. U-4：Stage 14 机械草稿
 
