@@ -1,10 +1,10 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-DESIGN
 type: design
-version: 1.4
+version: 1.5
 status: verified
 date: 2026-12-16
-review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7
+review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7；P-368 U-4/U-5 实施记录见 §5.5 / §6.1（D-3 裁决为独立复核文件）
 depends: [arc-identifiability-gates-and-forced-tooling-RESEARCH, arc-identifiability-preflight-findings-RESEARCH, arc-identifiability-corpus-CHECKLIST, arc-tool-events-ledger-CHECKLIST]
 upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 ---
@@ -211,6 +211,15 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 
 删除新增 deficiency 类与 `_check_identifiability` 调用；`identifiability_draft` 段默认缺省，下游按可选处理。
 
+### 5.5 实施记录（P-368）
+
+| # | 内容 | 位置 |
+|---|---|---|
+| 1 | `DeficiencyType.UNIDENTIFIABLE` + `ExperimentDiagnosis.identifiability_draft`（已进 `to_dict()`） | [experiment_diagnosis.py](../../researchclaw/pipeline/experiment_diagnosis.py) |
+| 2 | `_check_identifiability` 填七字段：读不到一律 `None`（**不用 `False` 冒充「已判定的缺失」**）；`n_pred_zero_ratio` 同时支持 `records` 与 `metrics_summary` 两种来源并回写读数；`split_disjoint` 由区间**实算**，不采信自报的 `disjoint` | 同上 |
+| 3 | 确定缺失（controls / baselines / `ground_truth.definition`）⇒ `UNIDENTIFIABLE` (critical)，`suggested_fix` 明写「空结果意味着不可判定，绝不是 idea 被证伪」 | 同上 |
+| 4 | `diagnose_experiment(identifiability=...)` 透传；runner 从 `stage-10*/architecture_spec.json` 的 `identifiability` 块取值，缺失则草稿保持 `undeclared` | [runner.py](../../researchclaw/pipeline/runner.py) `_run_experiment_diagnosis` |
+
 ## 6. U-5：Stage 15 复核前置
 
 | # | 内容 |
@@ -221,6 +230,16 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 | 4 | 未复核不得进入 Stage 16 |
 
 **不做**：不自动生成归因结论（Q-5 明确否决全自动）。
+
+### 6.1 实施记录（P-368）
+
+| # | 内容 | 位置 |
+|---|---|---|
+| 1 | `_identifiability_review_gate` 在 `_execute_research_decision` **最前**执行（先于 agent-mode 分支，否则 collider/biology/stat 模式会漏判）；三触发（`unidentifiable` deficiency / `deficiencies` 非空 / `mode ∈ {negative_result, preliminary_study}`）；**全绿不暂停** | [_analysis.py](../../researchclaw/pipeline/stage_impls/_analysis.py) |
+| 2 | **D-3 裁决 = 独立文件** `run_dir/identifiability_review.json`。理由：`stage_verdict` 属 Stage 18/20 的论文判审语义，混用会让「论文评审」与「可识别性复核」两套结论互相覆盖 | 同上 |
+| 3 | 记录须 `confirmed=true` + `attribution ∈ A..E` + ≥1 条 `evidence` 锚点；未齐备 ⇒ `PAUSED`（`decision=awaiting_identifiability_review`）⇒ 未复核无法进入 Stage 16 | 同上 |
+| 4 | 首次触发写**待填模板**（归因留空，不代填）；每次触发写 `stage-15/identifiability_review_state.json` 记录 triggers / reason / 草稿快照 | 同上 |
+| 5 | 不提供绕过开关（`--auto-approve` 亦不绕过，§7）；不自动生成归因（Q-5） | 同上 |
 
 ## 7. 与既有约束的一致性
 
@@ -248,7 +267,7 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 |---|---|
 | D-1 | ~~`tolerance_scale_mismatch` 的「比值阈值」取值~~ → **已标定（P-366）**：`tolerance / min_observable_effect` 的判红阈值 **T = 0.2**（规则 `ratio < T` 判红）；可行区间 `(0.125, 0.3333]` 由语料标定点夹出，反向读法已被机械反射证。见 §11.1 |
 | D-2 | ~~`hyperparam_drift` 的 `code_value` 提取范围~~ → **已标定（P-366）**：取 **`ast_all`**（全部 `*.py` 的模块级赋值 / 类属性 / 字典字面量，仅字面量）。夹具实测 recall 1.0 / fp 0，`main_py` 仅 0.333。见 §11.2 |
-| D-3 | U-5 的复核记录载体（新文件 `identifiability_review.json` vs 复用 `stage_verdict`）待实施批定 |
+| D-3 | ~~U-5 的复核记录载体~~ → **已裁决（P-368）= 独立文件** `identifiability_review.json`：`stage_verdict` 属 Stage 18/20 的论文判审语义，混用会让两套结论互相覆盖。见 §6.1 |
 | D-4 | ~~本 DESIGN 尚未经独立 pass 评审~~ → **已完成**（见 §10） |
 | D-5 | ~~声明落点（扩展蓝图 schema vs 新建并行文件）~~ → **已裁决 = A**：取扩展蓝图 schema（`blueprint.identifiability`），随 `_write_canonical_blueprint` 落盘，不新建并行文件；U-1 生成侧已按此实施（P-363） |
 | D-6 | ~~语料 16→20（F-3，U-3 前置）~~ → **已完成**（P-364）：补四条无正例码各 1 正例至 20 例，findings §12.2 与自检器计数同步，自检器新增 C-7 码覆盖门（10/10） |

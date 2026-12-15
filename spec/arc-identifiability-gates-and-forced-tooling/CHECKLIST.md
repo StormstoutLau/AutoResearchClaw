@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-CHECKLIST
 type: design
-version: 1.3
+version: 1.4
 status: accepted
 date: 2026-12-16
 depends: [arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION]
@@ -33,6 +33,10 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | C-15 | gate 注册 order=35 / `exit_class=unidentifiable`，且不扰动硬契约顺序 | `test_gate_registered_between_evidence_and_probe`、`test_contract_order_unchanged_by_the_new_gate`；[gate_registry.py](../../researchclaw/pipeline/gate_registry.py) | ✅ |
 | C-16 | 声明缺失只告警、声明被违反才失败（P-348 边界） | `test_missing_block_is_undeclared_not_failure`、`test_declared_but_violated_block_fails` | ✅ |
 | C-17 | 接线位置与出口类（源码级守卫） | `test_codegen_wires_the_gate_after_evidence_with_unidentifiable_exit` | ✅ |
+| C-18 | U-4 草稿七字段齐备且「读不到 = None」而非 False（P-368） | `test_complete_declaration_fills_every_mechanical_field`、`test_absent_declaration_stays_undetermined_not_false`；`pytest tests/test_p368_identifiability_draft_review.py` **24 passed** | ✅ |
+| C-19 | U-4 `UNIDENTIFIABLE` 缺失时记 critical 且文案禁止写成「证伪」 | `test_missing_controls_creates_unidentifiable_deficiency`（断言 suggested_fix 含 never） | ✅ |
+| C-20 | U-5 三触发与「全绿不暂停」 | `test_green_run_is_not_paused`、`test_unidentifiable_deficiency_pauses_and_writes_template`、`test_negative_result_mode_alone_pauses` | ✅ |
+| C-21 | U-5 未复核不得放行（载体 = 独立文件，D-3） | `test_unconfirmed_review_still_pauses`、`test_complete_review_lets_the_stage_continue`、`test_review_completeness_rejects_partial_records`（5 参数化）、`test_stage15_calls_the_gate_before_any_decision` | ✅ |
 
 ## 2. 测试与回归
 
@@ -60,6 +64,8 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | O-5 | U-3 **端到端未测**：跑通 `_code_generation` 需真实蓝图与真实生成，本批只用源码级接线守卫锁住顺序 / 出口类 / 工件名 | 首个现场 run 时核对 `identifiability_report.json` 的 `status` 与 gate 记录；若接线被重构挪位，守卫测试会红 |
 | O-6 | `claim_implementation[].code_ref` 只校验「指向已交付文件」，未解析 `file:line` 可达性（findings §9.3 原始要求） | 留后续批；当前口径已在 DESIGN §4.7 记录为残余风险 |
 | O-7 | D-2 的超参提取器尚未在真实 Stage-10 产物上复测（标定用的是合成夹具） | 首个现场 run 后用真实产物跑 `scripts/identifiability_calibration.py` 的对照；若出现 YAML / 环境变量 / argparse 表达则结论失效（DESIGN §11.2 kill criterion） |
+| O-8 | U-5 的复核由人工填 `identifiability_review.json`；本批只保证「未确认不放行」，不保证复核质量 | 复核模板含 `attribution_legend`（A..E）与 `evidence` 锚点字段；首个现场 run 验证一次真实填写流程 |
+| O-9 | U-4 的 `n_pred_zero_ratio` 依赖 `experiment_summary.json` 带 `n_pred`；两种来源（records / metrics_summary）都缺失时记 `None` | 若下游想硬性要求该读数，需先让 Stage 14 稳定产出 `n_pred`（另批） |
 
 ## 5. 回退确认
 
