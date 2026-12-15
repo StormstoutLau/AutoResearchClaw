@@ -44,6 +44,31 @@ def test_search_budget_only_forwards_explicit_values() -> None:
     assert novelty._search_budget(None, 7.0) == {"deadline_s": 7.0}
 
 
+def test_empty_sources_means_search_nothing() -> None:
+    """F-7（P-371）：空序列是「显式不检索」，与 None（沿用默认源）语义不同。"""
+    assert novelty._search_budget((), None) == {"sources": ()}
+
+
+def test_collect_deadline_defaults_to_unbounded() -> None:
+    """F-6（P-371）：主检索默认不设预算，避免砍召回。"""
+    assert LiteratureSearchConfig.collect_deadline_s == 0.0
+    assert _parse_literature_search_config({}).collect_deadline_s == 0.0
+    parsed = _parse_literature_search_config({"collect_deadline_s": 90})
+    assert parsed.collect_deadline_s == 90.0
+    assert _parse_literature_search_config({"collect_deadline_s": -1}).collect_deadline_s == 0.0
+
+
+def test_stage04_forwards_collect_deadline() -> None:
+    """F-6：预算必须真的接到 Stage 04 的检索调用上，否则配置形同虚设。"""
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "researchclaw" / "pipeline" / "stage_impls" / "_literature.py"
+    ).read_text(encoding="utf-8")
+    call = source.index("papers = search_papers_multi_query(")
+    window = source[call:call + 900]
+    assert "deadline_s=literature_config.collect_deadline_s" in window
+
+
 class _FakeClock:
     """替代 `search.time`，让预算判定可精确控制（不碰真实 time 模块）。"""
 

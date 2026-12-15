@@ -177,7 +177,7 @@ def test_unidentifiable_deficiency_pauses_and_writes_template(tmp_path: Path) ->
     template = json.loads((tmp_path / "identifiability_review.json").read_text(encoding="utf-8"))
     assert template["confirmed"] is False
     assert template["attribution"] == ""
-    assert "unidentifiable_deficiency" in template["triggers"]
+    assert "deficiency=unidentifiable" in template["triggers"]
 
 
 def test_negative_result_mode_alone_pauses(tmp_path: Path) -> None:
@@ -237,8 +237,65 @@ def test_review_state_records_triggers(tmp_path: Path) -> None:
         (stage_dir / "identifiability_review_state.json").read_text(encoding="utf-8")
     )
     assert state["required"] is True
-    assert "unidentifiable_deficiency" in state["triggers"]
-    assert "deficiencies_present" in state["triggers"]
+    assert "deficiency=unidentifiable" in state["triggers"]
+
+
+# ---------------------------------------------------- F-2 / F-4（P-371）
+def test_minor_quality_deficiency_does_not_pause(tmp_path: Path) -> None:
+    """F-4：种子不足这类 minor 质量缺陷不该要人工写可识别性复核。"""
+    _write_diagnosis(tmp_path, deficiencies=[
+        {"type": "few_seeds", "severity": "minor"},
+        {"type": "bad_hyperparams", "severity": "critical"},
+    ])
+    assert _identifiability_review_gate(tmp_path, tmp_path / "stage-15") is None
+
+
+def test_identifiability_deficiency_types_do_pause(tmp_path: Path) -> None:
+    for kind in ("no_baseline", "no_conditions", "identical_conditions", "synthetic_data"):
+        run_dir = tmp_path / kind
+        _write_diagnosis(run_dir, deficiencies=[{"type": kind, "severity": "critical"}])
+        result = _identifiability_review_gate(run_dir, run_dir / "stage-15")
+        assert result is not None, kind
+        state = json.loads(
+            (run_dir / "stage-15" / "identifiability_review_state.json").read_text(encoding="utf-8")
+        )
+        assert f"deficiency={kind}" in state["triggers"], kind
+
+
+def test_declared_draft_gap_pauses_without_deficiency(tmp_path: Path) -> None:
+    """F-4：草稿明确判定缺项时，即使 U-4 没记 deficiency 也要暂停。"""
+    _write_diagnosis(tmp_path, draft={
+        "status": "declared", "controls_present": False, "baselines_present": True,
+        "ground_truth_defined": True,
+    })
+    result = _identifiability_review_gate(tmp_path, tmp_path / "stage-15")
+    assert result is not None
+    state = json.loads(
+        (tmp_path / "stage-15" / "identifiability_review_state.json").read_text(encoding="utf-8")
+    )
+    assert "draft_gap" in state["triggers"]
+
+
+def test_undeclared_draft_with_no_deficiency_does_not_pause(tmp_path: Path) -> None:
+    _write_diagnosis(tmp_path, draft={"status": "undeclared"})
+    assert _identifiability_review_gate(tmp_path, tmp_path / "stage-15") is None
+
+
+def test_missing_diagnosis_is_logged_not_silent(tmp_path: Path, caplog) -> None:
+    """F-2：跳过必须留痕，否则运维分不清「放行」与「从未生效」。"""
+    with caplog.at_level("INFO"):
+        assert _identifiability_review_gate(tmp_path, tmp_path / "stage-15") is None
+    assert any("identifiability review skipped" in r.message for r in caplog.records)
+
+
+def test_unreadable_diagnosis_is_logged_as_warning(tmp_path: Path, caplog) -> None:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "experiment_diagnosis.json").write_text("{not json", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        assert _identifiability_review_gate(tmp_path, tmp_path / "stage-15") is None
+    assert any(
+        r.levelname == "WARNING" and "unreadable" in r.message for r in caplog.records
+    )
 
 
 def test_stage15_calls_the_gate_before_any_decision() -> None:

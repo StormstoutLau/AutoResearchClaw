@@ -1,7 +1,7 @@
----
+﻿---
 id: arc-retrieval-source-config-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-16
 depends: [arc-retrieval-source-config-IMPLEMENTATION]
@@ -24,6 +24,8 @@ upstream: arc-retrieval-source-config-IMPLEMENTATION
 | C-6 | Stage 08 把配置真正传下去（防「配置形同虚设」） | `test_synthesis_stage_passes_configured_sources_and_budget`（源码级守卫） | ✅ |
 | C-7 | **三个文献源客户端**在单元测试中不出网（范围限定见 O-2） | `test_literature_source_clients_are_offline`；[conftest.py](../../tests/conftest.py) | ✅ |
 | C-8 | 断网不破坏 `search_papers` 缓存逻辑 | `test_offline_fixture_does_not_break_cache_logic`；`pytest tests/test_rc_cache.py` **52 passed 含 novelty** | ✅ |
+| C-9 | Stage 04 独立预算（P-371/F-6） | `test_collect_deadline_defaults_to_unbounded`（默认 0、可覆盖、负值归零）、`test_stage04_forwards_collect_deadline`（源码级守卫） | ✅ |
+| C-10 | 空源 = 显式不检索（P-371/F-7） | `test_empty_sources_means_search_nothing` | ✅ |
 
 ## 2. 测试与回归
 

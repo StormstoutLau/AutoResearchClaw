@@ -1,7 +1,7 @@
----
+﻿---
 id: arc-retrieval-source-config-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-16
 depends: [arc-retrieval-source-config-DESIGN]
@@ -21,6 +21,8 @@ upstream: arc-retrieval-source-config-DESIGN
 | 3 | [_synthesis.py](../../researchclaw/pipeline/stage_impls/_synthesis.py) | Stage 08 从 `config.literature_search` 取 `sources` 与 `search_deadline_s`，用 `getattr` 容忍最小配置 |
 | 4 | [config.py](../../researchclaw/config.py) | `LiteratureSearchConfig.search_deadline_s: float = 20.0`；解析时 `max(0.0, _safe_float(...))` |
 | 5 | [conftest.py](../../tests/conftest.py) | autouse fixture 把 `search_openalex` / `search_semantic_scholar` / `search_arxiv` 短路成 `[]` |
+| 6 | [config.py](../../researchclaw/config.py) + [_literature.py](../../researchclaw/pipeline/stage_impls/_literature.py) | P-371/F-6：新增 `collect_deadline_s`（默认 0 = 不限）并接到 Stage 04 的 `search_papers_multi_query` 调用 |
+| 7 | [novelty.py](../../researchclaw/literature/novelty.py) | P-371/F-7：`_search_budget` 改用 `is not None`，空序列表达「显式不检索」 |
 
 ## 2. 部署注意
 

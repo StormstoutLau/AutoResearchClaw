@@ -1195,6 +1195,15 @@ def _apply_drift_guard(
 _IDENT_REVIEW_NAME = "identifiability_review.json"
 _IDENT_REVIEW_STATE = "identifiability_review_state.json"
 _IDENT_ATTRIBUTION_LEVELS = ("A", "B", "C", "D", "E")
+# F-4（P-371）：只有这些 deficiency 类型意味着「本次结果无法判定」，才值得
+# 让人工写一份可识别性复核。质量类缺陷（种子不足、超参、崩溃、超时…）不在此列。
+_IDENT_TRIGGER_DEFICIENCIES = frozenset({
+    "unidentifiable",       # U-4 新增：声明明确缺 controls / baselines / 真值
+    "no_conditions",        # 没有任何条件跑完 ⇒ 无结果可判
+    "no_baseline",          # 缺基线 ⇒ 改进量无意义
+    "identical_conditions",  # 条件间无差异 ⇒ 无法归因
+    "synthetic_data",       # 仅拿到合成兜底数据 ⇒ 结论不成立
+})
 
 
 def _review_complete(review: object) -> tuple[bool, str]:
@@ -1252,12 +1261,28 @@ def _identifiability_review_gate(run_dir: Path, stage_dir: Path) -> StageResult 
     """
     diagnosis_path = run_dir / "experiment_diagnosis.json"
     if not diagnosis_path.is_file():
+        # F-2（P-371）：agent-mode 沙箱按设计跳过 Stage 14 诊断，因此这里没有
+        # 输入。跳过是预期行为，但必须留痕——否则运维无法判断本门是「放行」
+        # 还是「从未生效」。
+        logger.info(
+            "Stage 15: identifiability review skipped — no experiment_diagnosis.json "
+            "(agent-mode sandboxes skip Stage 14 diagnosis by design)",
+        )
         return None
     try:
         payload = json.loads(diagnosis_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError) as exc:
+        logger.warning(
+            "Stage 15: identifiability review skipped — experiment_diagnosis.json "
+            "is unreadable: %s",
+            exc,
+        )
         return None
     if not isinstance(payload, dict):
+        logger.warning(
+            "Stage 15: identifiability review skipped — experiment_diagnosis.json "
+            "is not an object",
+        )
         return None
 
     diagnosis = payload.get("diagnosis")
@@ -1270,13 +1295,21 @@ def _identifiability_review_gate(run_dir: Path, stage_dir: Path) -> StageResult 
     mode = str((quality if isinstance(quality, dict) else {}).get("mode") or "")
 
     triggers: list[str] = []
-    if any(
-        isinstance(item, dict) and item.get("type") == "unidentifiable"
-        for item in deficiencies
+    # F-4（P-371）：触发面从「任意 deficiency」收窄到**可识别性相关**的类型。
+    # 用 `INSUFFICIENT_SEEDS`（severity=minor）这类质量缺陷去要人工写一份
+    # identifiability_review.json 属于过度拦截，与项目防 strand 取向冲突。
+    for item in deficiencies:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "")
+        if kind in _IDENT_TRIGGER_DEFICIENCIES:
+            triggers.append(f"deficiency={kind}")
+    # 声明已给且明确缺项 ⇒ 也属可识别性问题（覆盖 U-4 未及记 deficiency 的情形）
+    if str(draft.get("status") or "") == "declared" and any(
+        draft.get(field) is False
+        for field in ("controls_present", "baselines_present", "ground_truth_defined")
     ):
-        triggers.append("unidentifiable_deficiency")
-    if deficiencies:
-        triggers.append("deficiencies_present")
+        triggers.append("draft_gap")
     if mode in ("negative_result", "preliminary_study"):
         triggers.append(f"paper_mode={mode}")
     if not triggers:

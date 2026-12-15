@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-CHECKLIST
 type: design
-version: 1.5
+version: 1.6
 status: accepted
 date: 2026-12-16
 depends: [arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION]
@@ -38,6 +38,8 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | C-20 | U-5 三触发与「全绿不暂停」 | `test_green_run_is_not_paused`、`test_unidentifiable_deficiency_pauses_and_writes_template`、`test_negative_result_mode_alone_pauses` | ✅ |
 | C-21 | U-5 未复核不得放行（载体 = 独立文件，D-3） | `test_unconfirmed_review_still_pauses`、`test_complete_review_lets_the_stage_continue`、`test_review_completeness_rejects_partial_records`（5 参数化）、`test_stage15_calls_the_gate_before_any_decision` | ✅ |
 | C-22 | P-363 的 B 档曾连带打掉两个 Stage 09 用例，已修复（P-370） | 两处 plan fixture 补 `controls` / `ground_truth` 并加注释：`test_p348_metric_contract.py` 的 `_STAGE9_PLAN`、`test_stage_claim_hooks.py` 的 `_plan_yaml()`；`pytest tests/test_p348_metric_contract.py tests/test_stage_claim_hooks.py` → **55 passed**；DESIGN §10.4 | ✅ |
+| C-23 | 触发面收窄：质量类缺陷不再要人工复核（P-371/F-4） | `test_minor_quality_deficiency_does_not_pause`（`few_seeds` + `bad_hyperparams` 不暂停）、`test_identifiability_deficiency_types_do_pause`（四类逐一暂停）、`test_declared_draft_gap_pauses_without_deficiency`、`test_undeclared_draft_with_no_deficiency_does_not_pause` | ✅ |
+| C-24 | 输入缺失/不可读时留痕，不再静默跳过（P-371/F-2） | `test_missing_diagnosis_is_logged_not_silent`、`test_unreadable_diagnosis_is_logged_as_warning`；[_analysis.py](../../researchclaw/pipeline/stage_impls/_analysis.py) | ✅ |
 
 ## 2. 测试与回归
 

@@ -189,10 +189,11 @@ def _search_budget(
     """只把**显式给定**的检索预算传给 ``search_papers_multi_query``。
 
     ``None`` 表示沿用检索模块自己的默认源与无预算——默认值只在一处定义，
-    避免「改了 A 忘了 B」的漂移。
+    避免「改了 A 忘了 B」的漂移。空序列 ``()`` 是**显式要求不检索**，与
+    ``None`` 语义不同，必须透传（F-7 / P-371）。
     """
     budget: dict[str, Any] = {}
-    if sources:
+    if sources is not None:
         budget["sources"] = tuple(sources)
     if deadline_s is not None:
         budget["deadline_s"] = deadline_s

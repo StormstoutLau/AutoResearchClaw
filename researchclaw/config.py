@@ -332,6 +332,11 @@ class LiteratureSearchConfig:
     # it a novelty check inherits S2's 429 retries/back-off and the breaker
     # cooldown (120 s → 600 s), so stage runtime becomes unpredictable.
     search_deadline_s: float = 20.0
+    # P-371 (F-6): budget for the Stage 04 *primary* collection.  Default 0 =
+    # no budget: primary collection legitimately fans out over expanded queries
+    # and is already bounded by max_results_per_query, so forcing the novelty
+    # budget here would cut recall (a quality regression, not a fix).
+    collect_deadline_s: float = 0.0
     openalex_email: str = "researchclaw@users.noreply.github.com"
     openalex_api_key: str = ""
     openalex_api_key_env: str = "OPENALEX_API_KEY"
@@ -1686,6 +1691,13 @@ def _parse_literature_search_config(data: dict[str, Any]) -> LiteratureSearchCon
             _safe_float(
                 data.get("search_deadline_s"),
                 LiteratureSearchConfig.search_deadline_s,
+            ),
+        ),
+        collect_deadline_s=max(
+            0.0,
+            _safe_float(
+                data.get("collect_deadline_s"),
+                LiteratureSearchConfig.collect_deadline_s,
             ),
         ),
     )

@@ -1,10 +1,10 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-DESIGN
 type: design
-version: 1.6
+version: 1.7
 status: verified
 date: 2026-12-16
-review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7；P-368 U-4/U-5 实施记录见 §5.5 / §6.1（D-3 裁决为独立复核文件）；P-370 补 §10.4 异构复核记录（F-1 归属订正为 P-363 并以 fixture 修复）
+review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7；P-368 U-4/U-5 实施记录见 §5.5 / §6.1（D-3 裁决为独立复核文件）；P-370 补 §10.4 异构复核记录（F-1 归属订正为 P-363 并以 fixture 修复）；P-371 按 §10.4 的 F-2/F-4 裁决收窄触发面并补齐跳过留痕（§6.1 第 6/7 行）
 depends: [arc-identifiability-gates-and-forced-tooling-RESEARCH, arc-identifiability-preflight-findings-RESEARCH, arc-identifiability-corpus-CHECKLIST, arc-tool-events-ledger-CHECKLIST]
 upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 ---
@@ -225,7 +225,7 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 | # | 内容 |
 |---|---|
 | 1 | Stage 15 读取 `identifiability_draft`（U-4 产出） |
-| 2 | **复核触发范围（评审 F-4 收窄）**：仅当草稿含 `unidentifiable` 标记、或 `deficiencies` 非空、或 `PaperMode ∈ {negative_result, preliminary_study}` 时 → `PAUSED`（`decision=awaiting_identifiability_review`）；**全绿草稿不暂停**（否则每条 run 都要人工复核，成本不可接受） |
+| 2 | **复核触发范围（评审 F-4 收窄；P-371 再收窄）**：仅当存在**可识别性相关** deficiency（`unidentifiable` / `no_conditions` / `no_baseline` / `identical_conditions` / `synthetic_data`）、或草稿 `status=declared` 且三项之一为 `False`（`draft_gap`）、或 `PaperMode ∈ {negative_result, preliminary_study}` 时 → `PAUSED`（`decision=awaiting_identifiability_review`）。**质量类缺陷（种子不足 / 超参 / 崩溃 / 超时）不触发**；**全绿草稿不暂停**（否则每条 run 都要人工复核，成本不可接受） |
 | 3 | 复核记录由 `reviewer_model` + 人工确认写入 `identifiability_review.json`（含归因结论 A..E 与证据锚点） |
 | 4 | 未复核不得进入 Stage 16 |
 
@@ -240,6 +240,8 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 | 3 | 记录须 `confirmed=true` + `attribution ∈ A..E` + ≥1 条 `evidence` 锚点；未齐备 ⇒ `PAUSED`（`decision=awaiting_identifiability_review`）⇒ 未复核无法进入 Stage 16 | 同上 |
 | 4 | 首次触发写**待填模板**（归因留空，不代填）；每次触发写 `stage-15/identifiability_review_state.json` 记录 triggers / reason / 草稿快照 | 同上 |
 | 5 | 不提供绕过开关（`--auto-approve` 亦不绕过，§7）；不自动生成归因（Q-5） | 同上 |
+| 6 | **P-371（F-4）** 触发面由「任意 `deficiencies` 非空」收窄为 `_IDENT_TRIGGER_DEFICIENCIES` 五类 + `draft_gap`。原口径会让 `INSUFFICIENT_SEEDS`（severity=minor）也停下整条流水线等人工写复核，与防 strand 取向冲突 | 同上 |
+| 7 | **P-371（F-2）** 输入缺失时**留痕**：无 `experiment_diagnosis.json` 记 `info`（agent-mode 沙箱按设计跳过 Stage 14 诊断），文件不可读或非对象记 `warning`。原实现静默 `return None`，运维无法区分「放行」与「从未生效」 | 同上 |
 
 ## 7. 与既有约束的一致性
 
