@@ -325,6 +325,15 @@ _STAGE9_PLAN = (
     "metrics: []\n"
     "risks: [drift]\n"
     "compute_budget: {max_gpu: 1, max_hours: 4}\n"
+    # U-1（P-363）的 B 档会因缺 controls / ground_truth 直接 FAILED。本用例只验
+    # metric 契约（缺 metric 记 WARN 且不暂停），因此这里补齐可识别性声明，
+    # 让断言只受 metric 路径影响。删掉这几行会让本用例被 B 档连带打掉（P-370）。
+    "controls:\n"
+    "  positive:\n    condition_ref: injected_step\n"
+    "  negative:\n    condition_ref: flat_noise\n"
+    "ground_truth:\n"
+    "  definition: injected change points\n"
+    "  ambiguity_rule: ±3 rows\n"
 )
 
 

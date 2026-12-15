@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-CHECKLIST
 type: design
-version: 1.4
+version: 1.5
 status: accepted
 date: 2026-12-16
 depends: [arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION]
@@ -37,6 +37,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | C-19 | U-4 `UNIDENTIFIABLE` 缺失时记 critical 且文案禁止写成「证伪」 | `test_missing_controls_creates_unidentifiable_deficiency`（断言 suggested_fix 含 never） | ✅ |
 | C-20 | U-5 三触发与「全绿不暂停」 | `test_green_run_is_not_paused`、`test_unidentifiable_deficiency_pauses_and_writes_template`、`test_negative_result_mode_alone_pauses` | ✅ |
 | C-21 | U-5 未复核不得放行（载体 = 独立文件，D-3） | `test_unconfirmed_review_still_pauses`、`test_complete_review_lets_the_stage_continue`、`test_review_completeness_rejects_partial_records`（5 参数化）、`test_stage15_calls_the_gate_before_any_decision` | ✅ |
+| C-22 | P-363 的 B 档曾连带打掉两个 Stage 09 用例，已修复（P-370） | 两处 plan fixture 补 `controls` / `ground_truth` 并加注释：`test_p348_metric_contract.py` 的 `_STAGE9_PLAN`、`test_stage_claim_hooks.py` 的 `_plan_yaml()`；`pytest tests/test_p348_metric_contract.py tests/test_stage_claim_hooks.py` → **55 passed**；DESIGN §10.4 | ✅ |
 
 ## 2. 测试与回归
 
@@ -66,6 +67,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | O-7 | D-2 的超参提取器尚未在真实 Stage-10 产物上复测（标定用的是合成夹具） | 首个现场 run 后用真实产物跑 `scripts/identifiability_calibration.py` 的对照；若出现 YAML / 环境变量 / argparse 表达则结论失效（DESIGN §11.2 kill criterion） |
 | O-8 | U-5 的复核由人工填 `identifiability_review.json`；本批只保证「未确认不放行」，不保证复核质量 | 复核模板含 `attribution_legend`（A..E）与 `evidence` 锚点字段；首个现场 run 验证一次真实填写流程 |
 | O-9 | U-4 的 `n_pred_zero_ratio` 依赖 `experiment_summary.json` 带 `n_pred`；两种来源（records / metrics_summary）都缺失时记 `None` | 若下游想硬性要求该读数，需先让 Stage 14 稳定产出 `n_pred`（另批） |
+| O-10 | U-1 的 B 档为硬失败，其安全性依赖「生成侧稳定产出 controls / ground_truth」（同 O-3） | 现场产出率低时可用 `experiment.identifiability_gate=false` 临时放行；若长期偏低，应改 B 档为 PAUSED 而非 FAILED（见 DESIGN §2.2 与 §10.4 F-1 的归属结论） |
 
 ## 5. 回退确认
 

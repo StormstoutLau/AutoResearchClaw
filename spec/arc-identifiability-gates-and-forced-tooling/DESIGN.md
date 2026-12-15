@@ -1,10 +1,10 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-DESIGN
 type: design
-version: 1.5
+version: 1.6
 status: verified
 date: 2026-12-16
-review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7；P-368 U-4/U-5 实施记录见 §5.5 / §6.1（D-3 裁决为独立复核文件）
+review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7；P-368 U-4/U-5 实施记录见 §5.5 / §6.1（D-3 裁决为独立复核文件）；P-370 补 §10.4 异构复核记录（F-1 归属订正为 P-363 并以 fixture 修复）
 depends: [arc-identifiability-gates-and-forced-tooling-RESEARCH, arc-identifiability-preflight-findings-RESEARCH, arc-identifiability-corpus-CHECKLIST, arc-tool-events-ledger-CHECKLIST]
 upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 ---
@@ -304,6 +304,22 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 设计成立；F-1 是唯一会**阻断实施**的发现（不修则 U-1 上线即全量 fail-fast），已通过 §2.6 把生成侧纳入 U-1 范围并挂 D-5 裁决。其余发现为一致性修正与覆盖面补齐，均已就地合并。U-1 的批次验收（§8）已按评审结论更新。
 
 > **P-364 机械同步**：§10.2 的 F-3 已闭环（语料 16→20，10/10 码有正例），D-5/D-6 状态回填至 §9；本文件内容未发生设计变更，仅计数与状态同步。
+
+### 10.4 异构复核记录（P-370，P-362..P-369 分支）
+
+> 由另一模型对 P-362..P-369 做独立审查（全量 pytest + 机械复核矩阵 + 基线对照）。以下为复核结论与**对复核意见本身的订正**。
+
+| 复核项 | 裁决 | 依据 / 处置 |
+|---|---|---|
+| F-1：U-1 的 B 档打掉 2 个既有用例 | **成立，但归属与定性需订正** | 用 `git worktree add --detach HEAD`（不含 P-369）复跑，两例**同样失败** ⇒ 引入者是 **P-363**，非 P-369；且两例原意是 metric 契约，不是「P-348 反 strand 契约」。修法 = 补 fixture 声明（P-370），非放宽 B 档、非改断言 |
+| F-2：U-5 在 agent 模式静默跳过 | 成立，影响被高估 | 缺口在数据层（`runner.py` L1363 跳过诊断）；且门无诊断文件时静默 `return None`、无日志，运维无法察觉——静默才是真问题，留后续批 |
+| F-3：断网覆盖不完整 | 成立（属**声明过宽**，非实际出网） | `test_trends` 自行 patch 了 `_fetch_arxiv`，今日无泄漏；已把 C-7 从「单元测试不出网」收敛为「三个文献源客户端不出网」，并在 O-2 列明未覆盖路径 |
+| F-4：U-5 对 `minor` 缺陷也暂停 | 成立，属设计取舍失当 | `INSUFFICIENT_SEEDS` 为 `minor` 却会暂停整条流水线；触发应只认 `unidentifiable` 或草稿缺项。留后续批 |
+| F-5：测试写共享文献缓存 | 成立，但归因不准 | `test_rc_literature` 的 `oalex-ok` 条目在 P-369 之前就已写入 ⇒ 属既有问题被加剧；缓存仅在源失败时读取，无数据丢失 |
+| F-6：Stage 04 未传 `deadline_s` | 成立 | `_literature.py` L447-456 传了 `sources` 未传预算。留后续批 |
+| F-7：`_search_budget` 无法表达「不检索」 | 成立（P3） | `if sources:` 使空元组回落默认源。留后续批 |
+
+**基线对照方法**（本批复用）：`git worktree add <dir> HEAD` 得到不含未提交改动的独立副本，先校验 `researchclaw.__file__` 指向副本，再复跑争议用例。这是把「新引入 / 既有」分开的唯一可靠测法，避免只凭错误性质推断。
 
 ## 11. 标定记录（P-366）
 
