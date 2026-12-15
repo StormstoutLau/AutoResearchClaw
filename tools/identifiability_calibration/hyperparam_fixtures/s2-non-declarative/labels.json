@@ -1,0 +1,6 @@
+{
+  "scenario": "s2-non-declarative",
+  "note": "两个名字都出现在非声明性位置：函数内由 x.shape 推出的 hidden_dim、函数默认参数 n_train_steps=300、模块级循环变量 n_train_steps、以及 None 占位的 dict。任何一种被报成 drift 都是误报。",
+  "design": { "hidden_dim": 32, "n_train_steps": 2000 },
+  "expected_drift": {}
+}

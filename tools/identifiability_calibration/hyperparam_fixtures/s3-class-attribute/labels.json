@@ -1,0 +1,6 @@
+{
+  "scenario": "s3-class-attribute",
+  "note": "超参以类属性声明在 trainer.py（24 vs 设计 32），main.py 的 CONFIG 与设计一致；main.py 里还有一条 'hidden_dim=24' 的日志字符串，按正则扫会被误抓，AST 侧必须忽略。",
+  "design": { "n_train_steps": 2000, "hidden_dim": 32 },
+  "expected_drift": { "hidden_dim": 24 }
+}

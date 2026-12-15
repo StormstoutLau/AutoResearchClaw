@@ -1,0 +1,6 @@
+{
+  "scenario": "s1-real-p346",
+  "note": "形态取自 p346 实况（RESEARCH §2.3 C 类）：n_train_steps 在 main.py 的 HYPERPARAMETERS 里被改成 300（设计/默认 2000）；hidden_dim 两套真值并存——main.py 声明 32、models.py 实际建 24。config.py 是随实验落盘的默认值（2000/32），与设计一致，不构成 drift。",
+  "design": { "n_train_steps": 2000, "hidden_dim": 32 },
+  "expected_drift": { "n_train_steps": 300, "hidden_dim": 24 }
+}

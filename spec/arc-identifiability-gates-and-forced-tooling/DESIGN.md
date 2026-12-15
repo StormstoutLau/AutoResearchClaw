@@ -1,10 +1,10 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-DESIGN
 type: design
-version: 1.2
+version: 1.3
 status: verified
 date: 2026-12-16
-review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）
+review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）
 depends: [arc-identifiability-gates-and-forced-tooling-RESEARCH, arc-identifiability-preflight-findings-RESEARCH, arc-identifiability-corpus-CHECKLIST, arc-tool-events-ledger-CHECKLIST]
 upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 ---
@@ -229,12 +229,13 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 
 | ID | 事项 |
 |---|---|
-| D-1 | `tolerance_scale_mismatch` 的「比值阈值」取值需在 U-3 实施批用 20 例语料标定（语料已含 `tolerance=3 / min_effect=24` 与对齐例 `8/24`） |
-| D-2 | `hyperparam_drift` 的 `code_value` 提取范围（只读 `main.py` 常量 vs AST 全模块）需 U-3 定 |
+| D-1 | ~~`tolerance_scale_mismatch` 的「比值阈值」取值~~ → **已标定（P-366）**：`tolerance / min_observable_effect` 的判红阈值 **T = 0.2**（规则 `ratio < T` 判红）；可行区间 `(0.125, 0.3333]` 由语料标定点夹出，反向读法已被机械反射证。见 §11.1 |
+| D-2 | ~~`hyperparam_drift` 的 `code_value` 提取范围~~ → **已标定（P-366）**：取 **`ast_all`**（全部 `*.py` 的模块级赋值 / 类属性 / 字典字面量，仅字面量）。夹具实测 recall 1.0 / fp 0，`main_py` 仅 0.333。见 §11.2 |
 | D-3 | U-5 的复核记录载体（新文件 `identifiability_review.json` vs 复用 `stage_verdict`）待实施批定 |
 | D-4 | ~~本 DESIGN 尚未经独立 pass 评审~~ → **已完成**（见 §10） |
 | D-5 | ~~声明落点（扩展蓝图 schema vs 新建并行文件）~~ → **已裁决 = A**：取扩展蓝图 schema（`blueprint.identifiability`），随 `_write_canonical_blueprint` 落盘，不新建并行文件；U-1 生成侧已按此实施（P-363） |
 | D-6 | ~~语料 16→20（F-3，U-3 前置）~~ → **已完成**（P-364）：补四条无正例码各 1 正例至 20 例，findings §12.2 与自检器计数同步，自检器新增 C-7 码覆盖门（10/10） |
+| D-7 | **条件集的机械定义**（F-7）：`exp_plan.yaml` 无独立 `conditions` 键 ⇒ 条件集 = `baselines ∪ proposed_methods ∪ ablations` 的名称并集，U-1/U-3 实施批按此实现 |
 
 ## 10. 独立评审记录（D-4，2026-12-16）
 
@@ -267,4 +268,36 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 设计成立；F-1 是唯一会**阻断实施**的发现（不修则 U-1 上线即全量 fail-fast），已通过 §2.6 把生成侧纳入 U-1 范围并挂 D-5 裁决。其余发现为一致性修正与覆盖面补齐，均已就地合并。U-1 的批次验收（§8）已按评审结论更新。
 
 > **P-364 机械同步**：§10.2 的 F-3 已闭环（语料 16→20，10/10 码有正例），D-5/D-6 状态回填至 §9；本文件内容未发生设计变更，仅计数与状态同步。
-| D-7 | **条件集的机械定义**（F-7）：`exp_plan.yaml` 无独立 `conditions` 键 ⇒ 条件集 = `baselines ∪ proposed_methods ∪ ablations` 的名称并集，U-1/U-3 实施批按此实现 |
+
+## 11. 标定记录（P-366）
+
+> 动手前 D-1 / D-2 都是「需要实测才能定」的经验问题。本批**不改管线代码**，只做只读标定：`scripts/identifiability_calibration.py` + `tools/identifiability_calibration/hyperparam_fixtures/`（3 组带标签夹具）+ `tests/test_p366_identifiability_calibration.py`（12 例）。
+
+### 11.1 D-1：`tolerance_scale_mismatch` 的比值阈值
+
+标定点取自语料中同时声明 `metric_definition.tolerance` 与 `min_observable_effect` 的三例（由 `expected_codes` 决定该点是否应判红）：
+
+| 用例 | tolerance | min_observable_effect | 比值 | 应判红 |
+|---|---|---|---|---|
+| `metric-target-scale-mismatch` | 3 | 24 | 0.125 | 是 |
+| `metric-target-aligned` | 8 | 24 | 0.3333 | 否 |
+| `clean-all-green` | 8 | 24 | 0.3333 | 否 |
+
+- **可行区间**：规则写成 `ratio < T` 判红时，T 必须大于每个判红点、不大于每个不判红点 ⇒ `T ∈ (0.125, 0.3333]`。
+- **方向反射证**：若写成 `ratio > T` 判红，需 `T < 0.125` 且 `T ≥ 0.3333`，无解 ⇒ 该读法被机械排除（不是靠人解释）。
+- **取值**：几何中点 0.2041 取整到 **0.2**，两侧余量分别 1.6× / 1.67×（近似对称）。
+- **kill criterion**：新标定点若落在 `(0.125, 0.3333)` 内，则阈值无解，须重标定并把该点写入本节。
+- **语义依据**：p346 实况是 gradual ramp 宽 24 而 `cp_tolerance=3`，落在 ramp 尾部的正确检出被判非法（RESEARCH §2.2）。故「容差远小于信号尺度」是错配方向。
+
+### 11.2 D-2：`hyperparam_drift` 的 `code_value` 提取范围
+
+夹具三组：`s1-real-p346`（main.py 的 `HYPERPARAMETERS` 覆盖 300 vs 设计 2000；`hidden_dim` 32/24 两套真值分居 main.py 与 models.py；config.py 的默认值 2000/32 与设计一致）、`s2-non-declarative`（由 `x.shape` 推出的值、函数默认参数、模块级循环变量、`None` 占位）、`s3-class-attribute`（超参为 `trainer.py` 的类属性 24，main.py 里只有一条 `hidden_dim=24` 日志字符串）。
+
+| 策略 | tp | fp | fn | precision | recall |
+|---|---|---|---|---|---|
+| `main_py`（只读 main.py 模块级） | 1 | 0 | 2 | 1.0 | **0.333** |
+| `ast_all`（全 `*.py`，仅字面量） | 3 | 0 | 0 | 1.0 | **1.0** |
+
+- **取 `ast_all`**：漏掉的两处（models.py 的 `HIDDEN_DIM`、trainer.py 的类属性）正是 p346「两套真值并存」的形态；`main_py` 即便精度满分也只有三分之一的召回。
+- **误报由过滤而非靠运气挡住**：只认模块作用域与类体的 `Assign` / `AnnAssign`；函数体、循环目标、`self.x = ...` 一律不计；右值必须 `ast.literal_eval` 可得且非 `None`；字典字面量按键展开。字符串内容（日志里的 `hidden_dim=24`）天然不参与。
+- **残余风险（须在 U-3 记录）**：仓内没有真实 Stage-10 产物（p346 的 `stage-10/` 未落盘），夹具是按 RESEARCH §2.3 记录的形态**合成**的，属 S1 缺陷型证据。U-3 上线后应用真实产物复测一次；若真实产物出现字面量之外的超参表达（YAML / 环境变量 / argparse），提取器需扩，且本条结论随之失效。

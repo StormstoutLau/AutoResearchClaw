@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-CHECKLIST
 type: design
-version: 1.1
+version: 1.2
 status: accepted
 date: 2026-12-16
 depends: [arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION]
@@ -28,6 +28,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | C-10 | 生成侧三域 prompt 均请求 `controls` / `ground_truth` | [ml.py L370-379](../../researchclaw/prompts/ml.py#L370-L379)、[hep.py L501-510](../../researchclaw/prompts/hep.py#L501-L510)、[biology.py L107-116](../../researchclaw/prompts/biology.py#L107-L116) | ✅ |
 | C-11 | 完整 plan 不被误拦 | `test_complete_plan_is_not_rejected_by_the_gate`、`test_complete_plan_has_no_gaps` | ✅ |
 | C-12 | U-3 语料前置：20 例且 10/10 码有正例（D-6，P-364） | `python scripts/identifiability_corpus_check.py` → `cases=20 positive=15 negative=5 families=10 codes=10/10 violations=0`；`test_every_code_has_a_positive_case`、`test_uncovered_code_is_reported`；[corpus.json](../../tools/identifiability_corpus/corpus.json) | ✅ |
+| C-13 | D-1 比值阈值 0.2、D-2 取 `ast_all`（P-366） | `python scripts/identifiability_calibration.py` → `D-1 points=3 interval=(0.125, 0.333333] threshold=0.2 reverse_refuted=True` / `D-2 ast_all tp=3 fp=0 fn=0` / `推荐 ast_all（达标）`；[DESIGN §11](../arc-identifiability-gates-and-forced-tooling/DESIGN.md)；`test_recommended_threshold_sits_inside_interval_with_margin`、`test_ast_all_is_perfect_on_labeled_fixtures`、`test_non_declarative_usages_are_not_reported` | ✅ |
 
 ## 2. 测试与回归
 
