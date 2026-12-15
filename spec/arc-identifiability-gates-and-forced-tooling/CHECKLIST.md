@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-CHECKLIST
 type: design
-version: 1.7
+version: 1.8
 status: accepted
 date: 2026-12-16
 depends: [arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION]
@@ -72,7 +72,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | O-2 | 三个域 prompt 已改，但**其他域变体**（如 economics / physics 非 HEP）未逐一检查 | 若存在其它 `experiment_design` prompt 变体，须在 U-3 批补 |
 | O-3 | 未在真实端点验证模型是否稳定产出 `controls` / `ground_truth` | 首个现场 run 观察；若产出率低，需在 prompt 加 few-shot 或放宽 B 档 |
 | O-4 | U-3 已实施（P-367）：十码 + gate order=35 + 20 例对账 | 语料前置已解除（P-364 / D-6）；D-5 落点已按 A 落地（`blueprint.identifiability`） |
-| O-5 | U-3 **端到端未测**：跑通 `_code_generation` 需真实蓝图与真实生成，本批只用源码级接线守卫锁住顺序 / 出口类 / 工件名 | **P-372 现场核验**：真实 `architecture_spec.json` 仅 `['files','metric']` ⇒ `undeclared`（不 strand）；补声明后门判 `fail` 并命中 3 条真实 `hyperparam_drift` ⇒ 判据与真实漂移对得上。仅剩执行面待首次现场 Stage 10（DESIGN §12.1） |
+| O-5 | U-3 **端到端未测**：跑通 `_code_generation` 需真实蓝图与真实生成，本批只用源码级接线守卫锁住顺序 / 出口类 / 工件名 | **P-372 现场核验（产物面）**：真实 `architecture_spec.json` 仅 `['files','metric']` ⇒ `undeclared`（不 strand）；补声明后门判 `fail` 并命中 3 条真实 `hyperparam_drift` ⇒ 判据与真实漂移对得上。**P-373 执行面**：用真实 `_execute_code_generation`（桩 LLM + 合成健康项目）三态回归验证 —— 声明一致 `pass`→`grant`、违反 `FAILED`+`unidentifiable` 且无 `grant`、无声明 `warn`→`grant`；顺序 `evidence < identifiability < grant`（`test_p373_identifiability_execution_path.py` **4 passed**）。**仍未做**：C 站真实 LLM 首次现场 run（成本约 62 分钟 / 约 4800 万 tokens，p343 参考），留观察项 |
 | O-6 | `claim_implementation[].code_ref` 只校验「指向已交付文件」，未解析 `file:line` 可达性（findings §9.3 原始要求） | **P-372 复核仍未修**：`main.py:99999` 通过校验，只有缺文件被抓（DESIGN §12.1）。登记后续批，本批不动 |
 | O-7 | D-2 的超参提取器尚未在真实 Stage-10 产物上复测（标定用的是合成夹具） | **P-372 已用真实产物复测**：55 条声明 / 30 个名字、`HYPERPARAMETERS` 30/30 命中、3 处双真值、0 处 YAML/env/argparse ⇒ D-2 结论维持，kill criterion 未触发（DESIGN §12.2） |
 | O-8 | U-5 的复核由人工填 `identifiability_review.json`；本批只保证「未确认不放行」，不保证复核质量 | **P-372 现场核验**：真实 run 无 `experiment_diagnosis.json` ⇒ 记 INFO 跳过；模板 10 键、空/半填不放行、填齐放行均通过。真实人工填写待 Stage 15 首次发生 |

@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-DESIGN
 type: design
-version: 1.8
+version: 1.9
 status: verified
 date: 2026-12-16
 review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7；P-368 U-4/U-5 实施记录见 §5.5 / §6.1（D-3 裁决为独立复核文件）；P-370 补 §10.4 异构复核记录（F-1 归属订正为 P-363 并以 fixture 修复）；P-371 按 §10.4 的 F-2/F-4 裁决收窄触发面并补齐跳过留痕（§6.1 第 6/7 行）
@@ -380,7 +380,7 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 
 | 项 | 现场读数 | 处置 |
 |---|---|---|
-| O-5 | 真实 `architecture_spec.json` 顶层仅 `['files','metric']`，无 `identifiability` ⇒ `undeclared`（只告警、不 strand）；把计划默认值写成声明后门判 `fail` 并给出 3 条 `hyperparam_drift` | 产物面已验证；执行面（真实 Stage 10 调度）留待首次现场 run |
+| O-5 | 真实 `architecture_spec.json` 顶层仅 `['files','metric']`，无 `identifiability` ⇒ `undeclared`（只告警、不 strand）；把计划默认值写成声明后门判 `fail` 并给出 3 条 `hyperparam_drift` | 产物面已验证；**执行面由 P-373 用真实 `_execute_code_generation`（桩 LLM + 合成健康项目）三态验证**：声明一致 `pass`→`grant`、违反 `FAILED`+`unidentifiable` 且无 `grant`、无声明 `warn`→`grant`；顺序 `evidence < identifiability < grant`（见 `arc-identifiability-execution-path`）。真实 LLM 现场 run 仍为观察项 |
 | O-6 | `main.py:99999` 通过校验，只有「文件不在交付集」被抓（`code_ref.split(":",1)[0]`） | 未修，登记 O-2 |
 | O-7 | 5 个真实文件 55 条声明 / 30 个名字；`HYPERPARAMETERS` **30/30** 命中；`argparse` / `os.environ` / `getenv` / `yaml` / `json.load` 命中 **0**；3 处双真值（`hidden_dim` 32/24、`n_symbols` 6/3、`n_train_steps` 2000/300） | 标定结论维持，D-2 闭环 |
 | O-8 | 真实 run 无 `experiment_diagnosis.json` ⇒ 记 INFO 后跳过；模板 10 键，空/半填不放行，填齐放行 | 机制可用；真实填写待 Stage 15 首次发生 |
@@ -396,5 +396,5 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 
 ### 12.3 本批未覆盖
 
-- O-5 的执行面、O-8 的真实人工填写，都需要一次真实 run；本轮只证明「输入面不误判、门可达、判据对得上真实漂移」。
+- O-5 的**真实 LLM** 现场 run 未做（执行面已由 P-373 用真实函数 + 桩 LLM 覆盖：三态、落盘、顺序、出口类；剩余只是生成侧 LLM，不是门本身）；O-8 的真实人工填写仍待一次真实 run。本轮只证明「输入面不误判、门可达且被执行、判据对得上真实漂移」。
 - O-6 的行号解析未在本批改，仍按「只验文件存在」口径运行。
