@@ -46,11 +46,23 @@ def test_missing_baselines_is_unrecoverable() -> None:
     assert "baselines" in identifiability_gaps(plan)[0]
 
 
-@pytest.mark.parametrize("key", ["definition", "ambiguity_rule"])
-def test_missing_ground_truth_fields_are_unrecoverable(key: str) -> None:
-    truth = {k: v for k, v in _COMPLETE["ground_truth"].items() if k != key}
+def test_missing_ground_truth_definition_is_unrecoverable() -> None:
+    truth = {
+        k: v for k, v in _COMPLETE["ground_truth"].items() if k != "definition"
+    }
     plan = {**_COMPLETE, "ground_truth": truth}
-    assert f"ground_truth.{key}" in identifiability_gaps(plan)[0]
+    assert "ground_truth.definition" in identifiability_gaps(plan)[0]
+
+
+def test_missing_ambiguity_rule_is_recoverable_only() -> None:
+    """P-372：近失规则与 tolerance 同类，可在分析期补齐，不再阻塞。"""
+    truth = {
+        k: v for k, v in _COMPLETE["ground_truth"].items() if k != "ambiguity_rule"
+    }
+    plan = {**_COMPLETE, "ground_truth": truth}
+    unrecoverable, recoverable = identifiability_gaps(plan)
+    assert unrecoverable == []
+    assert "ground_truth.ambiguity_rule" in recoverable
 
 
 def test_controls_as_string_is_unrecoverable() -> None:
@@ -194,10 +206,20 @@ def _run_stage9(tmp_path: Path, plan_yaml: str, *, gate: bool = True):
     )
 
 
-def test_missing_controls_fails_with_unidentifiable(tmp_path) -> None:
+def test_missing_controls_pauses_for_identifiability(tmp_path) -> None:
+    """P-372：B 档由 FAILED 改 PAUSED——拒绝继续，但不丢整条 run。"""
+    import json
+
     result = _run_stage9(tmp_path, _plan_yaml(with_controls=False))
-    assert result.status.value == "failed"
-    assert result.exit_class == "unidentifiable"
+    assert result.status.value == "paused"
+    assert result.decision == "unidentifiable_design"
+    assert result.exit_class in ("", None)
+    meta = json.loads(
+        (tmp_path / "run" / "stage-09" / "plan_meta.json").read_text(encoding="utf-8")
+    )
+    assert meta["outcome"] == "unidentifiable_design"
+    assert "controls.positive" in meta["missing_unrecoverable"]
+    assert "next_action" in meta
 
 
 def test_complete_plan_is_not_rejected_by_the_gate(tmp_path) -> None:

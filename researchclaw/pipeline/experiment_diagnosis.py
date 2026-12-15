@@ -685,6 +685,61 @@ def _present(value: Any) -> bool:
     return True
 
 
+_N_PRED_KEYS = ("n_pred", "n_predictions")
+
+
+def _n_pred_entries(rows: object) -> list[float]:
+    """从 dict 列表取 ``n_pred`` / ``n_predictions`` 读数并数值化。"""
+    if not isinstance(rows, (list, tuple)):
+        return []
+    values: list[float] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for key in _N_PRED_KEYS:
+            if key in row:
+                try:
+                    values.append(float(row[key]))
+                except (TypeError, ValueError):
+                    pass
+                break
+    return values
+
+
+def _n_pred_from_structured(structured: object) -> list[float]:
+    """读 ``structured_results`` 的 ``conditions[条件][seed_N]`` 形态。
+
+    现场 p346 的 ``runs/sandbox/_project_1/results.json`` 把读数放在
+    ``conditions`` → ``seed_0..2`` → ``n_predictions``，既不在 ``records``
+    也不在 ``metrics_summary``，所以 U-4 原先恒得 ``None``（P-372）。
+    """
+    if not isinstance(structured, dict):
+        return []
+    conditions = structured.get("conditions")
+    if isinstance(conditions, dict):
+        cond_values = list(conditions.values())
+    elif isinstance(conditions, list):
+        cond_values = conditions
+    else:
+        return []
+    values: list[float] = []
+    for condition in cond_values:
+        if not isinstance(condition, dict):
+            continue
+        seeds = condition.get("seeds")
+        if isinstance(seeds, dict):
+            entries = list(seeds.values())
+        elif isinstance(seeds, list):
+            entries = seeds
+        else:
+            entries = [
+                value for key, value in condition.items()
+                if str(key).startswith("seed_") and isinstance(value, dict)
+            ]
+        values.extend(_n_pred_entries(entries))
+    return values
+
+
 def _n_pred_zero_ratio(summary: dict) -> tuple[float | None, str]:
     """``n_pred == 0`` 的比例与读数来源；无 n_pred 数据时返回 ``(None, ...)``。"""
     records = None
@@ -694,13 +749,17 @@ def _n_pred_zero_ratio(summary: dict) -> tuple[float | None, str]:
             records = candidate
             break
     if records is not None:
-        values = [
-            row.get("n_pred") for row in records
-            if isinstance(row, dict) and "n_pred" in row
-        ]
+        values = _n_pred_entries(records)
         if values:
             zeros = sum(1 for value in values if value == 0)
             return zeros / len(values), f"{len(values)} records, {zeros} with n_pred=0"
+    structured = _n_pred_from_structured(summary.get("structured_results"))
+    if structured:
+        zeros = sum(1 for value in structured if value == 0)
+        return (
+            zeros / len(structured),
+            f"{len(structured)} structured_results readings, {zeros} at 0",
+        )
     metrics = summary.get("metrics_summary")
     if isinstance(metrics, dict):
         values = []

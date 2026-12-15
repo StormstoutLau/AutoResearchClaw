@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-DESIGN
 type: design
-version: 1.7
+version: 1.8
 status: verified
 date: 2026-12-16
 review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7；P-368 U-4/U-5 实施记录见 §5.5 / §6.1（D-3 裁决为独立复核文件）；P-370 补 §10.4 异构复核记录（F-1 归属订正为 P-363 并以 fixture 修复）；P-371 按 §10.4 的 F-2/F-4 裁决收窄触发面并补齐跳过留痕（§6.1 第 6/7 行）
@@ -42,8 +42,18 @@ upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 | 档 | 触发 | 出口 |
 |---|---|---|
 | **A 整体残缺** | `baselines` / `proposed_methods` / `ablations` 全空，或解析失败 | 维持 `PAUSED` + `decision=schema_deficient`（**不变**） |
-| **B 缺不可补救项** | 计划有内容，但缺 `controls.positive`、`controls.negative`、`baselines` 或 `ground_truth.{definition,ambiguity_rule}` 任一（评审 F-2 修正：原表漏列 ground_truth） | **`FAILED` + `exit_class=unidentifiable`** |
-| **C 缺可补救项** | 缺 seed 数 / 容差标定 / 字段格式 | **记录 WARN + `identifiability_gaps.json`**（实施订正：原定 PAUSED `design_incomplete`，但生成侧尚不稳定产出这些字段，PAUSED 会让每条 run 都要人工介入；沿用 P-348 的「缺失只记 WARN」原则） |
+| **B 缺不可补救项** | 计划有内容，但缺 `controls.positive`、`controls.negative`、`baselines`，或顶层与 `datasets[].ground_truth` 都没有真值声明 | **`PAUSED` + `decision=unidentifiable_design` + `plan_meta.json`**（P-372 订正：原定 `FAILED` + `exit_class=unidentifiable`） |
+| **C 缺可补救项** | 缺 seed 数 / 容差标定 / 近失规则 / 字段格式 | **记录 WARN + `identifiability_gaps.json`**（实施订正：原定 PAUSED `design_incomplete`，但生成侧尚不稳定产出这些字段，PAUSED 会让每条 run 都要人工介入；沿用 P-348 的「缺失只记 WARN」原则） |
+
+> **P-372 订正（O-10 现场核验）**：C 站 `~/arc-runs/g7-baseline-p346` 与 `p343` 的
+> `stage-09/exp_plan.yaml` 顶层只有 `baselines/datasets/metrics/objectives/proposed_methods/topic`，
+> **没有 `controls`**；真值写在 `datasets[0].ground_truth`（`true_changepoint_time` /
+> `true_transition_window` / `false_alarm_control_window`），且没有 `ambiguity_rule`。
+> 按 P-363 口径两者都判 B 档 `FAILED`（各 4 项不可补救）——即「用旧 prompt 跑出来的计划一律死在
+> Stage 09」。因此 B 档改为 PAUSED：拒绝继续的语义不变，但允许人工补 `controls`（或关开关）后
+> resume，不再丢弃整条 run；同时真值判据改为形状容忍、`ambiguity_rule` 降 C 档。
+> BUG-12 兜底 plan 只留痕不判档（占位设计缺 controls 属构造性事实，判档会把「LLM 输出 YAML
+> 失败」升级成暂停）。
 
 **判据顺序**：A → B → C（A 优先，避免把生成缺陷误判为设计缺陷）。
 
@@ -55,7 +65,8 @@ upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 |---|---|
 | `controls.positive` / `controls.negative`（含 `condition_ref` 与 `expected_direction`） | B |
 | `baselines[]`（`condition_ref`） | B |
-| `ground_truth.definition` / `ambiguity_rule` | B |
+| `ground_truth.definition`（顶层；或任一 `datasets[].ground_truth` 非空） | B（P-372：接受嵌套形态——现场两个 run 都写在这里） |
+| `ground_truth.ambiguity_rule` | C（P-372：与 tolerance 同类，可在分析期补齐） |
 | `power.seeds` | C |
 | `metric_definition.tolerance` | C |
 | `metric_definition.detection_target` | C（**不升级为 B**，因 metric 存在性已有 Stage 12 兜底，见 B-42 §9.1 Q2-C1） |
@@ -65,6 +76,9 @@ upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 - `_metric_contract_gap`（P-348）保持 WARN，**不并入 B 档**（B-42 §9.1 Q2-R1/R2）。
 - `_required_any` 的三个键保留在 A 档；**新增 `controls` 与 `ground_truth` 到 B 档**，不改 A 档语义。
 - `hitl_guidance.md` 的整计划重写（L657-680）仍生效，但**重写后须再走一次三档判据**（现状是重写后不再校验）——这是本单元新增的一处约束。
+- BUG-12 兜底 plan（`fallback_hypotheses` / `fallback_topic`）**不判档**（P-372）：写
+  `plan_meta.json` 的 `outcome=identifiability_not_gated` 留痕，然后按既有降级路径继续。
+  理由：占位设计没有 controls 是构造性事实，判档只会把「LLM 输出 YAML 失败」变成第二次惩罚。
 
 ### 2.5 回退
 
@@ -107,7 +121,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 | 项 | 判据 |
 |---|---|
 | 映射正确 | `classify_result` 对 `unidentifiable` 返回 `ExitClass.DATA`，worker exit code 65 |
-| 不重试 | 构造 `unidentifiable` 的 FAILED，runner 不发 RETRY |
+| 不重试 | 构造 `unidentifiable` 的 FAILED，runner 不发 RETRY（U-1 已于 P-372 改 PAUSED；该路径现由 U-3 的 Stage 10 失败使用） |
 | 旧行为不变 | 其他 `exit_class` 的映射与重试策略零变化 |
 
 ### 3.4 回退
@@ -151,7 +165,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-RESEARCH
 
 ### 4.4 层级关系（评审 F-5 澄清）
 
-U-1（Stage 09）与 U-3（Stage 10）对 `control_missing` / `control_not_in_plan` 等码**有意双查**：Stage 09 验**计划**（exp_plan 是否设计了对照，fail-fast 挡在最便宜处），Stage 10 验**声明与实现的对账**（声明引用的条件是否真在条件集里、阈值是否有标定来源）。两层的数据来源与失败出口不同（B 档 FAILED vs preflight 码），属防御性纵深而非重复实现。
+U-1（Stage 09）与 U-3（Stage 10）对 `control_missing` / `control_not_in_plan` 等码**有意双查**：Stage 09 验**计划**（exp_plan 是否设计了对照，fail-fast 挡在最便宜处），Stage 10 验**声明与实现的对账**（声明引用的条件是否真在条件集里、阈值是否有标定来源）。两层的数据来源与失败出口不同（B 档 PAUSED vs preflight FAILED），属防御性纵深而非重复实现。
 
 ### 4.5 声明产物的产出方（评审 F-2，P1 —— 待裁决 D-5）
 
@@ -249,7 +263,7 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 |---|---|
 | 零新增依赖 | U-1..U-5 只用 stdlib 与现有模块 |
 | 不改 evidence 失败语义 | U-3 是**新增 gate**，不修改 `evidence` gate |
-| 不使用 BLOCKED_APPROVAL 做硬门 | U-1 用 FAILED/PAUSED，U-5 用 PAUSED（`--auto-approve` 不绕过） |
+| 不使用 BLOCKED_APPROVAL 做硬门 | U-1/U-5 用 PAUSED，U-3 用 FAILED+DATA（`--auto-approve` 不绕过） |
 | metric gap 保持 WARN | U-1 §2.3 明确 `detection_target` 缺失只进 C 档 |
 | 判据机械可复核 | 每码都有确定数据来源，无 LLM 判审 |
 | 可独立回退 | 每单元 §x.4/§3.4 已写回退方式 |
@@ -354,4 +368,33 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 
 - **取 `ast_all`**：漏掉的两处（models.py 的 `HIDDEN_DIM`、trainer.py 的类属性）正是 p346「两套真值并存」的形态；`main_py` 即便精度满分也只有三分之一的召回。
 - **误报由过滤而非靠运气挡住**：只认模块作用域与类体的 `Assign` / `AnnAssign`；函数体、循环目标、`self.x = ...` 一律不计；右值必须 `ast.literal_eval` 可得且非 `None`；字典字面量按键展开。字符串内容（日志里的 `hidden_dim=24`）天然不参与。
-- **残余风险（须在 U-3 记录）**：仓内没有真实 Stage-10 产物（p346 的 `stage-10/` 未落盘），夹具是按 RESEARCH §2.3 记录的形态**合成**的，属 S1 缺陷型证据。U-3 上线后应用真实产物复测一次；若真实产物出现字面量之外的超参表达（YAML / 环境变量 / argparse），提取器需扩，且本条结论随之失效。
+- **残余风险（P-372 已复核，订正一处事实）**：早前记为「仓内没有真实 Stage-10 产物（p346 的 `stage-10/` 未落盘）」，**该表述不准确**——产物在 C 站 `~/arc-runs/g7-baseline-p346/stage-10/`（`experiment/{config,data,main,methods,models}.py`），只是不在本仓。夹具仍是按该形态合成的 S1 证据，但 P-372 已用真实产物复测，读数见 §12.2：30/30 键命中、3 处双真值、0 处非字面量配置机制 ⇒ **本条结论维持**，`ast_all` 不需要扩。
+
+## 12. 现场核验（P-372）
+
+> 取证面：C 站（`seaviv`，`<C_STATION_HOST>`）`~/arc-runs/g7-baseline-p346`（Stage 09/10/12 齐全，
+> `checkpoint.last_completed_stage=12`，Stage 14/15 未跑）与 `~/arc-runs/g7-baseline-p343`（Stage 09）。
+> 只读 scp 到本机临时目录后复跑判定函数，仓内无改动。
+
+### 12.1 O-5..O-10 读数
+
+| 项 | 现场读数 | 处置 |
+|---|---|---|
+| O-5 | 真实 `architecture_spec.json` 顶层仅 `['files','metric']`，无 `identifiability` ⇒ `undeclared`（只告警、不 strand）；把计划默认值写成声明后门判 `fail` 并给出 3 条 `hyperparam_drift` | 产物面已验证；执行面（真实 Stage 10 调度）留待首次现场 run |
+| O-6 | `main.py:99999` 通过校验，只有「文件不在交付集」被抓（`code_ref.split(":",1)[0]`） | 未修，登记 O-2 |
+| O-7 | 5 个真实文件 55 条声明 / 30 个名字；`HYPERPARAMETERS` **30/30** 命中；`argparse` / `os.environ` / `getenv` / `yaml` / `json.load` 命中 **0**；3 处双真值（`hidden_dim` 32/24、`n_symbols` 6/3、`n_train_steps` 2000/300） | 标定结论维持，D-2 闭环 |
+| O-8 | 真实 run 无 `experiment_diagnosis.json` ⇒ 记 INFO 后跳过；模板 10 键，空/半填不放行，填齐放行 | 机制可用；真实填写待 Stage 15 首次发生 |
+| O-9 | 真实 `experiment_summary` 226 个指标键、**0 个**含 `n_pred`、无 `records`；读数在 `structured_results.conditions[].seed_N.n_predictions` ⇒ 原实现恒 `None` | 本批修：第三条读取路径 + `n_predictions` 别名 |
+| O-10 | 两个真实 plan 都判 4 项不可补救（`controls.positive/negative` + `ground_truth.definition/ambiguity_rule`）⇒ B 档硬失败；真值嵌在 `datasets[0].ground_truth` | 本批修：形状容忍 + `ambiguity_rule` 降 C + B 档改 PAUSED + 兜底不判档 |
+
+### 12.2 关键形态（逐字取自现场）
+
+- `stage-09/exp_plan.yaml` 顶层键：`['baselines','datasets','metrics','objectives','proposed_methods','topic']`（p346 与 p343 一致）。
+- `datasets[0].ground_truth` 键：`['false_alarm_control_window','true_changepoint_time','true_transition_window']`。
+- `stage-12/runs/sandbox/_project_1/results.json`：`conditions` → `seed_0..2` → `n_predictions`；
+  顶层无 `n_pred`，`metrics_summary` 无 `n_pred` 子串。
+
+### 12.3 本批未覆盖
+
+- O-5 的执行面、O-8 的真实人工填写，都需要一次真实 run；本轮只证明「输入面不误判、门可达、判据对得上真实漂移」。
+- O-6 的行号解析未在本批改，仍按「只验文件存在」口径运行。
