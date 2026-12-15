@@ -1,0 +1,57 @@
+---
+id: arc-identifiability-gates-and-forced-tooling-CHECKLIST
+type: design
+version: 1.0
+status: accepted
+date: 2026-12-16
+depends: [arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION]
+upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
+---
+
+# 验收清单：U-1 + U-2
+
+> **Spec 步骤**：T1。逐项绑定 E1 证据。
+
+## 1. 功能验收
+
+| # | 验收项 | 证据 | 结论 |
+|---|---|---|---|
+| C-1 | `identifiability_gaps` 把缺口分为不可补救 / 可补救 | [_experiment_design.py L142-202](../../researchclaw/pipeline/stage_impls/_experiment_design.py#L142-L202) | ✅ |
+| C-2 | 缺 `controls.positive` / `controls.negative` / `baselines` / `ground_truth.*` → 不可补救 | `test_missing_control_slot_is_unrecoverable`（2 参数化）、`test_missing_baselines_is_unrecoverable`、`test_missing_ground_truth_fields_are_unrecoverable`（2 参数化） | ✅ |
+| C-3 | 缺 `power.seeds` / `metric_definition.tolerance` → 仅可补救 | `test_missing_seeds_is_recoverable_only`、`test_missing_tolerance_is_recoverable_only` | ✅ |
+| C-4 | B 档 → `FAILED` + `exit_class=unidentifiable` | `test_missing_controls_fails_with_unidentifiable`（集成） | ✅ |
+| C-5 | A 档不变（空 plan 仍 PAUSED `schema_deficient`） | `test_rc_executor` 既有用例（248 passed 回归） | ✅ |
+| C-6 | C 档不阻塞，只记 WARN + `identifiability_gaps.json` | [_experiment_design.py L580-595](../../researchclaw/pipeline/stage_impls/_experiment_design.py#L580-L595) | ✅ |
+| C-7 | `unidentifiable → ExitClass.DATA` | `test_unidentifiable_maps_to_data` | ✅ |
+| C-8 | DATA(65) 不被 supervisor 重试 | `test_data_is_not_retryable`；[`supervisor.py` L195](../../researchclaw/runtime/supervisor.py#L195) | ✅ |
+| C-9 | 开关默认开、可关、关闭后旧 plan 放行 | `test_gate_is_enabled_by_default_and_disableable`、`test_gate_can_be_disabled_for_legacy_plans` | ✅ |
+| C-10 | 生成侧三域 prompt 均请求 `controls` / `ground_truth` | [ml.py L370-379](../../researchclaw/prompts/ml.py#L370-L379)、[hep.py L501-510](../../researchclaw/prompts/hep.py#L501-L510)、[biology.py L107-116](../../researchclaw/prompts/biology.py#L107-L116) | ✅ |
+| C-11 | 完整 plan 不被误拦 | `test_complete_plan_is_not_rejected_by_the_gate`、`test_complete_plan_has_no_gaps` | ✅ |
+
+## 2. 测试与回归
+
+| 项 | 读数 |
+|---|---|
+| 定向 | 16 passed（0.61 s） |
+| 相关回归 `test_rc_executor + test_p332 + test_p330` | **248 passed**（451.94 s） |
+| 依赖 | 零新增第三方依赖 |
+
+## 3. 与 DESIGN 的偏差（已回写）
+
+| # | 偏差 | 处置 |
+|---|---|---|
+| E-1 | U-2 未改 runner | DESIGN §3.2 已订正：生产代码无 stage 级 RETRY 循环，65 天然不重试 |
+| E-2 | C 档由 PAUSED 改为 WARN | DESIGN §2.2 已订正，理由为 P-348 教训（避免 strand） |
+
+## 4. 未覆盖与风险
+
+| # | 事项 | 处置 |
+|---|---|---|
+| O-1 | B 档为硬失败：现有 plan 无 controls 会导致 Stage 09 FAILED | 有意收紧；prompt 已同步请求；可用 `experiment.identifiability_gate=false` 临时放行 |
+| O-2 | 三个域 prompt 已改，但**其他域变体**（如 economics / physics 非 HEP）未逐一检查 | 若存在其它 `experiment_design` prompt 变体，须在 U-3 批补 |
+| O-3 | 未在真实端点验证模型是否稳定产出 `controls` / `ground_truth` | 首个现场 run 观察；若产出率低，需在 prompt 加 few-shot 或放宽 B 档 |
+| O-4 | U-3（Stage 10 忠实度门）尚未实施 | 下一批；D-5 已裁决 A（扩展蓝图 schema） |
+
+## 5. 回退确认
+
+删除 `identifiability_gaps` 与 B/C 两档分支、`_STAGE_EXIT_CLASS` 一行、配置项、三处 prompt 改动与测试文件即可完全回退；A 档未改。

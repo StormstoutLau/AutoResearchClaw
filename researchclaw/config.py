@@ -750,6 +750,10 @@ class ExperimentConfig:
     stage10_skills_overlay: bool = True
     # Hard character cap on the injected overlay; 0 disables truncation.
     stage10_skills_max_chars: int = 1200
+    # B-42 U-1 (P-363): Stage 9 refuses a plan with no control / baseline /
+    # ground truth (exit_class=unidentifiable).  Disable only to unblock a
+    # legacy run whose plan predates the prompt change.
+    identifiability_gate: bool = True
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     docker: DockerSandboxConfig = field(default_factory=DockerSandboxConfig)
     agentic: AgenticConfig = field(default_factory=AgenticConfig)
@@ -1790,6 +1794,7 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
         stage10_skills_max_chars=max(
             0, min(8000, _safe_int(data.get("stage10_skills_max_chars"), 1200)),
         ),
+        identifiability_gate=bool(data.get("identifiability_gate", True)),
         sandbox=SandboxConfig(
             python_path=sandbox_data.get("python_path", DEFAULT_PYTHON_PATH),
             gpu_required=bool(sandbox_data.get("gpu_required", False)),

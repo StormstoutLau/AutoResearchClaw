@@ -70,6 +70,11 @@ _STAGE_EXIT_CLASS = {
     "metric_invalid": ExitClass.DATA,
     "hard_contract": ExitClass.DATA,
     "policy_denied": ExitClass.DATA,
+    # B-42 U-2 (P-363): the experiment design cannot yield an interpretable
+    # answer (no control / baseline / ground truth).  DATA maps to 65, which
+    # supervisor.is_retryable() rejects — retrying generation cannot fix a
+    # missing design element.
+    "unidentifiable": ExitClass.DATA,
     "config": ExitClass.CONFIG,
     "revoked": ExitClass.REVOKED,
     "paused": ExitClass.PAUSED,

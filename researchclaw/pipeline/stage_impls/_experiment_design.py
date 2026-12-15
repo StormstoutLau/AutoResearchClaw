@@ -136,6 +136,69 @@ def _metric_contract_gap(plan: Any) -> str:
     return "metrics_placeholder" if names else "metrics_missing"
 
 
+def _non_empty(value: Any) -> bool:
+    """True when a control/ground-truth slot actually carries content."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict)):
+        return bool(value)
+    return True
+
+
+def identifiability_gaps(plan: Any) -> tuple[list[str], list[str]]:
+    """B-42 U-1 (P-363): split missing declarations by recoverability.
+
+    Returns ``(unrecoverable, recoverable)``:
+
+    * **unrecoverable** — a null result would be uninterpretable: a missing
+      positive/negative control, a missing baseline, or an undefined
+      ground-truth definition / ambiguity rule.  The caller must **fail fast**;
+      a human cannot retrofit a control after the fact without changing the
+      design.
+    * **recoverable** — seeds and tolerance can be filled in later without
+      invalidating the design, so the caller records a warning instead of
+      blocking (P-348 precedent: never gate on a declaration the generation
+      side does not reliably produce).
+
+    Pure function over the parsed ``exp_plan`` mapping.
+    """
+    unrecoverable: list[str] = []
+    recoverable: list[str] = []
+    if not isinstance(plan, dict):
+        return (["plan"], recoverable)
+
+    controls = plan.get("controls")
+    controls = controls if isinstance(controls, dict) else {}
+    for key in ("positive", "negative"):
+        if not _non_empty(controls.get(key)):
+            unrecoverable.append(f"controls.{key}")
+
+    if not _normalize_plan_field(plan.get("baselines")):
+        unrecoverable.append("baselines")
+
+    truth = plan.get("ground_truth")
+    truth = truth if isinstance(truth, dict) else {}
+    for key in ("definition", "ambiguity_rule"):
+        if not str(truth.get(key) or "").strip():
+            unrecoverable.append(f"ground_truth.{key}")
+
+    power = plan.get("power")
+    power = power if isinstance(power, dict) else {}
+    if not _non_empty(power.get("seeds")):
+        recoverable.append("power.seeds")
+
+    metric_definition = plan.get("metric_definition")
+    metric_definition = (
+        metric_definition if isinstance(metric_definition, dict) else {}
+    )
+    if not _non_empty(metric_definition.get("tolerance")):
+        recoverable.append("metric_definition.tolerance")
+
+    return (unrecoverable, recoverable)
+
+
 def _execute_experiment_design(
     stage_dir: Path,
     run_dir: Path,
@@ -472,11 +535,67 @@ def _execute_experiment_design(
             evidence_refs=("stage-09/plan_meta.json",),
             decision="schema_deficient",
         )
+
+    # ── B-42 U-1 (P-363): identifiability, two tiers beyond the A tier ─────
+    # B: a missing control / baseline / ground truth is unrecoverable — a null
+    #    result would be uninterpretable, so fail fast with a dedicated exit
+    #    class instead of pausing (pausing invites "retry until it passes").
+    # C: seeds / tolerance are recoverable — record a warning and continue
+    #    (P-348 precedent: never gate on what the generator may not emit).
+    _ident_gate = bool(getattr(config.experiment, "identifiability_gate", True))
+    if _ident_gate:
+        _unrecoverable, _recoverable = identifiability_gaps(plan)
+        if _unrecoverable:
+            (stage_dir / "plan_meta.json").write_text(
+                json.dumps(
+                    {
+                        "outcome": "unidentifiable_design",
+                        "missing_unrecoverable": _unrecoverable,
+                        "missing_recoverable": _recoverable,
+                        "received_keys": sorted(plan.keys()),
+                        "note": (
+                            "Plan lacks a positive/negative control, a baseline, "
+                            "or a ground-truth definition. A null result would be "
+                            "uninterpretable, so the pipeline refuses to run it."
+                        ),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            logger.error(
+                "Stage 9: plan is not identifiable (missing %s) — failing fast",
+                ", ".join(_unrecoverable),
+            )
+            return StageResult(
+                stage=Stage.EXPERIMENT_DESIGN,
+                status=StageStatus.FAILED,
+                artifacts=("plan_meta.json",),
+                error=(
+                    "Experiment plan is not identifiable: missing "
+                    + ", ".join(_unrecoverable)
+                ),
+                evidence_refs=("stage-09/plan_meta.json",),
+                decision="unidentifiable_design",
+                exit_class="unidentifiable",
+            )
+        if _recoverable:
+            (stage_dir / "identifiability_gaps.json").write_text(
+                json.dumps(
+                    {"missing_recoverable": _recoverable, "policy": "warn"},
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            logger.warning(
+                "Stage 9: identifiability gaps recorded as WARN: %s",
+                ", ".join(_recoverable),
+            )
+
     if _metric_gap:
         # P-348 (Q1 = option 2): the experiment-design prompt never asks the
         # model for a primary metric, so pausing here would strand every future
-        # run.  Record the missing declaration in its own file and continue;
-        # the blueprint (Stage 10) or the placeholder gate (Stage 12) decides.
+        # run.  Record the missing declaration in its own file and continue;        # the blueprint (Stage 10) or the placeholder gate (Stage 12) decides.
         # ``stage_health.json`` is written by the executor afterwards and would
         # erase this entry, hence the dedicated file.
         (stage_dir / "metric_declaration.json").write_text(
