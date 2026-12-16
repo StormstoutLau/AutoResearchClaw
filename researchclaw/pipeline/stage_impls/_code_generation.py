@@ -439,6 +439,35 @@ def _extract_valid_repair_files(
     return accepted
 
 
+def _repair_reply_is_truncated(resp: Any) -> bool:
+    """P-375: a repair reply cut by the output limit must not be merged."""
+    return bool(getattr(resp, "truncated", False)) or (
+        str(getattr(resp, "finish_reason", "") or "") == "length"
+    )
+
+
+def _extract_mergeable_repair_files(
+    content: str, known_files: set[str], resp: Any,
+) -> dict[str, str]:
+    """P-375: reject a still-truncated repair reply as a whole before merging.
+
+    p374 onsite (2026-12-16): the deep-repair reply hit the output ceiling and
+    the cut landed on a parseable expression line inside ``methods.py``
+    (``self.use_fre``).  ``ast.parse`` accepted the partial file, so the merge
+    overwrote a complete module with a fragment that had silently lost every
+    definition after the cut (``CUSUMMonitor`` / ``EWMAMonitor``); the probe
+    then failed with ``probe_contract``.  P-267 already rejects a truncated
+    ablation reply as a whole — the same rule now guards every repair merge.
+    """
+    if _repair_reply_is_truncated(resp):
+        logger.warning(
+            "Stage 10 repair: reply still truncated — rejecting the whole "
+            "reply instead of merging partial files",
+        )
+        return {}
+    return _extract_valid_repair_files(content, known_files)
+
+
 def _data_entry_return_issues(files: dict[str, str]) -> list[str]:
     """P-299: data entries that return a local non-mapping type.
 
@@ -3966,9 +3995,10 @@ def _execute_code_generation_impl(
                     repair_prompt,
                     max_tokens=_code_max_tokens,
                 )
-                repaired = _extract_valid_repair_files(
-                    repair_resp.content, set(files),
+                repaired = _extract_mergeable_repair_files(
+                    repair_resp.content, set(files), repair_resp,
                 )
+                _repair_truncated = _repair_reply_is_truncated(repair_resp)
                 _record_repair_trace(
                     stage_dir,
                     phase="project_repair",
@@ -3978,7 +4008,10 @@ def _execute_code_generation_impl(
                     truncated=getattr(repair_resp, "truncated", None),
                     accepted=sorted(repaired),
                     rejected=sorted(set(files) - set(repaired)),
-                    reason="merged" if repaired else "no_valid_file",
+                    reason=(
+                        "truncated" if _repair_truncated
+                        else ("merged" if repaired else "no_valid_file")
+                    ),
                     extra={"usage": {
                         "prompt_tokens": int(
                             getattr(repair_resp, "prompt_tokens", 0) or 0
@@ -4205,8 +4238,8 @@ def _execute_code_generation_impl(
                             fix_prompt,
                             max_tokens=_code_max_tokens,
                         )
-                        fixed_files = _extract_valid_repair_files(
-                            fix_resp.content, set(files),
+                        fixed_files = _extract_mergeable_repair_files(
+                            fix_resp.content, set(files), fix_resp,
                         )
                         if fixed_files:
                             files = _merge_repair_files(files, fixed_files)
