@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-CHECKLIST
 type: design
-version: 1.7
+version: 1.9
 status: accepted
 date: 2026-12-16
 depends: [arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION]
@@ -43,6 +43,7 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | C-25 | 真值可写在 `datasets[].ground_truth`，不再误判为缺失（P-372/O-10） | `test_nested_ground_truth_counts_as_declared`、`test_field_plan_only_misses_controls`、`test_nested_truth_plan_is_not_paused_by_stage9` | ✅ |
 | C-26 | BUG-12 兜底 plan 只留痕不判档（P-372） | `test_fallback_plan_is_recorded_not_gated`（断言 `outcome=identifiability_not_gated`） | ✅ |
 | C-27 | `n_pred` 读数可来自 `structured_results` 与 `n_predictions` 别名（P-372/O-9） | `test_n_pred_is_read_from_structured_results`、`test_n_predictions_alias_is_accepted_in_records`、`test_structured_results_accepts_seed_list_and_singular_key`、`test_draft_carries_the_structured_reading` | ✅ |
+| C-28 | Stage 09 全闭环首跑暴露的生成侧缺口已修（P-374）：三域 `experiment_design` 预算 8192；严格重试 prompt 补齐 `controls`/`ground_truth`/`metric_definition`/`power`；重试预算 8192 | [test_p374_stage09_plan_recovery.py](../../tests/test_p374_stage09_plan_recovery.py) **6 passed**；DESIGN §12.4 | ✅ |
 
 ## 2. 测试与回归
 
@@ -53,6 +54,8 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 | 定向（P-372） `test_p372 + test_p363` | **30 passed**（1.12 s） |
 | 相关回归（P-372） `test_p368 + test_p367 + test_p348 + test_stage_claim_hooks` | **119 passed**（2.63 s） |
 | 相关回归（P-372） `test_rc_executor + test_research_plan` | **233 passed**（50.48 s） |
+| 定向（P-374） `test_p374_stage09_plan_recovery.py` | **6 passed**（1.42 s） |
+| 相关回归（P-374） `test_p363 + test_p372 + test_p373 + test_rc_prompts + test_hep_prompt_hygiene + test_p348 + test_stage_claim_hooks` | **135 passed**（17.32 s） |
 | 依赖 | 零新增第三方依赖 |
 
 ## 3. 与 DESIGN 的偏差（已回写）
@@ -70,9 +73,9 @@ upstream: arc-identifiability-gates-and-forced-tooling-IMPLEMENTATION
 |---|---|---|
 | O-1 | B 档为硬失败：现有 plan 无 controls 会导致 Stage 09 FAILED | 有意收紧；prompt 已同步请求；可用 `experiment.identifiability_gate=false` 临时放行 |
 | O-2 | 三个域 prompt 已改，但**其他域变体**（如 economics / physics 非 HEP）未逐一检查 | 若存在其它 `experiment_design` prompt 变体，须在 U-3 批补 |
-| O-3 | 未在真实端点验证模型是否稳定产出 `controls` / `ground_truth` | 首个现场 run 观察；若产出率低，需在 prompt 加 few-shot 或放宽 B 档 |
+| O-3 | 未在真实端点验证模型是否稳定产出 `controls` / `ground_truth` | **P-374 现场读数（2026-12-16）**：主调用 4096 截断 → 严格重试只回 8 键 → U-1 B 档 PAUSED（96.1 s；DESIGN §12.4）。已修：三域预算 8192 + 重试 prompt 补齐可识别性键；产出率需在修复后重跑中复测 |
 | O-4 | U-3 已实施（P-367）：十码 + gate order=35 + 20 例对账 | 语料前置已解除（P-364 / D-6）；D-5 落点已按 A 落地（`blueprint.identifiability`） |
-| O-5 | U-3 **端到端未测**：跑通 `_code_generation` 需真实蓝图与真实生成，本批只用源码级接线守卫锁住顺序 / 出口类 / 工件名 | **P-372 现场核验**：真实 `architecture_spec.json` 仅 `['files','metric']` ⇒ `undeclared`（不 strand）；补声明后门判 `fail` 并命中 3 条真实 `hyperparam_drift` ⇒ 判据与真实漂移对得上。仅剩执行面待首次现场 Stage 10（DESIGN §12.1） |
+| O-5 | U-3 **端到端未测**：跑通 `_code_generation` 需真实蓝图与真实生成，本批只用源码级接线守卫锁住顺序 / 出口类 / 工件名 | **P-372 现场核验（产物面）**：真实 `architecture_spec.json` 仅 `['files','metric']` ⇒ `undeclared`（不 strand）；补声明后门判 `fail` 并命中 3 条真实 `hyperparam_drift` ⇒ 判据与真实漂移对得上。**P-373 执行面**：用真实 `_execute_code_generation`（桩 LLM + 合成健康项目）三态回归验证 —— 声明一致 `pass`→`grant`、违反 `FAILED`+`unidentifiable` 且无 `grant`、无声明 `warn`→`grant`；顺序 `evidence < identifiability < grant`（`test_p373_identifiability_execution_path.py` **4 passed**）。**P-374 现场首跑（2026-12-16）**：从 Stage 09 起（新 run `p373-onsite-s09-10`）在 U-1 处 96.1 s 即 PAUSED（主调用 4096 截断 → 严格重试只回 8 键 → 缺 controls），Stage 10 未启动；生成侧缺口已修（DESIGN §12.4），U-3 真实 LLM 现场读数仍待修复部署后重跑 |
 | O-6 | `claim_implementation[].code_ref` 只校验「指向已交付文件」，未解析 `file:line` 可达性（findings §9.3 原始要求） | **P-372 复核仍未修**：`main.py:99999` 通过校验，只有缺文件被抓（DESIGN §12.1）。登记后续批，本批不动 |
 | O-7 | D-2 的超参提取器尚未在真实 Stage-10 产物上复测（标定用的是合成夹具） | **P-372 已用真实产物复测**：55 条声明 / 30 个名字、`HYPERPARAMETERS` 30/30 命中、3 处双真值、0 处 YAML/env/argparse ⇒ D-2 结论维持，kill criterion 未触发（DESIGN §12.2） |
 | O-8 | U-5 的复核由人工填 `identifiability_review.json`；本批只保证「未确认不放行」，不保证复核质量 | **P-372 现场核验**：真实 run 无 `experiment_diagnosis.json` ⇒ 记 INFO 跳过；模板 10 键、空/半填不放行、填齐放行均通过。真实人工填写待 Stage 15 首次发生 |

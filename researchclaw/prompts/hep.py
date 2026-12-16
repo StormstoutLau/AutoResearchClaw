@@ -638,6 +638,8 @@ STAGES: dict[str, dict[str, Any]] = {
             "exclusion contour (quantitatively if possible).\n\n"
             "Hypotheses:\n{hypotheses}"
         ),
+        # P-374: same output budget as the ml bank (long plan YAML).
+        "max_tokens": 8192,
     },
     "code_generation": {
         "system": (

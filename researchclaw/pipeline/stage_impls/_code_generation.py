@@ -439,6 +439,35 @@ def _extract_valid_repair_files(
     return accepted
 
 
+def _repair_reply_is_truncated(resp: Any) -> bool:
+    """P-375: a repair reply cut by the output limit must not be merged."""
+    return bool(getattr(resp, "truncated", False)) or (
+        str(getattr(resp, "finish_reason", "") or "") == "length"
+    )
+
+
+def _extract_mergeable_repair_files(
+    content: str, known_files: set[str], resp: Any,
+) -> dict[str, str]:
+    """P-375: reject a still-truncated repair reply as a whole before merging.
+
+    p374 onsite (2026-12-16): the deep-repair reply hit the output ceiling and
+    the cut landed on a parseable expression line inside ``methods.py``
+    (``self.use_fre``).  ``ast.parse`` accepted the partial file, so the merge
+    overwrote a complete module with a fragment that had silently lost every
+    definition after the cut (``CUSUMMonitor`` / ``EWMAMonitor``); the probe
+    then failed with ``probe_contract``.  P-267 already rejects a truncated
+    ablation reply as a whole — the same rule now guards every repair merge.
+    """
+    if _repair_reply_is_truncated(resp):
+        logger.warning(
+            "Stage 10 repair: reply still truncated — rejecting the whole "
+            "reply instead of merging partial files",
+        )
+        return {}
+    return _extract_valid_repair_files(content, known_files)
+
+
 def _data_entry_return_issues(files: dict[str, str]) -> list[str]:
     """P-299: data entries that return a local non-mapping type.
 
@@ -755,7 +784,7 @@ def _probe_block_edit_repair(
         "Emit only edit blocks, one per change:\n"
         f"@@EDIT {name}\n---OLD---\n<exact existing lines>\n---NEW---\n"
         "<replacement lines>\n@@END\n"
-        f"@@INSERT {name} after=<top-level definition name>\n---NEW---\n"
+        f"@@INSERT {name} after=<definition name or Class.method>\n---NEW---\n"
         "<new definition lines>\n@@END\n"
         "Copy the OLD block verbatim from the file above and keep every other "
         "line unchanged. Output no prose and no whole-file block."
@@ -793,8 +822,73 @@ def _probe_symbols_for_target(probe: Any, target: str) -> list[str]:
     return [symbol] if symbol.isidentifier() else []
 
 
+def _class_surface(code: str, symbol: str) -> dict[str, Any] | None:
+    """P-377 (G-1): bases, methods, and class attributes of top-level *symbol*."""
+    try:
+        tree = ast.parse(str(code or ""))
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef) or node.name != symbol:
+            continue
+        bases = [ast.unparse(base) for base in node.bases]
+        bases += [
+            f"{kw.arg}={ast.unparse(kw.value)}" if kw.arg else ast.unparse(kw.value)
+            for kw in node.keywords
+        ]
+        methods: set[str] = set()
+        attrs: set[str] = set()
+        for child in node.body:
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                methods.add(child.name)
+            elif isinstance(child, ast.Assign):
+                attrs.update(
+                    target.id for target in child.targets
+                    if isinstance(target, ast.Name)
+                )
+            elif isinstance(child, ast.AnnAssign) and isinstance(
+                child.target, ast.Name
+            ):
+                attrs.add(child.target.id)
+        return {"bases": bases, "methods": methods, "attrs": attrs}
+    return None
+
+
+def class_surface_regressions(before: str, after: str, symbol: str) -> list[str]:
+    """P-377 (G-1): bases/members lost when a class symbol is rewritten.
+
+    p375 onsite: the model's replacement for ``BaseMonitor`` dropped the
+    ``nn.Module`` base and every helper method (``_as_batch`` / ``_bool_mask``
+    / ...) while staying parseable, so the merge was accepted and the probe
+    failed later at ``train`` (``model.parameters()``).  A class rewrite must
+    keep every base, method, and class attribute that existed before;
+    additions are allowed.  Non-class targets keep the P-311 behaviour.
+    """
+    old = _class_surface(before, symbol)
+    if old is None:
+        return []
+    new = _class_surface(after, symbol)
+    if new is None:
+        return [f"{symbol}: class definition is missing after replacement"]
+    issues: list[str] = []
+    missing_bases = [base for base in old["bases"] if base not in new["bases"]]
+    if missing_bases:
+        issues.append(f"{symbol}: base class(es) lost: {', '.join(missing_bases)}")
+    missing_methods = sorted(old["methods"] - new["methods"])
+    if missing_methods:
+        issues.append(f"{symbol}: method(s) lost: {', '.join(missing_methods)}")
+    missing_attrs = sorted(old["attrs"] - new["attrs"])
+    if missing_attrs:
+        issues.append(f"{symbol}: attribute(s) lost: {', '.join(missing_attrs)}")
+    return issues
+
+
 def _replace_symbol(source: str, symbol: str, replacement: str) -> str | None:
-    """P-311: swap one top-level definition, leaving every other line intact."""
+    """P-311: swap one top-level definition, leaving every other line intact.
+
+    P-377 (G-1): a class replacement must preserve the class surface (bases,
+    methods, class attributes) of the definition it replaces.
+    """
     try:
         tree = ast.parse(str(source or ""))
         new_tree = ast.parse(str(replacement or ""))
@@ -831,6 +925,13 @@ def _replace_symbol(source: str, symbol: str, replacement: str) -> str | None:
     )
     if not _is_parseable(merged):
         return None
+    surface_issues = class_surface_regressions(source, merged, symbol)
+    if surface_issues:
+        logger.warning(
+            "Stage 10 symbol repair: rejected %s replacement — %s",
+            symbol, "; ".join(surface_issues[:3]),
+        )
+        return None
     return merged
 
 
@@ -858,6 +959,7 @@ def _probe_symbol_repair(
         f"Rewrite ONLY the top-level definition `{symbol}` in `{name}`.\n"
         "Output exactly one ```python block containing the complete "
         "definition (decorators included).\n"
+        "Preserve every existing base class, method, and class attribute.\n"
         "Do not output imports, other definitions, or prose.\n\n"
         f"## Failure\n{issues_text}\n"
     )
@@ -3966,9 +4068,10 @@ def _execute_code_generation_impl(
                     repair_prompt,
                     max_tokens=_code_max_tokens,
                 )
-                repaired = _extract_valid_repair_files(
-                    repair_resp.content, set(files),
+                repaired = _extract_mergeable_repair_files(
+                    repair_resp.content, set(files), repair_resp,
                 )
+                _repair_truncated = _repair_reply_is_truncated(repair_resp)
                 _record_repair_trace(
                     stage_dir,
                     phase="project_repair",
@@ -3978,7 +4081,10 @@ def _execute_code_generation_impl(
                     truncated=getattr(repair_resp, "truncated", None),
                     accepted=sorted(repaired),
                     rejected=sorted(set(files) - set(repaired)),
-                    reason="merged" if repaired else "no_valid_file",
+                    reason=(
+                        "truncated" if _repair_truncated
+                        else ("merged" if repaired else "no_valid_file")
+                    ),
                     extra={"usage": {
                         "prompt_tokens": int(
                             getattr(repair_resp, "prompt_tokens", 0) or 0
@@ -4205,8 +4311,8 @@ def _execute_code_generation_impl(
                             fix_prompt,
                             max_tokens=_code_max_tokens,
                         )
-                        fixed_files = _extract_valid_repair_files(
-                            fix_resp.content, set(files),
+                        fixed_files = _extract_mergeable_repair_files(
+                            fix_resp.content, set(files), fix_resp,
                         )
                         if fixed_files:
                             files = _merge_repair_files(files, fixed_files)
