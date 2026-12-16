@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -685,6 +686,39 @@ def _check_shapes(dataset, min_samples):
     return ds
 
 
+def _dataset_truth(ds):
+    """P-381: dataset-level truth summary for the Stage 10 E-3 check.
+
+    Reports only small plain metadata: declared changepoints and the closed
+    ``[first, last]`` index range of ``cal_mask`` / ``test_mask``.  It lets
+    ``evaluate_blueprint`` verify "calibration contains a changepoint" and
+    the split ranges against the data the generated code really returns.
+    """
+    import numpy as np
+
+    truth = {}
+    try:
+        for key in ("changepoints", "change_points", "true_changepoints"):
+            if key in ds:
+                values = []
+                for item in np.asarray(ds[key]).reshape(-1):
+                    try:
+                        values.append(int(item))
+                    except (TypeError, ValueError):
+                        continue
+                if values:
+                    truth["changepoints"] = sorted(set(values))
+                    break
+        for key in ("cal_mask", "test_mask"):
+            if key in ds:
+                idx = np.flatnonzero(np.asarray(ds[key], dtype=bool))
+                if idx.size:
+                    truth[key] = [int(idx[0]), int(idx[-1])]
+    except Exception:
+        return truth
+    return truth
+
+
 def _find_train(modules):
     for candidate in TRAIN_NAMES:
         for module in modules.values():
@@ -1219,6 +1253,9 @@ def run(project, min_samples, layers="v1", expected_monitors=None):
             f"{type(exc).__name__}: {exc}", files, started_all,
         )
     _step(steps, "dataset_shape", started)
+    _truth = _dataset_truth(ds)
+    if _truth:
+        steps[-1]["truth"] = _truth
 
     started = time.time()
     train_fn = None
@@ -1691,6 +1728,23 @@ def write_probe_report(stage_dir: Path, result: ProbeResult) -> Path:
             pass
         raise
     return path
+
+
+def dataset_truth(result: ProbeResult | None) -> dict:
+    """P-381（E-5）：取 probe 记录的 dataset 真值摘要；缺失返回 ``{}``。
+
+    摘要来自 probe 的 ``dataset_shape`` 步骤（``truth`` 键）：已声明变点与
+    ``cal_mask``/``test_mask`` 的闭区间索引范围。旧 probe 结果（无该键）与
+    失败 probe 按空映射处理，不改变既有行为。
+    """
+    steps = getattr(result, "steps", None) or []
+    for step in reversed(list(steps)):
+        if not isinstance(step, Mapping):
+            continue
+        truth = step.get("truth")
+        if isinstance(truth, Mapping) and truth:
+            return dict(truth)
+    return {}
 
 
 # P-290 / D-290-2: a failed probe already leaves ``integration_probe.json``, but

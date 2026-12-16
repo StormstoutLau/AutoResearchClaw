@@ -74,6 +74,7 @@ from researchclaw.pipeline.entrypoint_contract import (
 )
 from researchclaw.pipeline.integration_probe import (
     check_entry_completeness,
+    dataset_truth as _probe_dataset_truth,
     repair_issues_for_target as _probe_repair_issues_for_target,
     run_probe,
     write_probe_diagnostics,
@@ -5400,8 +5401,18 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # that is present *and* violated fails the stage, as ``unidentifiable``
     # (DATA): the delivery ships, the design stays unjudgeable.
     try:
+        # P-381 (E-5): pass the dataset truth the probe actually observed so the
+        # E-3 checks ("calibration contains a declared changepoint" / split
+        # overlap against the real test_mask range) run at Stage 10 time.
+        _probe_truth = _probe_dataset_truth(_probe)
+        _ident_changepoints = list(_probe_truth.get("changepoints") or ())
+        _ident_eval_range = _probe_truth.get("test_mask")
         _ident = _evaluate_identifiability(
             load_blueprint(stage_dir), dict(files), _plan_conditions(exp_plan),
+            changepoints=_ident_changepoints,
+            evaluation_range=(
+                tuple(_ident_eval_range) if _ident_eval_range else None
+            ),
         )
     except Exception:  # noqa: BLE001 - an audit gate must not kill the stage
         logger.warning("Stage 10: identifiability gate crashed", exc_info=True)

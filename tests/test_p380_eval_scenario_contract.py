@@ -99,6 +99,7 @@ def test_evaluation_codes_are_separate_from_b42_codes() -> None:
         ident.SCENARIO_THRESHOLD_SOURCE_MISSING,
         ident.SCENARIO_CALIBRATION_CONTAINS_CHANGEPOINT,
         ident.SCENARIO_SPLIT_OVERLAP,
+        ident.SCENARIO_SPLIT_MALFORMED,
         ident.SCENARIO_EVENT_EXTRACTION_MISMATCH,
         ident.SCENARIO_AGGREGATE_HAS_ALARM,
     }

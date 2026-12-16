@@ -67,6 +67,9 @@ SCENARIO_CALIBRATION_CONTAINS_CHANGEPOINT = "evaluation_calibration_contains_cha
 SCENARIO_SPLIT_OVERLAP = "evaluation_split_overlap"
 SCENARIO_EVENT_EXTRACTION_MISMATCH = "evaluation_event_extraction_mismatch"
 SCENARIO_AGGREGATE_HAS_ALARM = "evaluation_aggregate_has_alarm"
+# P-381（审查 R-1）：声明了 calibration_split 但区间非数值/反向/缺端点时显形，
+# 不再静默跳过 E-3 的两项检查（旧行为与 B-42 _split_issues 一致但不可审计）。
+SCENARIO_SPLIT_MALFORMED = "evaluation_split_malformed"
 
 EVALUATION_SCENARIO_CODES = frozenset({
     SCENARIO_UNDECLARED,
@@ -74,6 +77,7 @@ EVALUATION_SCENARIO_CODES = frozenset({
     SCENARIO_THRESHOLD_SOURCE_MISSING,
     SCENARIO_CALIBRATION_CONTAINS_CHANGEPOINT,
     SCENARIO_SPLIT_OVERLAP,
+    SCENARIO_SPLIT_MALFORMED,
     SCENARIO_EVENT_EXTRACTION_MISMATCH,
     SCENARIO_AGGREGATE_HAS_ALARM,
 })
@@ -550,6 +554,19 @@ def evaluation_scenario_issues(
     split = _as_mapping(sc.calibration_split)
     if not split:
         split = _as_mapping(impl.get("calibration_split"))
+    malformed_keys = [
+        key for key in ("calibration", "evaluation")
+        if split and key in split and split.get(key) is not None
+        and _as_closed_range(split.get(key)) is None
+    ]
+    if malformed_keys:
+        issues.append(IdentifiabilityIssue(
+            SCENARIO_SPLIT_MALFORMED,
+            f"calibration_split has malformed closed range(s) for "
+            f"{', '.join(malformed_keys)}; expected [start, end] with "
+            f"start <= end",
+            "calibration_split",
+        ))
     cal_range = _as_closed_range(split.get("calibration")) if split else None
     declared_eval = _as_closed_range(split.get("evaluation")) if split else None
     effective_eval = (
