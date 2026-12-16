@@ -1,7 +1,7 @@
 ---
 id: arc-eval-scenario-guardrails-DESIGN
 type: design
-version: 1.1
+version: 1.2
 status: draft
 date: 2026-12-16
 depends: [arc-eval-scenario-guardrails-RESEARCH]
@@ -13,7 +13,7 @@ upstream: arc-eval-scenario-guardrails-RESEARCH
 > **Feature**: arc-eval-scenario-guardrails（P-378 立项批，T3 / Layer-0；零代码 / 零门禁）
 > **创建日期**: 2026-12-16
 > **状态**: draft（机制设计草案；实施留后续 T1 批）
-> **修订**: v1.1（2026-12-16，P-379：复审 R-2 区间端点语义明确化——闭区间、端点不共享、校准严于首个变点、示例改 `[0,127]`/`[128,511]`）
+> **修订**: v1.1（2026-12-16，P-379：复审 R-2 区间端点语义明确化——闭区间、端点不共享、校准严于首个变点、示例改 `[0,127]`/`[128,511]`）；v1.2（2026-12-16，P-380：E-1+E-3 实施记录见 §9；§4 接口签名同步）
 > **Spec 步骤**: Step 3-4（本批只落设计；实施留后续 T1 批）
 > **基于调研**: [RESEARCH.md](./RESEARCH.md)
 
@@ -221,8 +221,10 @@ def evaluation_scenario_issues(
 
 def derive_calibration_purity(
     cal_range: tuple[int, int], changepoints: Sequence[int],
+    evaluation_range: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    """D 级计算：{"disjoint": bool, "contains_declared_changepoint": bool, "first_cp": int|None}。"""
+    """D 级计算：{"disjoint": bool|None, "contains_declared_changepoint": bool, "first_cp": int|None}。
+    evaluation_range 缺省时 disjoint=None（不可判，不冒充 True）。"""
 
 # E-2：按族模板的阈值/事件提取/Metric 纯函数（后续 T1 实施；仅 numpy/stdlib）
 def derive_threshold(
@@ -325,3 +327,26 @@ def evaluation_quality_diagnostics(
 
 - 本批（P-378）零代码、零门禁改动：删除 `spec/arc-eval-scenario-guardrails/` 两个文档与 PROGRESS P-378 行即可完全回退。
 - 后续实施批的每个单元回退点见 §3；E-1/E-2/E-3/E-4/E-5 均可独立关闭/回退。
+
+## 9. P-380 实施记录（E-1 / E-3）
+
+> **实施批**：P-380（T1，`feat/p380-eval-scenario-contract`）。本批只实施 §3.1 E-1 与 §3.3 E-3；E-2/E-4/E-5 未实施，D-1..D-4 仍开放。
+
+### 9.1 落地内容
+
+| # | 内容 | 位置 |
+|---|---|---|
+| 1 | 新增 7 条 E-1 码与 `EVALUATION_SCENARIO_CODES`（刻意独立于 B-42 十码 `CODES`，不改 20 例语料对账） | [identifiability.py](../../researchclaw/pipeline/identifiability.py) |
+| 2 | `EvaluationScenario` / `EvaluationIssue` / `parse_evaluation_scenario` / `evaluation_scenario_warning` / `evaluate_evaluation_scenario` | 同上 |
+| 3 | `evaluation_scenario_issues`：family/条件/方法组合矛盾、threshold source（`calibrated`/`literature`/`constant_justified` + `justification_ref`）、split 闭区间相交、A 族/`pure_prechange` 校准含变点、event extraction 矛盾（累计/单调 + `peak_prominence`、`onset` + `peak_prominence`、未知 mode）、E 族 alarm 机制 | 同上 |
+| 4 | `derive_calibration_purity`：闭区间闭端点语义（`cal[1] >= first_cp` 判含变点；`cal`/`eval` 闭区间交叠判相近）；无真值时 `first_cp=None`、无 `evaluation_range` 时 `disjoint=None` 不冒充结论 | 同上 |
+| 5 | 集成：`identifiability_issues` / `evaluate_blueprint` 接受可选 `changepoints` / `evaluation_range`；旧 identifiability 块缺 `evaluation_scenario` 仅在 `warnings` 记 `evaluation_scenario_undeclared`（不改 pass/fail）；有声明违反 ⇒ fail；`write_identifiability_report` 仅在存在 warnings 时追加 `warnings`/`warning_codes`（旧 7 键契约不变） | 同上 |
+| 6 | 新增 `tests/test_p380_eval_scenario_contract.py` **21 例** | [test_p380_eval_scenario_contract.py](../../tests/test_p380_eval_scenario_contract.py) |
+
+### 9.2 偏差与边界
+
+- **偏差 V-1**：E-1 码族用独立常量 `EVALUATION_SCENARIO_CODES`，不并入既有 `CODES`；避免改动 B-42 十码/20 例语料 vocabulary 对账（`identifiability_corpus_check.py` 仍 `codes=10/10`）。
+- **偏差 V-2**：`derive_calibration_purity` 增加可选 `evaluation_range` 参数；缺省时 `disjoint=None`（不可判）而非布尔假结论；§4 接口签名已同步。
+- **偏差 V-3**：`evaluate_blueprint` 结果新增 `warnings`；`write_identifiability_report` 仅在 warnings 非空时追加 `warnings`/`warning_codes`，既有缺块路径的 7 键报告结构保持原样。
+- **偏差 V-4**：family/方法/条件只做「明确矛盾」最小矩阵校验；E 族阈值来源可选（仅当 method=`literature` 或显式给 source 时校验），B 族 policy 可缺省（诚实出口）。
+- **未实施**：E-2 按族模板、E-4 退化报告、E-5 生成提示/Stage 10 完整接线（当前 U-3 调用 `evaluate_blueprint` 未传 `changepoints`/`evaluation_range`，故"校准含变点"判据留给 P-B/E-5 从数据层传入后生效）。

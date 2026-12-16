@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import ast
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -57,6 +57,68 @@ CODES = frozenset({
     METRIC_UNDEFINED,
 })
 
+# P-380（P-378 E-1/E-3）：评测场景声明契约码族。刻意与 B-42 十码 `CODES`
+# 分离——20 例语料的 vocabulary 对账（test_p367 / corpus_check）保持原样，
+# 新码由本 feature 的单测单独覆盖（DESIGN §3.1 / IMPLEMENTATION §3.1）。
+SCENARIO_UNDECLARED = "evaluation_scenario_undeclared"
+SCENARIO_FAMILY_INVALID = "evaluation_scenario_family_invalid"
+SCENARIO_THRESHOLD_SOURCE_MISSING = "evaluation_threshold_source_missing"
+SCENARIO_CALIBRATION_CONTAINS_CHANGEPOINT = "evaluation_calibration_contains_changepoint"
+SCENARIO_SPLIT_OVERLAP = "evaluation_split_overlap"
+SCENARIO_EVENT_EXTRACTION_MISMATCH = "evaluation_event_extraction_mismatch"
+SCENARIO_AGGREGATE_HAS_ALARM = "evaluation_aggregate_has_alarm"
+
+EVALUATION_SCENARIO_CODES = frozenset({
+    SCENARIO_UNDECLARED,
+    SCENARIO_FAMILY_INVALID,
+    SCENARIO_THRESHOLD_SOURCE_MISSING,
+    SCENARIO_CALIBRATION_CONTAINS_CHANGEPOINT,
+    SCENARIO_SPLIT_OVERLAP,
+    SCENARIO_EVENT_EXTRACTION_MISMATCH,
+    SCENARIO_AGGREGATE_HAS_ALARM,
+})
+
+EVALUATION_FAMILIES = frozenset({"A", "B", "C", "D", "E", "F"})
+EVALUATION_CALIBRATION_CONDITIONS = frozenset({
+    "pure_prechange", "contaminated", "none",
+    "validation_labeled", "literature_constant",
+})
+EVALUATION_THRESHOLD_METHODS = frozenset({
+    "calibration_quantile", "calibration_max_margin", "arl",
+    "validation_target_fpr", "statistical_test", "literature",
+})
+EVALUATION_THRESHOLD_SCOPES = frozenset({
+    "per_condition", "shared_across_conditions",
+})
+EVALUATION_SCORE_KINDS = frozenset({
+    "event_score", "window_score", "cumulative",
+    "smoothed", "probability", "aggregate",
+})
+EVALUATION_EVENT_MODES = frozenset({
+    "peak_prominence", "first_crossing", "alarm_reset",
+    "window_boundary", "none",
+})
+
+# 与 DESIGN §3.1/§3.2 的场景族约束：只约束明确矛盾，避免误伤新声明。
+_FAMILY_CONDITION_COMPAT = {
+    "A": frozenset({"pure_prechange"}),
+    "B": frozenset({"contaminated", "none"}),
+    "D": frozenset({"validation_labeled"}),
+    "F": frozenset({"literature_constant"}),
+}
+_FAMILY_THRESHOLD_METHODS = {
+    "A": frozenset({"calibration_quantile", "calibration_max_margin"}),
+    "B": frozenset({"calibration_quantile", "calibration_max_margin", "statistical_test"}),
+    "C": frozenset({"arl"}),
+    "D": frozenset({"validation_target_fpr"}),
+    "E": frozenset({"statistical_test", "literature"}),
+    "F": frozenset({"literature"}),
+}
+_ALARM_THRESHOLD_METHODS = frozenset({
+    "calibration_quantile", "calibration_max_margin",
+    "arl", "validation_target_fpr",
+})
+
 # D-1（DESIGN §11.1）：判红条件 ratio < 0.2，可行区间 (0.125, 0.3333]。
 TOLERANCE_RATIO_THRESHOLD = 0.2
 THRESHOLD_CALIBRATION_SOURCES = frozenset({
@@ -84,6 +146,87 @@ class IdentifiabilityIssue:
     @property
     def key(self) -> tuple[str, str, str]:
         return (self.code, self.subject, self.detail)
+
+
+@dataclass(frozen=True)
+class EvaluationScenario:
+    """``identifiability.evaluation_scenario`` 的规范化声明（E-1 / P-380）。
+
+    字段按 DESIGN §3.1 的 L 级声明面保留；D 级结论（split 实际区间 /
+    contains_declared_changepoint / n_true）不在此对象中由模型填写。
+    """
+
+    family: str = ""
+    score_semantics: Mapping[str, Any] = field(default_factory=dict)
+    calibration_condition: str = ""
+    threshold_policy: Mapping[str, Any] = field(default_factory=dict)
+    event_extraction: Mapping[str, Any] = field(default_factory=dict)
+    calibration_split: Mapping[str, Any] = field(default_factory=dict)
+    detection_target: str = ""
+    raw: Mapping[str, Any] = field(default_factory=dict)
+
+
+EvaluationIssue = IdentifiabilityIssue
+
+
+def _scenario_from_raw(
+    raw: Mapping[str, Any], *, detection_target: str = "",
+) -> EvaluationScenario:
+    raw_map = _as_mapping(raw)
+    return EvaluationScenario(
+        family=str(raw_map.get("family") or "").strip(),
+        score_semantics=_as_mapping(raw_map.get("score_semantics")),
+        calibration_condition=str(raw_map.get("calibration_condition") or "").strip(),
+        threshold_policy=_as_mapping(raw_map.get("threshold_policy")),
+        event_extraction=_as_mapping(raw_map.get("event_extraction")),
+        calibration_split=_as_mapping(raw_map.get("calibration_split")),
+        detection_target=str(detection_target or "").strip(),
+        raw=dict(raw_map),
+    )
+
+
+def parse_evaluation_scenario(
+    design: Mapping[str, Any] | None,
+) -> EvaluationScenario | None:
+    """从 ``identifiability.evaluation_scenario`` 读取声明；缺失返回 None。"""
+    design_map = _as_mapping(design)
+    raw = design_map.get("evaluation_scenario")
+    if not isinstance(raw, Mapping) and isinstance(
+        design_map.get("identifiability"), Mapping,
+    ):
+        design_map = _as_mapping(design_map.get("identifiability"))
+        raw = design_map.get("evaluation_scenario")
+    if not isinstance(raw, Mapping) or not raw:
+        return None
+    metric = _as_mapping(design_map.get("metric_definition"))
+    return _scenario_from_raw(
+        raw, detection_target=str(metric.get("detection_target") or "").strip(),
+    )
+
+
+def _coerce_scenario(scenario: Any) -> EvaluationScenario | None:
+    if scenario is None:
+        return None
+    if isinstance(scenario, EvaluationScenario):
+        return scenario
+    if isinstance(scenario, Mapping):
+        if not scenario:
+            return None
+        return _scenario_from_raw(scenario)
+    return None
+
+
+def evaluation_scenario_warning(
+    design: Mapping[str, Any] | None,
+) -> IdentifiabilityIssue | None:
+    """声明缺失时返回 ``evaluation_scenario_undeclared``（warn，不 fail）。"""
+    if parse_evaluation_scenario(design) is not None:
+        return None
+    return IdentifiabilityIssue(
+        SCENARIO_UNDECLARED,
+        "identifiability.evaluation_scenario is missing",
+        "evaluation_scenario",
+    )
 
 
 # --------------------------------------------------------------- 字面量提取
@@ -253,6 +396,280 @@ def _ranges_overlap(first: Any, second: Any) -> bool:
     return max(low, other_low) <= min(high, other_high)
 
 
+def _as_closed_range(value: Any) -> tuple[int, int] | None:
+    """合法闭区间 ``[start, end]`` ⇒ ``(start, end)``；否则 None。"""
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        return None
+    start, end = value[0], value[1]
+    if isinstance(start, bool) or isinstance(end, bool):
+        return None
+    try:
+        low, high = int(start), int(end)
+    except (TypeError, ValueError):
+        return None
+    if low > high:
+        return None
+    return low, high
+
+
+def _int_changepoints(changepoints: Iterable[Any] | None) -> list[int]:
+    out: list[int] = []
+    for cp in changepoints or ():
+        if isinstance(cp, bool):
+            continue
+        try:
+            out.append(int(cp))
+        except (TypeError, ValueError):
+            continue
+    return sorted(set(out))
+
+
+def derive_calibration_purity(
+    cal_range: Any,
+    changepoints: Iterable[Any] | None = None,
+    evaluation_range: Any = None,
+) -> dict[str, Any]:
+    """D 级标定纯度计算（闭区间语义，与 ``_ranges_overlap`` 一致）。
+
+    * ``first_cp``：已声明变点的最小值（无真值 ⇒ None）；
+    * ``contains_declared_changepoint``：校准闭区间上界 ``>= first_cp``
+      （即包含变点自身或其后的数据；A 族要求严格 ``<``）；
+    * ``disjoint``：cal 与 evaluation 闭区间不相交；未提供 evaluation_range
+      或区间形状非法时返回 None（不可判，不冒充 True）。
+    """
+    cal = _as_closed_range(cal_range)
+    evaluation = _as_closed_range(evaluation_range)
+    cps = _int_changepoints(changepoints)
+    first_cp = cps[0] if cps else None
+    contains = False
+    if cal is not None and first_cp is not None:
+        contains = cal[1] >= first_cp
+    disjoint: bool | None = None
+    if cal is not None and evaluation is not None:
+        disjoint = not _ranges_overlap(list(cal), list(evaluation))
+    return {
+        "disjoint": disjoint,
+        "contains_declared_changepoint": contains,
+        "first_cp": first_cp,
+    }
+
+
+def evaluation_scenario_issues(
+    scenario: EvaluationScenario | Mapping[str, Any] | None,
+    *,
+    implementation: Mapping[str, Any] | None = None,
+    changepoints: Iterable[Any] = (),
+    evaluation_range: Any = None,
+) -> list[IdentifiabilityIssue]:
+    """E-1 码族判据（纯函数）。缺失声明返回空，由上层记 warn。"""
+    sc = _coerce_scenario(scenario)
+    if sc is None:
+        return []
+    impl = _as_mapping(implementation)
+    issues: list[IdentifiabilityIssue] = []
+
+    family = sc.family
+    condition = sc.calibration_condition
+    family_valid = family in EVALUATION_FAMILIES
+    if not family_valid:
+        issues.append(IdentifiabilityIssue(
+            SCENARIO_FAMILY_INVALID,
+            f"family {family!r} is not one of {sorted(EVALUATION_FAMILIES)}",
+            "evaluation_scenario.family",
+        ))
+    if condition not in EVALUATION_CALIBRATION_CONDITIONS:
+        issues.append(IdentifiabilityIssue(
+            SCENARIO_FAMILY_INVALID,
+            f"calibration_condition {condition!r} is invalid; expected one of "
+            f"{sorted(EVALUATION_CALIBRATION_CONDITIONS)}",
+            "evaluation_scenario.calibration_condition",
+        ))
+    elif family_valid and family in _FAMILY_CONDITION_COMPAT and (
+        condition not in _FAMILY_CONDITION_COMPAT[family]
+    ):
+        issues.append(IdentifiabilityIssue(
+            SCENARIO_FAMILY_INVALID,
+            f"family {family} contradicts calibration_condition "
+            f"{condition!r}; expected one of "
+            f"{sorted(_FAMILY_CONDITION_COMPAT[family])}",
+            "evaluation_scenario.calibration_condition",
+        ))
+
+    policy = _as_mapping(sc.threshold_policy)
+    method = str(policy.get("method") or "").strip() if policy else ""
+    scope = str(policy.get("scope") or "").strip() if policy else ""
+    if policy:
+        if method and method not in EVALUATION_THRESHOLD_METHODS:
+            issues.append(IdentifiabilityIssue(
+                SCENARIO_FAMILY_INVALID,
+                f"unknown threshold_policy.method {method!r}",
+                "evaluation_scenario.threshold_policy.method",
+            ))
+        elif (
+            family_valid
+            and method
+            and method not in _FAMILY_THRESHOLD_METHODS.get(family, frozenset())
+        ):
+            issues.append(IdentifiabilityIssue(
+                SCENARIO_FAMILY_INVALID,
+                f"family {family} contradicts threshold_policy.method "
+                f"{method!r}",
+                "evaluation_scenario.threshold_policy.method",
+            ))
+        if scope and scope not in EVALUATION_THRESHOLD_SCOPES:
+            issues.append(IdentifiabilityIssue(
+                SCENARIO_FAMILY_INVALID,
+                f"unknown threshold_policy.scope {scope!r}",
+                "evaluation_scenario.threshold_policy.scope",
+            ))
+
+    source = str(policy.get("calibration_source") or "").strip() if policy else ""
+    if family == "E":
+        needs_source = bool(policy) and (method == "literature" or bool(source))
+    else:
+        needs_source = family in {"A", "C", "D", "F"} or (
+            family == "B" and bool(policy)
+        )
+    if needs_source:
+        if source not in THRESHOLD_CALIBRATION_SOURCES:
+            issues.append(IdentifiabilityIssue(
+                SCENARIO_THRESHOLD_SOURCE_MISSING,
+                f"threshold_policy has calibration_source {source!r}; expected "
+                f"one of {sorted(THRESHOLD_CALIBRATION_SOURCES)}",
+                "evaluation_scenario.threshold_policy",
+            ))
+        elif source in {"literature", "constant_justified"} and not str(
+            policy.get("justification_ref") or ""
+        ).strip():
+            issues.append(IdentifiabilityIssue(
+                SCENARIO_THRESHOLD_SOURCE_MISSING,
+                f"threshold_policy source {source!r} requires justification_ref",
+                "evaluation_scenario.threshold_policy",
+            ))
+
+    split = _as_mapping(sc.calibration_split)
+    if not split:
+        split = _as_mapping(impl.get("calibration_split"))
+    cal_range = _as_closed_range(split.get("calibration")) if split else None
+    declared_eval = _as_closed_range(split.get("evaluation")) if split else None
+    effective_eval = (
+        _as_closed_range(evaluation_range)
+        if evaluation_range is not None
+        else declared_eval
+    )
+    overlaps = False
+    if cal_range is not None:
+        for other in (declared_eval, effective_eval):
+            if other is not None and _ranges_overlap(
+                list(cal_range), list(other),
+            ):
+                overlaps = True
+                break
+    if overlaps or (split and split.get("disjoint") is False):
+        issues.append(IdentifiabilityIssue(
+            SCENARIO_SPLIT_OVERLAP,
+            f"calibration {list(cal_range) if cal_range else split.get('calibration')!r} "
+            f"intersects evaluation {list(effective_eval) if effective_eval else declared_eval!r}",
+            "calibration_split",
+        ))
+    if (family == "A" or condition == "pure_prechange") and cal_range is not None:
+        purity = derive_calibration_purity(
+            cal_range, changepoints, effective_eval,
+        )
+        if purity["contains_declared_changepoint"]:
+            issues.append(IdentifiabilityIssue(
+                SCENARIO_CALIBRATION_CONTAINS_CHANGEPOINT,
+                f"calibration {list(cal_range)} includes declared changepoint "
+                f"{purity['first_cp']} (or later data)",
+                "calibration_split.calibration",
+            ))
+
+    event = _as_mapping(sc.event_extraction)
+    mode = str(event.get("mode") or "").strip() if event else ""
+    semantics = _as_mapping(sc.score_semantics)
+    kind = str(semantics.get("kind") or "").strip()
+    monotone = semantics.get("monotone") is True
+    if mode and mode not in EVALUATION_EVENT_MODES:
+        issues.append(IdentifiabilityIssue(
+            SCENARIO_EVENT_EXTRACTION_MISMATCH,
+            f"unknown event_extraction.mode {mode!r}",
+            "evaluation_scenario.event_extraction.mode",
+        ))
+    elif mode == "peak_prominence" and (kind == "cumulative" or monotone):
+        issues.append(IdentifiabilityIssue(
+            SCENARIO_EVENT_EXTRACTION_MISMATCH,
+            "peak_prominence is invalid for cumulative/monotone scores; use "
+            "first_crossing or alarm_reset",
+            "evaluation_scenario.event_extraction.mode",
+        ))
+    elif mode == "peak_prominence" and sc.detection_target == "onset":
+        issues.append(IdentifiabilityIssue(
+            SCENARIO_EVENT_EXTRACTION_MISMATCH,
+            "detection_target onset expects first_crossing/window_boundary, "
+            "not peak_prominence",
+            "evaluation_scenario.event_extraction.mode",
+        ))
+
+    if family == "E":
+        bad_mode = bool(mode) and mode != "none"
+        bad_method = method in _ALARM_THRESHOLD_METHODS
+        bad_kind = kind in {"event_score", "window_score"}
+        if bad_mode or bad_method or bad_kind:
+            issues.append(IdentifiabilityIssue(
+                SCENARIO_AGGREGATE_HAS_ALARM,
+                "family E (aggregate metrics) must not configure alarm/event "
+                f"mechanics (mode={mode!r}, method={method!r}, kind={kind!r})",
+                "evaluation_scenario",
+            ))
+
+    seen: set[tuple[str, str, str]] = set()
+    unique: list[IdentifiabilityIssue] = []
+    for issue in issues:
+        if issue.key in seen:
+            continue
+        seen.add(issue.key)
+        unique.append(issue)
+    return unique
+
+
+def evaluate_evaluation_scenario(
+    design: Mapping[str, Any] | None,
+    *,
+    implementation: Mapping[str, Any] | None = None,
+    changepoints: Iterable[Any] = (),
+    evaluation_range: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """E-1/E-3 独立评估入口（三态 ``undeclared/pass/fail``；缺失只 warn）。"""
+    scenario = parse_evaluation_scenario(design)
+    if scenario is None:
+        warning = evaluation_scenario_warning(design)
+        return {
+            "status": "undeclared",
+            "issues": [],
+            "codes": [],
+            "warnings": [warning] if warning is not None else [],
+            "warning_codes": [SCENARIO_UNDECLARED],
+        }
+    impl = (
+        implementation
+        if implementation is not None
+        else _as_mapping(_as_mapping(design).get("implementation"))
+    )
+    issues = evaluation_scenario_issues(
+        scenario,
+        implementation=impl,
+        changepoints=changepoints,
+        evaluation_range=evaluation_range,
+    )
+    return {
+        "status": "fail" if issues else "pass",
+        "issues": issues,
+        "codes": sorted({issue.code for issue in issues}),
+        "warnings": [],
+        "warning_codes": [],
+    }
+
+
 def _threshold_issues(implementation: Mapping[str, Any]) -> list[IdentifiabilityIssue]:
     issues: list[IdentifiabilityIssue] = []
     thresholds = implementation.get("thresholds")
@@ -404,6 +821,8 @@ def identifiability_issues(
     *,
     code_values: Mapping[str, list[tuple[Any, str]]] | None = None,
     sources: Mapping[str, str] | None = None,
+    changepoints: Iterable[Any] = (),
+    evaluation_range: tuple[int, int] | None = None,
 ) -> list[IdentifiabilityIssue]:
     """对一份（设计声明, 实现声明, 计划条件集）出缺口清单。
 
@@ -488,6 +907,14 @@ def identifiability_issues(
         implementation_map, code_values, _as_mapping(design_map.get("hyperparameters")),
     ))
     issues.extend(_claim_issues(implementation_map, sources))
+    scenario = parse_evaluation_scenario(design_map)
+    if scenario is not None:
+        issues.extend(evaluation_scenario_issues(
+            scenario,
+            implementation=implementation_map,
+            changepoints=changepoints,
+            evaluation_range=evaluation_range,
+        ))
 
     seen: set[tuple[str, str, str]] = set()
     unique: list[IdentifiabilityIssue] = []
@@ -503,10 +930,15 @@ def evaluate_blueprint(
     blueprint: Mapping[str, Any] | None,
     sources: Mapping[str, str] | None = None,
     plan_conditions: Iterable[str] = (),
+    *,
+    changepoints: Iterable[Any] = (),
+    evaluation_range: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """按蓝图里 ``identifiability`` 块出结论。
 
     ``status`` 三态：``undeclared``（块缺失 ⇒ 只告警）/ ``pass`` / ``fail``。
+    ``evaluation_scenario`` 缺失但 identifiability 块存在时，只把
+    ``evaluation_scenario_undeclared`` 放入 ``warnings``，不改变 pass/fail。
     """
     blueprint_map = _as_mapping(blueprint)
     design = blueprint_map.get("identifiability")
@@ -514,6 +946,7 @@ def evaluate_blueprint(
         return {
             "status": "undeclared",
             "issues": [],
+            "warnings": [],
             "codes": [],
             "detail": "blueprint has no identifiability block",
         }
@@ -524,10 +957,17 @@ def evaluate_blueprint(
         plan_conditions,
         code_values=hyperparameter_values(sources or {}),
         sources=sources,
+        changepoints=changepoints,
+        evaluation_range=evaluation_range,
     )
+    warnings: list[IdentifiabilityIssue] = []
+    scenario_warning = evaluation_scenario_warning(design)
+    if scenario_warning is not None:
+        warnings.append(scenario_warning)
     return {
         "status": "fail" if issues else "pass",
         "issues": issues,
+        "warnings": warnings,
         "codes": sorted({issue.code for issue in issues}),
         "detail": "; ".join(issue.as_text() for issue in issues[:6]),
     }
@@ -552,6 +992,16 @@ def write_identifiability_report(
         "tolerance_ratio_threshold": TOLERANCE_RATIO_THRESHOLD,
         "at": datetime.now(timezone.utc).isoformat(),
     }
+    warnings = list(result.get("warnings") or [])
+    if warnings:
+        payload["warnings"] = [
+            item.as_dict() if hasattr(item, "as_dict") else dict(item)
+            for item in warnings
+        ]
+        payload["warning_codes"] = sorted({
+            item.code if hasattr(item, "code") else str(item.get("code") or "")
+            for item in warnings
+        })
     path = safe_join(base, REPORT_NAME)
     path.write_text(
         json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8",
