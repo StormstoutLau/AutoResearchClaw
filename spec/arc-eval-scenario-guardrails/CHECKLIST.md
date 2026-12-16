@@ -1,16 +1,16 @@
 ---
 id: arc-eval-scenario-guardrails-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-16
 depends: [arc-eval-scenario-guardrails-IMPLEMENTATION, arc-eval-scenario-guardrails-DESIGN]
 upstream: arc-eval-scenario-guardrails-IMPLEMENTATION
 ---
 
-# 验收清单：E-1 场景声明契约 / E-3 标定不变量（P-380）
+# 验收清单：E-1/E-3（P-380）+ E-2/E-5（P-381）
 
-> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批）
+> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批；P-381 T1 增补见 §6）
 > **Spec 步骤**: Step 7-8, Step 10。逐项绑定 E1 证据。
 
 ## 1. 功能验收
@@ -61,10 +61,42 @@ upstream: arc-eval-scenario-guardrails-IMPLEMENTATION
 
 | # | 事项 | 处置 |
 |---|---|---|
-| O-1 | E-2 按族模板（阈值推导/事件提取/margin 匹配）未实施 | 后续 T1 批（P-B）；本批只落声明与不变量 |
-| O-2 | E-4 退化报告/诊断码未实施；E-5 生成提示与 Stage 10 数据层接线未实施 | 后续 P-B/P-C；当前 U-3 尚未传 `changepoints`/`evaluation_range`，含变点判据待数据层传入生效 |
-| O-3 | 现场 run 未验证新声明是否由生成侧产出（现场 `identifiability` 块仍 `undeclared`） | P-B/E-5 排查 prompt→架构规范落盘链路（D-1 观察期） |
+| O-1 | E-2 按族模板（阈值推导/事件提取/margin 匹配）未实施 | 已在 P-381 实施（见 §6 C-22..C-29） |
+| O-2 | E-4 退化报告/诊断码未实施；E-5 生成提示与 Stage 10 数据层接线未实施 | E-5 已在 P-381 实施（§6 C-31..C-36）；E-4 留 P-C |
+| O-3 | 现场 run 未验证新声明是否由生成侧产出（现场 `identifiability` 块仍 `undeclared`） | P-381 已补生成提示与数据层传参；C 站部署后观察（D-1 观察期） |
 
 ## 5. 回退确认
 
 回退 IMPLEMENTATION §2 的 2 个文件改动即完全回退（无配置/schema/门禁变化）。
+
+## 6. P-381 增补验收（E-2 + E-5）
+
+| # | 验收项 | 证据（测试） | 结论 |
+|---|---|---|---|
+| C-22 | A 族 `derive_threshold`：校准分位（alpha=0.1 ⇒ 18.1）/ max+margin（25.0）/ `policy.value` 锁定值优先 | `test_derive_threshold_a_calibration_quantile_and_max_margin` | ✅ |
+| C-23 | A 族空校准分数 ⇒ ValueError | `test_derive_threshold_a_requires_calibration_scores` | ✅ |
+| C-24 | C 族 EWMA 渐近限 `L·σ·sqrt(λ/(2-λ))`（λ=0.10→L=2.70；λ=0.20→L=2.86）；CUSUM `h·σ` 与 ARL0=370⇒h=4.77 | `test_derive_threshold_c_ewma_control_limit`、`test_derive_threshold_c_cusum_from_h_or_arl0` | ✅ |
+| C-25 | D 族验证集 `1-target_fpr` 分位 / 锁定值；F 族必须数值 value+`justification_ref` | `test_derive_threshold_d_validation_target_fpr`、`test_derive_threshold_f_literature_requires_value_and_ref` | ✅ |
+| C-26 | E 族无告警阈值抛 ValueError；B 族无校准策略抛 ValueError、有滚动基线分数可用 | `test_derive_threshold_e_aggregate_has_no_alarm`、`test_derive_threshold_b_honest_exit_vs_rolling_baseline` | ✅ |
+| C-27 | `peak_prominence` 等值平台折叠到首点；`min_separation` 按高分 NMS；`merge_gap` 合并取高分 | `test_extract_events_peak_prominence_plateau_single_event`、`test_extract_events_peak_nms_keeps_higher_and_merge_gap` | ✅ |
+| C-28 | `first_crossing`（含 warmup）/ `alarm_reset`（每次越限段段首）/ `window_boundary`（涂抹平台尾边界）/ `none` / 未知 mode 抛 ValueError | `test_extract_events_first_crossing_and_warmup`、`test_extract_events_alarm_reset_emits_each_excursion_start`、`test_extract_events_window_boundary_collapses_plateau_to_trailing_edge`、`test_extract_events_none_empty_and_unknown_mode` | ✅ |
+| C-29 | `match_events`：无预测时 counts 正确（precision=None/recall=f1=0.0）；margin 一对一与有符号 delays；容差边界含等号；模板管线从纯校准找回 3 个植入峰（tp=3,fp=0,fn=0） | `test_match_events_onsite_no_predictions_reports_counts`、`test_match_events_margin_matching_and_delays`、`test_match_events_one_to_one_and_tolerance_boundary`、`test_template_pipeline_recovers_planted_peaks_from_pure_calibration` | ✅ |
+| C-30 | 审查 R-1：畸形 `calibration_split`（非数值/反向/单元素）⇒ `evaluation_split_malformed`；合法 split 不误报 | `test_malformed_calibration_split_is_flagged_not_silently_skipped` | ✅ |
+| C-31 | E-5 提示：`architecture_planning` 含 `evaluation_scenario`/`calibration_split`/`calibration_quantile`；`generate_single_file` 含按族模板/禁 `median`/`evaluation_report.json`/`build_monitor_inputs` | `test_prompts_request_evaluation_scenario_and_family_templates` | ✅ |
+| C-32 | `dataset_truth(result)` 读取 probe `dataset_shape` 步骤 `truth`；缺失返回 `{}` | `test_dataset_truth_reads_probe_step_summary` | ✅ |
+| C-33 | 真实 probe 记录 `changepoints` 与 `test_mask` 闭区间 | `test_probe_records_dataset_truth_for_stage10` | ✅ |
+| C-34 | Stage 10 端到端：probe 真值传入 `evaluate_blueprint` 后，声明校准 `[0,110]` 与真值 cp=100/`test_mask=[64,127]` ⇒ `evaluation_calibration_contains_changepoint` 判 fail（`exit_class=unidentifiable`） | `test_stage10_passes_probe_truth_to_evaluation_scenario_check` | ✅ |
+| C-35 | 测试读数：`test_p381` **23 passed**（4.62 s）；回归 A 142 / B 66 / C 92 / D 76 全通过；语料 10/10 | IMPLEMENTATION §7.3 | ✅ |
+
+## 7. P-381 偏差与回退
+
+| # | 偏差 | 处置 |
+|---|---|---|
+| V-5 | E-1 码族 7→8（新增 `evaluation_split_malformed`），仍独立于 B-42 十码 | `test_p380` 码集合断言更新；DESIGN §10.2 记录 |
+| V-6 | `derive_threshold` 的 `cal_scores` 可选；D 族复用传验证集分数；E/B 无策略抛 ValueError（诚实出口） | DESIGN §10.2 记录 |
+| V-7 | `window_boundary` = 越限段尾边界；`peak_prominence` 平台折叠到首点 | 同上 |
+| V-8 | `match_events` 增返 `precision/recall/f1`（与计数同现）；`tolerance` 含等号 | 同上 |
+| V-9 | probe `truth` 仅挂既有 `dataset_shape` 步骤；`evaluation_range` 取 `test_mask` 闭区间 | 同上 |
+| V-10 | ARL 表只内联已核验锚点（Lucas & Saccucci / NIST / Hawkins & Olwell）；其他目标需显式 `L`/`h` | 同上 |
+
+- **回退**：见 IMPLEMENTATION §7.5；无配置/schema/门禁变化。

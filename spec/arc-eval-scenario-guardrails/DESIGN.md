@@ -1,7 +1,7 @@
 ---
 id: arc-eval-scenario-guardrails-DESIGN
 type: design
-version: 1.2
+version: 1.3
 status: draft
 date: 2026-12-16
 depends: [arc-eval-scenario-guardrails-RESEARCH]
@@ -13,7 +13,7 @@ upstream: arc-eval-scenario-guardrails-RESEARCH
 > **Feature**: arc-eval-scenario-guardrails（P-378 立项批，T3 / Layer-0；零代码 / 零门禁）
 > **创建日期**: 2026-12-16
 > **状态**: draft（机制设计草案；实施留后续 T1 批）
-> **修订**: v1.1（2026-12-16，P-379：复审 R-2 区间端点语义明确化——闭区间、端点不共享、校准严于首个变点、示例改 `[0,127]`/`[128,511]`）；v1.2（2026-12-16，P-380：E-1+E-3 实施记录见 §9；§4 接口签名同步）
+> **修订**: v1.1（2026-12-16，P-379：复审 R-2 区间端点语义明确化——闭区间、端点不共享、校准严于首个变点、示例改 `[0,127]`/`[128,511]`）；v1.2（2026-12-16，P-380：E-1+E-3 实施记录见 §9；§4 接口签名同步）；v1.3（2026-12-16，P-381：E-2+E-5 实施记录见 §10；§3.1 码表补 `evaluation_split_malformed`）
 > **Spec 步骤**: Step 3-4（本批只落设计；实施留后续 T1 批）
 > **基于调研**: [RESEARCH.md](./RESEARCH.md)
 
@@ -101,6 +101,7 @@ identifiability:
 | `evaluation_threshold_source_missing` | `calibration_source` 非法或 `constant_justified`/`literature` 缺 `justification_ref` | fail（复用 B-42 语义） |
 | `evaluation_calibration_contains_changepoint` | A 族（`pure_prechange`）下校准闭区间包含任一已声明变点（含端点）或其后的数据 | fail |
 | `evaluation_split_overlap` | calibration 与 evaluation 相交（复用 B-42 `identifiability_split_overlap`） | fail |
+| `evaluation_split_malformed` | 声明了 `calibration_split` 但 `calibration`/`evaluation` 不是合法闭区间 `[start,end]`（非数值/缺端点/`start>end`），使 E-3 检查静默跳过 | fail（P-381 增补，审查 R-1） |
 | `evaluation_event_extraction_mismatch` | `event_extraction.mode` 与 `detection_target`/分数语义矛盾（如单调累计分数却用 `peak_prominence` 且无重置） | fail |
 | `evaluation_aggregate_has_alarm` | E 族却配置告警阈值/事件检测指标 | fail |
 
@@ -350,3 +351,29 @@ def evaluation_quality_diagnostics(
 - **偏差 V-3**：`evaluate_blueprint` 结果新增 `warnings`；`write_identifiability_report` 仅在 warnings 非空时追加 `warnings`/`warning_codes`，既有缺块路径的 7 键报告结构保持原样。
 - **偏差 V-4**：family/方法/条件只做「明确矛盾」最小矩阵校验；E 族阈值来源可选（仅当 method=`literature` 或显式给 source 时校验），B 族 policy 可缺省（诚实出口）。
 - **未实施**：E-2 按族模板、E-4 退化报告、E-5 生成提示/Stage 10 完整接线（当前 U-3 调用 `evaluate_blueprint` 未传 `changepoints`/`evaluation_range`，故"校准含变点"判据留给 P-B/E-5 从数据层传入后生效）。
+
+## 10. P-381 实施记录（E-2 / E-5）
+
+> **实施批**：P-381（T1，`feat/p381-eval-scenario-templates`）。本批实施 §3.2 E-2 按场景族模板与 §3.5 E-5 生成提示/数据层接线；E-4（`evaluation_report.json` 与退化诊断码）留 P-C；D-1..D-4 仍开放（P-381 为 D-1/D-3/D-4 提供接线与读数入口）。
+
+### 10.1 落地内容
+
+| # | 内容 | 位置 |
+|---|---|---|
+| 1 | 新增 `derive_threshold`：A 校准分位/最大+margin、B 需显式基线分数否则 ValueError（诚实出口）、C EWMA 渐近限 `L·σ·sqrt(λ/(2-λ))` / CUSUM `h·σ`（`h` 缺省按 ARL0 查表，EWMA λ-L 表与 CUSUM h-ARL0 表内联；锚点见模块头）、D 验证集 `1-target_fpr` 分位、F 必须数值 `value`+`justification_ref`、E 无告警阈值抛 ValueError；`policy['value']` 为数值时视为锁定值直接返回（F 除外） | [eval_scenario_templates.py](../../researchclaw/pipeline/eval_scenario_templates.py) |
+| 2 | 新增 `extract_events`：`peak_prominence`（平台折叠到首点 + 按分数 NMS + `merge_gap` 合并）、`first_crossing`、`alarm_reset`（每次越限段段首）、`window_boundary`（涂抹平台折叠到尾边界）、`none`；比较口径统一严格 `score > threshold`，`warmup` 前不产事件 | 同上 |
+| 3 | 新增 `match_events`：`abs(pred - truth) <= tolerance` 贪心一对一（同距取较早预测），返回 `tp/fp/fn/n_pred/n_true/delays/precision/recall/f1`（无预测时 `precision=None`、`recall/f1=0.0`） | 同上 |
+| 4 | 审查 R-1：E-1 码族新增 `evaluation_split_malformed`（声明了 split 但区间非合法闭区间时 fail，不再静默跳过 E-3） | [identifiability.py](../../researchclaw/pipeline/identifiability.py) |
+| 5 | E-5 数据层：probe 在 `dataset_shape` 步骤记录 `truth`（`changepoints` / `cal_mask` / `test_mask` 闭区间范围）；新增 `dataset_truth(result)` 提取；Stage 10 调用 `evaluate_blueprint` 时传 `changepoints` 与 `evaluation_range=test_mask` 闭区间，使「校准含变点/评估区间相交」运行期生效 | [integration_probe.py](../../researchclaw/pipeline/integration_probe.py)、[_code_generation.py](../../researchclaw/pipeline/stage_impls/_code_generation.py) |
+| 6 | E-5 生成提示：`architecture_planning` 第 13 条补 `evaluation_scenario` 子块请求与 YAML 示例；`generate_single_file` 增第 17-19 条（按族模板阈值/禁止全序列 `median+2*std` 与评估段调参、共享 helper 单点定义、输出 `evaluation_report.json`） | [shared.py](../../researchclaw/prompts/shared.py) |
+| 7 | 新增 `tests/test_p381_eval_scenario_templates.py` **23 例**（E-2 三函数正反例 + 模板管线 fixture + R-1 + E-5 提示 + probe 真值提取 + Stage 10 端到端接线） | [test_p381_eval_scenario_templates.py](../../tests/test_p381_eval_scenario_templates.py) |
+
+### 10.2 偏差与边界
+
+- **偏差 V-5**：E-1 码族由 7 码扩为 8 码（新增 `evaluation_split_malformed`），仍独立于 B-42 十码 `CODES`；`test_p380` 的码集合断言同步更新为 8 码。
+- **偏差 V-6**：`derive_threshold` 的 `cal_scores` 为可选参数（C 族可只用 `policy['sigma']`、F 族无需分数）；D 族复用 `cal_scores` 传验证集分数；E/B 无策略时抛 `ValueError` 作为诚实出口（上层可据此发 `evaluation_not_identifiable`）。
+- **偏差 V-7**：`extract_events` 的 `window_boundary` 定义为越限段尾边界（在线窗口检出在窗口结束时报告）；`peak_prominence` 对等值平台折叠到平台首点。
+- **偏差 V-8**：`match_events` 返回键在 §4 草案计数与 `delays` 列表之外增加 `precision/recall/f1`（与计数同时出现，满足 §6.5）；`tolerance` 为闭区间含等号。
+- **偏差 V-9**：probe 真值只读 `dataset_shape` 步骤的 `truth` 键（缺失按空映射），不改 probe 既有 JSON 契约；`evaluation_range` 由 `test_mask` 的 `[first,last]` 闭区间派生，`test_mask` 缺失时回退到声明值（validator 既有行为）。
+- **偏差 V-10**：EWMA/CUSUM ARL 表只内联已核验锚点（Lucas & Saccucci 1990 / shewhartr：λ→L at ARL0≈370；NIST §6.3.2.3.1 + Hawkins & Olwell：k=0.5 双侧 h=4.0→168、4.77→370、5.0→465），其他目标 ARL0 需显式传 `L`/`h`。
+- **未实施**：E-4（`evaluation_report.json` 产出、退化诊断码、Stage 10 评测后接线）留 P-C；生成侧真实 run 的 `evaluation_scenario` 产出率（D-1）待 C 站部署 P-381 后观察。
