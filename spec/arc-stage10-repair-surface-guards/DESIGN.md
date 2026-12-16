@@ -1,8 +1,8 @@
 ---
 id: arc-stage10-repair-surface-guards-DESIGN
 type: design
-version: 1.0
-status: draft
+version: 1.1
+status: verified
 date: 2026-12-16
 depends: [arc-stage10-repair-surface-guards-RESEARCH]
 upstream: arc-stage10-repair-surface-guards-RESEARCH
@@ -12,7 +12,7 @@ upstream: arc-stage10-repair-surface-guards-RESEARCH
 
 > **Feature**: arc-stage10-repair-surface-guards（P-376 立项批，T3 / Layer-0；零代码 / 零门禁）
 > **创建日期**: 2026-12-16
-> **状态**: draft（机制设计草案，待独立评审与实施批细化）
+> **状态**: verified（G-1/G-2 已于 P-377 实施；G-3..G-5 待后续批，见 §9）
 > **Spec 步骤**: Step 3-4（本批只落设计；实施留后续 T1 批）
 > **基于调研**: [RESEARCH.md](./RESEARCH.md)
 
@@ -180,3 +180,26 @@ def normalize_metric_key(metric: str) -> tuple[str, ...]: ...
 
 - 本批（P-376）零代码、零门禁改动：删除 `spec/arc-stage10-repair-surface-guards/` 两个文档与 PROGRESS P-376 行即可完全回退。
 - 后续实施批的每个单元回退点见 §3；G-1/G-2/G-3/G-4/G-5 均可独立关闭/回退。
+
+## 9. P-377 实施记录（G-1 / G-2）
+
+> **实施批**：P-377（T1，`feat/p377-repair-surface-guards`）。本批只实施 G-1 与 G-2；G-3/G-4/G-5 未实施，D-1/D-2 仍开放。
+
+### 9.1 G-1 实现（结构保全校验）
+
+- 新增 `_class_surface(code, symbol)`：解析顶层 `ClassDef` 的 `bases`（含 `keywords`）、类体内 `FunctionDef/AsyncFunctionDef` 方法名集合、`Assign/AnnAssign` 类属性集合（[_code_generation.py L825-855](../../researchclaw/pipeline/stage_impls/_code_generation.py#L825-L855)）。
+- 新增 `class_surface_regressions(before, after, symbol)`：before 非类目标 → 返回 `[]`（函数替换维持 P-311 原语义）；类目标要求 after 仍为同名类且 before 的 bases/methods/attrs 全部保留（允许新增/改 body），否则返回回归码列表（[L857-884](../../researchclaw/pipeline/stage_impls/_code_generation.py#L857-L884)）。
+- `_replace_symbol` 在 `_is_parseable(merged)` 之后执行该校验，失败 WARN 并返回 `None`（[L886-935](../../researchclaw/pipeline/stage_impls/_code_generation.py#L886-L935)）；`_probe_symbol_repair` 的重写提示同步增加 "Preserve every existing base class, method, and class attribute."。
+- 覆盖全部 `_replace_symbol` 调用（仅 `_probe_symbol_repair` 一处）。
+
+### 9.2 G-2 实现（类内方法级 anchor）
+
+- 新增 `_definition_nodes(body)` 与 `_resolve_insert_anchor(tree, anchor)`（[patch_edit.py L206-248](../../researchclaw/pipeline/patch_edit.py#L206-L248)）：支持顶层名、点分路径（`Class.method` / `Outer.Inner.method` 逐层解析）；裸名在顶层找不到时回退到顶层类成员搜索，唯一命中采用，多个命中抛 `anchor_missing` 并提示用 `Class.method`。
+- `_insert_after`（[L250-287](../../researchclaw/pipeline/patch_edit.py#L250-L287)）对类成员 anchor 采用 `dedent` 后按 anchor `col_offset` 重新缩进，把 block 作为同级类成员插入 anchor `end_lineno` 之后；顶层 anchor 保持原行为。
+- `_probe_block_edit_repair` 协议提示更新为 `after=<definition name or Class.method>`（[_code_generation.py L787](../../researchclaw/pipeline/stage_impls/_code_generation.py#L787)）。
+
+### 9.3 偏差与边界
+
+- **偏差 V-1**：G-1 落在 `_replace_symbol` 而非 `_probe_symbol_repair` 外层（DESIGN §3.1 原写「返回后」）；好处是所有调用者都受保护，函数替换不变。
+- **偏差 V-2**：G-2 增加「裸类成员名唯一匹配」回退（原 DESIGN 仅写 `Class.method`）；p375 现场模型发出的就是裸名 `after=_bool_mask`，不兼容裸名则 G-2 解不了现场形态；歧义时拒绝。
+- **未实施**：G-3（候选 probe 事务化预验）、G-4（回归识别/trace 扩展）、G-5（经验指南/事件账本）。

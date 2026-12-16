@@ -203,21 +203,68 @@ def _block_parses(block: str) -> bool:
     return False
 
 
+def _definition_nodes(body: list[ast.stmt]) -> dict[str, list[ast.AST]]:
+    defs: dict[str, list[ast.AST]] = {}
+    for node in body:
+        name = getattr(node, "name", None)
+        if name and isinstance(
+            node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
+        ):
+            defs.setdefault(str(name), []).append(node)
+    return defs
+
+
+def _resolve_insert_anchor(tree: ast.Module, anchor: str) -> ast.AST | None:
+    """P-377 (G-2): resolve ``name``, ``Class.method``, or unique class member."""
+    parts = [part for part in str(anchor or "").split(".") if part]
+    if not parts:
+        return None
+    body: list[ast.stmt] = tree.body
+    for index, part in enumerate(parts):
+        matches = _definition_nodes(body).get(part) or []
+        if not matches:
+            break
+        found = matches[-1]  # a later definition shadows an earlier one
+        if index == len(parts) - 1:
+            return found
+        if not isinstance(found, ast.ClassDef):
+            return None
+        body = found.body
+    if len(parts) == 1:
+        hits: list[ast.AST] = []
+        for node in tree.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            hits.extend(_definition_nodes(node.body).get(parts[0]) or [])
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise PatchError(
+                "anchor_missing",
+                f"anchor {anchor!r} matches {len(hits)} class definitions; "
+                "qualify it as Class.method",
+            )
+    return None
+
+
 def _insert_after(source: str, anchor: str, block: str) -> str:
-    """D-5: append a definition after the top-level ``anchor`` definition."""
+    """D-5 / P-377 (G-2): append a definition after the anchored definition.
+
+    Anchors resolve top-level definitions, dotted class paths
+    (``Class.method``), and a bare member name when it is unique across
+    top-level classes.  A class-member anchor inserts the block as a sibling
+    member at the anchor's indentation.
+    """
     try:
         tree = ast.parse(source)
     except SyntaxError as exc:
         raise PatchError(
             "syntax_error", f"current file does not parse: {exc.msg}",
         ) from exc
-    target = None
-    for node in tree.body:
-        if getattr(node, "name", None) == anchor:
-            target = node
+    target = _resolve_insert_anchor(tree, anchor)
     if target is None:
         raise PatchError(
-            "anchor_missing", f"top-level definition {anchor!r} not found",
+            "anchor_missing", f"definition {anchor!r} not found",
         )
     if not _block_parses(block):
         raise PatchError("block_syntax", "inserted definition does not parse")
@@ -225,7 +272,16 @@ def _insert_after(source: str, anchor: str, block: str) -> str:
     end = int(getattr(target, "end_lineno", 0) or 0)
     if end <= 0:
         raise PatchError("anchor_missing", f"{anchor!r} has no end line")
-    insertion = [""] + str(block).rstrip("\n").splitlines() + [""]
+    col = int(getattr(target, "col_offset", 0) or 0)
+    if col > 0:
+        dedented = textwrap.dedent(str(block).rstrip("\n")).splitlines()
+        prefix = " " * col
+        block_lines = [
+            prefix + line if line.strip() else line for line in dedented
+        ]
+    else:
+        block_lines = str(block).rstrip("\n").splitlines()
+    insertion = [""] + block_lines + [""]
     lines[end:end] = insertion
     text = "\n".join(lines)
     return text + ("\n" if source.endswith("\n") else "")
