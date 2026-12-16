@@ -243,6 +243,36 @@ def identifiability_gaps(plan: Any) -> tuple[list[str], list[str]]:
     return (unrecoverable, recoverable)
 
 
+def _strict_yaml_retry_prompt(topic: str) -> str:
+    """BUG-12 strict retry prompt — must keep the B-42 identifiability keys.
+
+    The primary prompt asks for ``controls`` / ``ground_truth`` in addition to
+    the eight classic keys.  The retry used to ask for those eight
+    list-of-strings keys only, so any run that fell back to it produced a plan
+    without controls and was paused by the Stage 09 identifiability gate
+    (P-374: C-station field run — primary reply truncated at 4096 tokens,
+    retry returned the eight-key skeleton, U-1 paused on ``controls``).
+    """
+    return (
+        "Output ONLY valid YAML. No prose, no markdown fences, no explanation.\n"
+        f"Topic: {topic}\n"
+        "Required keys: baselines, proposed_methods, ablations, datasets, "
+        "metrics, objectives, risks, compute_budget, controls, ground_truth, "
+        "metric_definition, power.\n"
+        "- baselines, proposed_methods, ablations, datasets, metrics, "
+        "objectives, risks: list of strings.\n"
+        "- compute_budget: object.\n"
+        "- controls: object with positive and negative sub-objects, each "
+        "shaped {condition_ref: a name that also appears in baselines/"
+        "proposed_methods/ablations, expected_direction: increase|no_effect}.\n"
+        "- ground_truth: object with definition (how the label is produced) "
+        "and ambiguity_rule (how near misses are judged).\n"
+        "- metric_definition: object with name (string) and tolerance "
+        "(number).\n"
+        "- power: object with seeds (integer).\n"
+    )
+
+
 def _execute_experiment_design(
     stage_dir: Path,
     run_dir: Path,
@@ -461,18 +491,12 @@ def _execute_experiment_design(
             # BUG-12: Retry with a stricter, shorter prompt
             if llm is not None:
                 logger.info("Stage 09: Retrying with strict YAML-only prompt...")
-                _retry_prompt = (
-                    "Output ONLY valid YAML. No prose, no markdown fences, no explanation.\n"
-                    f"Topic: {config.research.topic}\n"
-                    "Required keys: baselines, proposed_methods, ablations, "
-                    "datasets, metrics, objectives, risks, compute_budget.\n"
-                    "Each key maps to a list of strings."
-                )
+                _retry_prompt = _strict_yaml_retry_prompt(config.research.topic)
                 _retry_resp = _chat_with_prompt(
                     llm,
                     "You output ONLY valid YAML. Nothing else.",
                     _retry_prompt,
-                    max_tokens=4096,
+                    max_tokens=8192,
                 )
                 try:
                     _retry_parsed = yaml.safe_load(_retry_resp.content)

@@ -1,7 +1,7 @@
 ---
 id: arc-identifiability-gates-and-forced-tooling-DESIGN
 type: design
-version: 1.9
+version: 1.10
 status: verified
 date: 2026-12-16
 review: P-362 D-4 独立 pass（2026-12-16，机械复核 22 项 + 发现 F-1..F-7，P1/P2 已并入修订；见 §10）；P-364 机械同步（语料 16→20、D-5/D-6 状态回填，无设计变更）；P-366 补 §11 标定记录（D-1 阈值 0.2、D-2 取 ast_all，均带实测读数与 kill criterion）；P-367 U-3 实施记录见 §4.7；P-368 U-4/U-5 实施记录见 §5.5 / §6.1（D-3 裁决为独立复核文件）；P-370 补 §10.4 异构复核记录（F-1 归属订正为 P-363 并以 fixture 修复）；P-371 按 §10.4 的 F-2/F-4 裁决收窄触发面并补齐跳过留痕（§6.1 第 6/7 行）
@@ -398,3 +398,10 @@ U-3 的判据读「声明」（thresholds / calibration_split / hyperparams / cl
 
 - O-5 的**真实 LLM** 现场 run 未做（执行面已由 P-373 用真实函数 + 桩 LLM 覆盖：三态、落盘、顺序、出口类；剩余只是生成侧 LLM，不是门本身）；O-8 的真实人工填写仍待一次真实 run。本轮只证明「输入面不误判、门可达且被执行、判据对得上真实漂移」。
 - O-6 的行号解析未在本批改，仍按「只验文件存在」口径运行。
+
+### 12.4 P-374 续报：Stage 09→10 全闭环首跑（U-1 现场命中）
+
+- 2026-12-16 在 C 站跑 `~/arc-runs/p373-onsite-s09-10`（p346 副本，清空 stage-09/10；`--from-stage EXPERIMENT_DESIGN --to-stage CODE_GENERATION`，源码树 = main）：Stage 09 在 96.1 s 后 `PAUSED`（`unidentifiable_design`，`missing_unrecoverable=controls.positive/controls.negative/ground_truth.definition`，`missing_recoverable=power.seeds/metric_definition.tolerance`，`received_keys` 仅 8 个列表键），Stage 10 未启动。
+- 现场成因：主调用在 `max_tokens=4096` 被截断（`finish_reason=length`、`completion_tokens=4096`、73.76 s；`experiment_design` 三个域 bank 均未声明预算，落回 `LLMClient` 默认 4096）→ BUG-12 严格重试 prompt 只列 8 个列表键（未含 `controls`/`ground_truth`）→ 重试 plan 必然缺可识别性键 → U-1 B 档 PAUSED。
+- 处置（P-374，`arc-stage09-plan-recovery`）：三域 `experiment_design` prompt 声明 `max_tokens: 8192`；`_strict_yaml_retry_prompt` 要求 12 键并给出 `controls`/`ground_truth`/`metric_definition`/`power` 形状；重试预算 4096→8192。U-1/U-3 判据与 D-7 不变。
+- 仍未做：修复部署后重跑 Stage 09→10 以获得 Stage 10 的 U-3 真实 LLM 现场读数（见 CHECKLIST O-5）。

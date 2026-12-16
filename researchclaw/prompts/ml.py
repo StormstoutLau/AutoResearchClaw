@@ -500,6 +500,10 @@ _DEFAULT_STAGES: dict[str, dict[str, Any]] = {
             "stage cannot produce correct implementations.\n\n"
             "Hypotheses:\n{hypotheses}"
         ),
+        # P-374: the plan YAML (with the B-42 identifiability block) exceeded
+        # the client's 4096 default on a thinking model; sibling long-YAML
+        # stages already declare 8192.
+        "max_tokens": 8192,
     },
     "code_generation": {
         "system": (
