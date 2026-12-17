@@ -108,7 +108,15 @@ def _attempts(run_dir: Path, stage: int) -> tuple[int, dict[str, Any]]:
     files = sorted(directory.glob("attempt-*.json"))
     last: dict[str, Any] = {}
     if files:
-        last = _read_json(files[-1]) or {}
+        # P-387 (S-5-b): numeric ordering — lexicographic sort selected
+        # attempt-9.json over attempt-30.json and misreported exit_class=ok.
+        def _attempt_number(path: Path) -> int:
+            match = re.fullmatch(r"attempt-(\d+)\.json", path.name)
+            return int(match.group(1)) if match else -1
+
+        numbered = [p for p in files if _attempt_number(p) >= 0]
+        last_path = max(numbered, key=_attempt_number) if numbered else files[-1]
+        last = _read_json(last_path) or {}
     return len(files), last
 
 

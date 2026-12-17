@@ -2803,6 +2803,22 @@ def _execute_code_generation(
             llm=llm,
             prompts=prompts,
         )
+    except Exception as exc:  # noqa: BLE001 - classify only known contract errors
+        from researchclaw.pipeline.code_agent import ModuleExtractionError
+
+        if not isinstance(exc, ModuleExtractionError):
+            raise
+        logger.error(
+            "Stage 10 module extraction failed (hard_contract): %s", exc,
+        )
+        return StageResult(
+            stage=Stage.CODE_GENERATION,
+            status=StageStatus.FAILED,
+            artifacts=(),
+            error=str(exc),
+            decision="retry",
+            exit_class="hard_contract",
+        )
     finally:
         if (
             config.experiment.mode not in _AGENT_PLAN_SPECS

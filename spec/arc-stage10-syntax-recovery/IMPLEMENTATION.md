@@ -1,19 +1,19 @@
 ---
 id: arc-stage10-syntax-recovery-IMPLEMENTATION
 type: design
-version: 1.1
+version: 1.2
 status: verified
 date: 2026-12-17
 depends: [arc-stage10-syntax-recovery-DESIGN, arc-stage10-syntax-recovery-RESEARCH]
 upstream: arc-stage10-syntax-recovery-DESIGN
 ---
 
-# 实施：生成期语法故障恢复 P-A（S-2 确定性上移 + S-1 回灌修复 + S-3 提示规则）
+# 实施：生成期语法故障恢复（P-A：S-2 确定性上移 + S-1 回灌修复 + S-3 提示规则；P-B：S-4 异常重试 + S-5 诊断）
 
-> **Feature**: arc-stage10-syntax-recovery（P-386 T1 实施批；P-385 立项设计的 P-A）
+> **Feature**: arc-stage10-syntax-recovery（P-386 T1 实施 P-A；P-387 T1 实施 P-B）
 > **创建日期**: 2026-12-17
-> **状态**: verified（S-1/S-2/S-3 已实施；S-4/S-5 留 P-B）
-> **修订**: v1.1（2026-12-17，异构复核修复 R-1/R-2/R-3：非 future 行比对改按 AST 行号集合；`SYNTAX_REPAIR_ROUNDS` 按计数循环；移除不可达递归幂等自检；测试 21→23 例）
+> **状态**: verified（P-A：S-1/S-2/S-3；P-B：S-4/S-5；C 站 P-C 待做）
+> **修订**: v1.1（2026-12-17，异构复核修复 R-1/R-2/R-3：非 future 行比对改按 AST 行号集合；`SYNTAX_REPAIR_ROUNDS` 按计数循环；移除不可达递归幂等自检；测试 21→23 例）；v1.2（2026-12-17，P-387 实施 P-B：S-4/S-5 落地，新增 §7）
 > **Spec 步骤**: Step 5-6 / Step 9
 > **基于设计**: [DESIGN.md](./DESIGN.md) §3.1-§3.3、§4、§9
 > **基于调研**: [RESEARCH.md](./RESEARCH.md) §3.1、§5
@@ -73,3 +73,37 @@ P-386（T1）实施 P-385 设计的 **P-A**：在 Stage 10 CodeAgent Phase 2 模
 - **未做（P-C）**：C 站部署 `arc-p386-src` 重跑 Stage 10 取现场读数（是否触发 `syntax_hoist`/`syntax_repairs` 与 G-3/G-4 数据）。
 - **未做**：修复回复中的错位 future 不做 hoist（按 DESIGN §3.2 边界，仍由 `_valid_single_file`/`_extract_valid_repair_files` 按 P-268 拒收）。
 - **回退**：见 §3 回退点；无配置/schema/门禁变更。
+
+## 7. P-387 实施记录（P-B：S-4 异常重试分类 + S-5 诊断补齐）
+
+> **实施批**：P-387（T1，`feat/p387-syntax-recovery-retry-diag`，基于 P-386 提交 `38ab257`）。零新增第三方依赖；不改 `exit_codes.py` 码表、`RETRYABLE_EXIT_CLASSES`、gate_registry 与门禁清单。
+
+### 7.1 改动清单
+
+| # | 文件 | 改动 |
+|---|---|---|
+| 1 | [executor.py](../../researchclaw/pipeline/executor.py) | `_TRANSIENT_EXCEPTION_NAMES` + `_exception_exit_class(exc)`；`_call_with_retries` `try/except Exception` 转失败 `StageResult(exit_class=...)` 后走 `should_retry`；外层 `execute_stage` `except` 补 `exit_class=_exception_exit_class(exc)` |
+| 2 | [\_code_generation.py](../../researchclaw/pipeline/stage_impls/_code_generation.py) | `_execute_code_generation` 捕获 `ModuleExtractionError` 返回 `StageResult(stage=Stage.CODE_GENERATION, status=StageStatus.FAILED, artifacts=(), error=str(exc), decision="retry", exit_class="hard_contract")`；其它异常重抛；`finally` 仍写 protocol profile |
+| 3 | [code_agent.py](../../researchclaw/pipeline/code_agent.py) | `ModuleExtractionError.exit_class = "hard_contract"`；syntax_error 失败传 `details={line,message,repair_attempted,hoisted}` 写 `module_failures.jsonl`；新增 `_write_codegen_diag_summary` 写 `codegen_diag.json`（成功路径在 `_write_blueprint_size` 后、失败路径在 `_record_module_failure` 内）；`_accept_repair_files` 在 `ast.parse` 后用 `_syntax_error` 做 compile 校验 |
+| 4 | [stage_verdict.py](../../researchclaw/pipeline/stage_verdict.py) | `_attempts` 按 `attempt-(\d+)\.json` 数字取最大，修复字典序把 `attempt-9.json` 当 last_attempt 导致 `exit_class` 误报 `ok` |
+| 5 | [test_p387_syntax_recovery_retry_diag.py](../../tests/test_p387_syntax_recovery_retry_diag.py)（新） | 新增 12 例：S-4 8 例（TimeoutError 重试成功/耗尽 infra、ModuleExtractionError 不重试 hard_contract、未知异常不重试、显式 exit_class 优先、wrapper 返回与其它异常重抛）、S-5-b 1 例（attempt-10 胜过 attempt-9）、S-5-a/c/d 3 例（module_failures 明细+diag、hoist diag 落盘、修复回复 compile 校验拒绝错位 future/接受合法 future） |
+
+### 7.2 行为变化与注意事项
+
+- **D-3 裁决落地**：`ModuleExtractionError` 经 wrapper 返回显式 `exit_class="hard_contract"` → `classify_results` 映射 `DATA`/退出码 **65**（原错误文本兜底 75/retryable）；`supervisor.is_retryable(65)=False`，不再自动重启该 stage（P-247 意图）。已在 CHECKLIST §6 标注。
+- **异常重试**：`TimeoutError`/`ConnectionError`/常见瞬态客户端异常类名 → `"infra"`（可重试）；显式 `exit_class` 属性优先；其它/未知异常 → `"hard_contract"`（不重试）；正常返回 `StageResult` 的路径与 `should_retry(None)` 兼容语义不变。
+- **5-d 落盘**：`codegen_diag.json`（`schema_version=1`）仅含 `syntax_hoist`/`syntax_repairs`/`module_failures` 摘要，不落代码正文；成功与失败均可审计。
+
+### 7.3 测试与回归
+
+| 阶段 | 命令 | 读数 |
+|---|---|---|
+| 新文件 | `python -m pytest tests/test_p387_syntax_recovery_retry_diag.py -q` | **12 passed**（0.98 s） |
+| 相关回归（20 文件：p387/p386/stage_retries/stage_verdict/module_extraction_fallback/g1b_runtime/runtime_reliability/gate_fail_closed/stage10_gates/stage10_alignment/p377/p384/p311/p316/p375/p381/p314/output_ladder/generation_budget_contract/codegen_evidence） | `pytest ... -q` | **291 passed**（13.33 s） |
+| 全量测试 | `python -m pytest -q` | **5438 passed, 6 failed, 111 skipped**（311.26 s）；6 个失败均为本机环境相关（`test_shell_hooks` WinError 193、4×`test_memory_system` Keras 3/tf-keras、`test_sentinel_script_is_valid_bash` Git Bash 路径转义），与本批改动无关 |
+
+### 7.4 未覆盖与回退
+
+- **未做（P-C）**：C 站部署 `~/arc-p387-src`（含 P-A+P-B）重跑 Stage 10，取 `codegen_diag.json`/`module_failures.jsonl`/`stage_verdict`/attempt/退出码与 G-3/G-4 数据。
+- **已知边界**：瞬态异常按标准库类型 + 客户端类名集合匹配，无新增依赖；未来接入新客户端异常类名需补充 `_TRANSIENT_EXCEPTION_NAMES`。
+- **回退**：按 DESIGN §10.4 逐项移除（wrapper 捕获、`_call_with_retries` 捕获与 `_exception_exit_class`、外层 except exit_class、数字排序、compile 校验、`codegen_diag.json` 写入、syntax_error details、测试文件即回退）；无配置/schema/门禁变化。

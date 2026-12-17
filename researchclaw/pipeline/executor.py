@@ -612,12 +612,75 @@ _STAGE_EXECUTORS: dict[Stage, Callable[..., StageResult]] = {
 }
 
 
+# P-387 (S-4): exception names treated as transient infrastructure failures.
+# Matched by class name across MRO (stdlib + common LLM/HTTP clients) so no
+# new third-party import is needed.
+_TRANSIENT_EXCEPTION_NAMES = frozenset({
+    "TimeoutException",
+    "ConnectError",
+    "ReadTimeout",
+    "ConnectTimeout",
+    "WriteTimeout",
+    "PoolTimeout",
+    "RemoteProtocolError",
+    "APITimeoutError",
+    "APIConnectionError",
+    "RateLimitError",
+    "OverloadedError",
+    "ServiceUnavailableError",
+    "InternalServerError",
+})
+
+
+def _exception_exit_class(exc: BaseException) -> str:
+    """Classify an exception into a StageResult exit_class (P-387 S-4).
+
+    Explicit ``exit_class`` attributes win; known transient network/timeout/LLM
+    client errors map to ``infra`` (retryable); everything else is conservative
+    ``hard_contract`` (never retried).
+    """
+    explicit = getattr(exc, "exit_class", None)
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip().lower()
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return "infra"
+    for cls in type(exc).__mro__:
+        if cls.__name__ in _TRANSIENT_EXCEPTION_NAMES:
+            return "infra"
+    return "hard_contract"
+
+
 def _call_with_retries(call: Callable[[], StageResult], max_retries: int, stage: Stage) -> StageResult:
-    """Invoke a stage executor up to ``max_retries + 1`` times (H-2)."""
+    """Invoke a stage executor up to ``max_retries + 1`` times (H-2).
+
+    P-387 (S-4): exceptions raised by the executor are converted to a failed
+    ``StageResult`` with an explicit ``exit_class`` before the retry decision,
+    so transient errors retry while deterministic ones (``ModuleExtractionError``
+    and unknown errors) fail closed without burning another full stage.
+    """
     attempts = max(1, int(max_retries) + 1)
     result: StageResult | None = None
     for attempt in range(attempts):
-        result = call()
+        try:
+            result = call()
+        except Exception as exc:  # noqa: BLE001 - classified + logged below
+            exit_class = _exception_exit_class(exc)
+            logger.warning(
+                "Stage %s raised %s (%s) — exit_class=%s",
+                stage.name,
+                type(exc).__name__,
+                exc,
+                exit_class,
+                exc_info=True,
+            )
+            result = StageResult(
+                stage=stage,
+                status=StageStatus.FAILED,
+                artifacts=(),
+                error=str(exc),
+                decision="retry",
+                exit_class=exit_class,
+            )
         if result.status is not StageStatus.FAILED:
             return result
         if not should_retry(result.exit_class):
@@ -760,6 +823,7 @@ def execute_stage(
             artifacts=(),
             error=str(exc),
             decision="retry",
+            exit_class=_exception_exit_class(exc),
         )
 
     if result.status == StageStatus.DONE:

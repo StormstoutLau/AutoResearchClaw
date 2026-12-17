@@ -91,7 +91,12 @@ class ModuleExtractionError(RuntimeError):
     only failed at the evidence gate — up to hours later.  Raising here fails
     at the module that broke.  M5 adds ``symbols_missing``: the module parsed
     but does not define the names the blueprint promised.
+
+    P-387 (S-4): deterministic generation failure is explicit ``hard_contract``
+    so the executor retry loop never treats it as transient.
     """
+
+    exit_class = "hard_contract"
 
     def __init__(self, *, file_name: str, reason: str) -> None:
         self.file_name = file_name
@@ -104,8 +109,9 @@ class ModuleExtractionError(RuntimeError):
 
 # P-386 (P-385 S-1/S-2): generation-time syntax recovery switches.
 # ``SYNTAX_HOIST_ENABLED=False`` restores P-268 fail-fast for misplaced
-# future imports; ``SYNTAX_REPAIR_ROUNDS=0`` disables the single feedback
-# repair round.  Both are pure-code rollback points.
+# future imports; ``SYNTAX_REPAIR_ROUNDS=0`` disables the feedback repair
+# loop (P-387: values >= 2 run that many bounded rounds).  Both are
+# pure-code rollback points.
 SYNTAX_HOIST_ENABLED = True
 SYNTAX_REPAIR_ROUNDS = 1
 
@@ -1518,6 +1524,7 @@ class CodeAgent:
                     file_name,
                     exc,
                 )
+        self._write_codegen_diag_summary()
         try:
             append_step(
                 self._stage_dir,
@@ -1699,6 +1706,37 @@ class CodeAgent:
             tmp.replace(path)
         except OSError as exc:  # noqa: BLE001 - telemetry must not break codegen
             logger.warning("could not record blueprint size telemetry: %s", exc)
+
+    def _write_codegen_diag_summary(self) -> None:
+        """Persist syntax-recovery diagnostics (P-387 S-5-d).
+
+        ``syntax_hoist`` / ``syntax_repairs`` / ``module_failures`` carry only
+        digests, line numbers and messages (no code body, I-2).  Written on
+        both success and failure so a C-station run can be audited from disk
+        even when ``code_agent_log.json`` is never reached on an exception.
+        """
+        keys = ("syntax_hoist", "syntax_repairs", "module_failures")
+        payload = {
+            key: self._codegen_diag[key]
+            for key in keys
+            if self._codegen_diag.get(key)
+        }
+        if not payload:
+            return
+        try:
+            path = Path(self._stage_dir) / "codegen_diag.json"
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(
+                json.dumps(
+                    {"schema_version": 1, **payload},
+                    indent=2,
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            tmp.replace(path)
+        except OSError as exc:  # noqa: BLE001 - diagnostics must not break codegen
+            logger.warning("could not record codegen diagnostics: %s", exc)
 
     def _build_domain_context(self) -> str:
         """Build domain-specific context for injection into prompts.
@@ -2448,6 +2486,8 @@ class CodeAgent:
             if _syntax_err is not None:
                 _syntax_line = int(_syntax_err.lineno or 0)
                 _syntax_msg = str(_syntax_err.msg or "")
+                _syntax_hoist_applied = False
+                _syntax_repair_attempted = False
                 if SYNTAX_HOIST_ENABLED:
                     _hoisted, _moved = hoist_late_future_imports(code)
                     if _moved and _syntax_error(_hoisted, file_name) is None:
@@ -2465,6 +2505,7 @@ class CodeAgent:
                             + ", ".join(str(n) for n in _moved)
                         )
                         code = _hoisted
+                        _syntax_hoist_applied = True
                         _syntax_err = None
                 if _syntax_err is not None and SYNTAX_REPAIR_ROUNDS > 0:
                     for _repair_round in range(1, SYNTAX_REPAIR_ROUNDS + 1):
@@ -2479,6 +2520,7 @@ class CodeAgent:
                             "Keep every function, class, constant and behavior "
                             "intact."
                         )
+                        _syntax_repair_attempted = True
                         _repair_resp = self._chat(
                             sp.system, repair_user, max_tokens=budget,
                             **_extra_kwargs,
@@ -2561,6 +2603,8 @@ class CodeAgent:
                         "file": file_name,
                         "reason": "syntax_error",
                         "line": _syntax_line,
+                        "repair_attempted": _syntax_repair_attempted,
+                        "hoisted": _syntax_hoist_applied,
                     })
                     self._record_module_failure(
                         file_name=file_name,
@@ -2570,6 +2614,12 @@ class CodeAgent:
                         dep_code=dep_code,
                         prompt_version=getattr(sp, "version", ""),
                         model=str(getattr(resp, "model", "") or ""),
+                        details={
+                            "line": _syntax_line,
+                            "message": _syntax_msg,
+                            "repair_attempted": _syntax_repair_attempted,
+                            "hoisted": _syntax_hoist_applied,
+                        },
                     )
                     self._log_event(f"  ERROR: {message}")
                     logger.error(
@@ -2610,6 +2660,7 @@ class CodeAgent:
         # P-238: record what each module actually cost, so D-5's reopen
         # criterion has evidence from real runs.
         self._write_blueprint_size(blueprint)
+        self._write_codegen_diag_summary()
 
         # Verify we have main.py
         # B-29: never promote another file to main.py — renaming config.py
@@ -4294,6 +4345,15 @@ class CodeAgent:
                 except SyntaxError as exc:
                     rejected[name] = (
                         f"syntax_error: {exc.msg} (line {exc.lineno})"
+                    )
+                    continue
+                # P-387 (S-5-c): ast.parse accepts a misplaced future import
+                # that compile() rejects; repair replies must satisfy both.
+                compile_err = _syntax_error(code, name)
+                if compile_err is not None:
+                    rejected[name] = (
+                        f"syntax_error: {compile_err.msg} "
+                        f"(line {compile_err.lineno})"
                     )
                     continue
             if name == "main.py":

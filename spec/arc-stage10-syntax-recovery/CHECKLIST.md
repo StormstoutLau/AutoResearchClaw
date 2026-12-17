@@ -1,18 +1,18 @@
 ---
 id: arc-stage10-syntax-recovery-CHECKLIST
 type: design
-version: 1.1
+version: 1.2
 status: accepted
 date: 2026-12-17
 depends: [arc-stage10-syntax-recovery-IMPLEMENTATION]
 upstream: arc-stage10-syntax-recovery-IMPLEMENTATION
 ---
 
-# 验收清单：生成期语法故障恢复 P-A（S-2 / S-1 / S-3）
+# 验收清单：生成期语法故障恢复 P-A（S-2 / S-1 / S-3）+ P-B（S-4 / S-5）
 
 > **Spec 步骤**: Step 7-8, Step 10。逐项绑定 E1 证据。
-> **Feature**: arc-stage10-syntax-recovery（P-386 验收）
-> **修订**: v1.1（2026-12-17，异构复核修复 R-1/R-2/R-3 后补 C-16/C-17 与读数）
+> **Feature**: arc-stage10-syntax-recovery（P-386 P-A 验收 + P-387 P-B 验收）
+> **修订**: v1.1（2026-12-17，异构复核修复 R-1/R-2/R-3 后补 C-16/C-17 与读数）；v1.2（2026-12-17，P-387 实施 P-B：补 §6 S-4/S-5 验收、行为变化与读数）
 
 ## 1. 功能验收
 
@@ -67,3 +67,44 @@ upstream: arc-stage10-syntax-recovery-IMPLEMENTATION
 ## 5. 回退确认
 
 回退 IMPLEMENTATION §2 的 3 个文件改动（删除两个 helper/常量与 Phase 2 新块、删除 shared 规则 20、删除测试文件）即完全回退；无配置/schema/门禁变化。另可用 `SYNTAX_HOIST_ENABLED=False` / `SYNTAX_REPAIR_ROUNDS=0` 独立关闭两单元。
+
+## 6. P-B 功能验收（S-4 / S-5，P-387）
+
+| # | 验收项 | 证据 | 结论 |
+|---|---|---|---|
+| C-18 | `_exception_exit_class`：显式 `exit_class` 属性优先；`TimeoutError`/`ConnectionError`/瞬态客户端类名 → `infra`；未知/ValueError → `hard_contract` | `test_explicit_exception_exit_class_wins` | ✅ |
+| C-19 | `TimeoutError` 在 `_call_with_retries` 中被重试，重试后成功返回 DONE | `test_timeout_exception_is_retried_then_succeeds` | ✅ |
+| C-20 | `TimeoutError` 耗尽重试返回 FAILED、`exit_class="infra"`，`classify_results` → `RETRYABLE`(75) | `test_timeout_exception_exhausts_retries_as_infra` | ✅ |
+| C-21 | `ModuleExtractionError` 不重试（仅 1 次调用），返回 `exit_class="hard_contract"`，`classify_results` → `DATA`(65)，`is_retryable(65)=False` | `test_module_extraction_error_is_not_retried` | ✅ |
+| C-22 | 未知 `RuntimeError` 不重试且 `exit_class="hard_contract"` | `test_unknown_exception_is_hard_contract_and_not_retried` | ✅ |
+| C-23 | Stage 10 wrapper 捕获 `ModuleExtractionError` → `StageResult(stage=CODE_GENERATION, status=FAILED, decision="retry", exit_class="hard_contract", error=...)`；其它异常继续上抛 | `test_stage10_wrapper_returns_hard_contract_for_module_extraction_error`、`test_stage10_wrapper_propagates_other_exceptions` | ✅ |
+| C-24 | `stage_verdict` attempt 数字排序：`attempt-10.json` 胜过字典序更大的 `attempt-9.json` | `test_attempt_10_beats_attempt_9` | ✅ |
+| C-25 | syntax_error 失败写 `module_failures.jsonl` 明细（`line`/`message`/`repair_attempted`/`hoisted`）并落盘 `codegen_diag.json` | `test_syntax_failure_writes_module_failures_detail_and_diag` | ✅ |
+| C-26 | 成功 hoist 写 `codegen_diag.json`（moved_lines/before_digest/after_digest，不含代码正文） | `test_success_hoist_writes_codegen_diag_summary` | ✅ |
+| C-27 | `_accept_repair_files` 用 `compile()` 拒收含错位 future 的修复回复（原因 `syntax_error: ... (line N)`），并接受合法 future | `test_accept_repair_files_rejects_misplaced_future_import`、`test_accept_repair_files_accepts_valid_future_import` | ✅ |
+
+### 6.1 行为变化须知（D-3）
+
+- **`ModuleExtractionError` 失败退出码 75→65**：显式 `exit_class="hard_contract"` → `classify_results` 映射 `DATA`/65（原错误文本兜底 `retryable`/75）；G1b supervisor `is_retryable(65)=False` **不再自动重启该 stage**，符合 P-247「确定性失败不整阶段重跑」意图，需在发布说明显式标注。
+- **异常重试范围**：仅 `infra` 类（Timeout/Connection/瞬态客户端异常）按 `max_retries` 重试；未知异常保守 `hard_contract` 不重试；其它阶段正常返回 `StageResult` 路径与 `should_retry(None)` 兼容语义不变。
+
+## 7. P-B 测试与回归读数（P-387）
+
+| 项 | 读数 |
+|---|---|
+| 新文件 `test_p387_syntax_recovery_retry_diag.py` | **12 passed**（0.98 s） |
+| 相关回归（20 文件） | **291 passed**（13.33 s） |
+| 依赖/门禁 | 零新增第三方依赖；`exit_codes`/`RETRYABLE_EXIT_CLASSES`/gate_registry/门禁清单未改 |
+| 全量测试 | `python -m pytest -q`：**5438 passed, 6 failed, 111 skipped**（311.26 s）；6 个失败均为本机环境相关且与 S-4/S-5 无关：`test_shell_hooks`（`WinError 193` 非 Win32 可执行）、4×`test_memory_system`（Keras 3 与 transformers 不兼容，缺 `tf-keras`）、`test_sentinel_script_is_valid_bash`（Git Bash 路径转义），均非本批引入 |
+
+## 8. P-B 未覆盖与风险
+
+| # | 事项 | 处置 |
+|---|---|---|
+| O-5 | C 站现场验证未做（P-C） | 部署 `~/arc-p387-src` 重跑 Stage 10，核对 `codegen_diag.json`、`module_failures.jsonl`、`stage_verdict.exit_class`、`attempt_summary.json`/退出码及 G-3/G-4/evaluation_report 数据 |
+| O-6 | 瞬态异常名集合按类名匹配，未来新客户端异常类型可能漏判 | 漏判会落 `hard_contract`（保守不重试）；新增客户端时补 `_TRANSIENT_EXCEPTION_NAMES` |
+| O-7 | `codegen_diag.json` 为新增诊断文件，旧编辑器/读者忽略即可 | 无 schema 破坏；旧 run 无该文件保持兼容 |
+
+## 9. 回退确认（P-B）
+
+按 DESIGN §10.4 回退：移除 wrapper `except ModuleExtractionError`、`_call_with_retries` 异常捕获与 `_exception_exit_class`、外层 except exit_class、`_attempts` 数字排序、`_accept_repair_files` compile 校验、`_write_codegen_diag_summary` 与 syntax_error `details` 传参、测试文件；无配置/schema/门禁变化。
