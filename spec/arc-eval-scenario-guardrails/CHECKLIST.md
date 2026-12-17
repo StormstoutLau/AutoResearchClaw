@@ -1,16 +1,16 @@
 ---
 id: arc-eval-scenario-guardrails-CHECKLIST
 type: design
-version: 1.1
+version: 1.2
 status: accepted
 date: 2026-12-16
 depends: [arc-eval-scenario-guardrails-IMPLEMENTATION, arc-eval-scenario-guardrails-DESIGN]
 upstream: arc-eval-scenario-guardrails-IMPLEMENTATION
 ---
 
-# 验收清单：E-1/E-3（P-380）+ E-2/E-5（P-381）
+# 验收清单：E-1/E-3（P-380）+ E-2/E-5（P-381）+ E-4（P-382）
 
-> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批；P-381 T1 增补见 §6）
+> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批；P-381 T1 增补见 §6；P-382 T1 增补见 §8）
 > **Spec 步骤**: Step 7-8, Step 10。逐项绑定 E1 证据。
 
 ## 1. 功能验收
@@ -62,8 +62,9 @@ upstream: arc-eval-scenario-guardrails-IMPLEMENTATION
 | # | 事项 | 处置 |
 |---|---|---|
 | O-1 | E-2 按族模板（阈值推导/事件提取/margin 匹配）未实施 | 已在 P-381 实施（见 §6 C-22..C-29） |
-| O-2 | E-4 退化报告/诊断码未实施；E-5 生成提示与 Stage 10 数据层接线未实施 | E-5 已在 P-381 实施（§6 C-31..C-36）；E-4 留 P-C |
-| O-3 | 现场 run 未验证新声明是否由生成侧产出（现场 `identifiability` 块仍 `undeclared`） | P-381 已补生成提示与数据层传参；C 站部署后观察（D-1 观察期） |
+| O-2 | E-4 退化报告/诊断码未实施；E-5 生成提示与 Stage 10 数据层接线未实施 | E-5 已在 P-381 实施（§6 C-31..C-36）；E-4 已在 P-382 实施（§8 C-36..C-46） |
+| O-3 | 现场 run 未验证新声明是否由生成侧产出（现场 `identifiability` 块仍 `undeclared`） | P-381 已补生成提示与数据层传参、P-382 提供 `evaluation_report.json` 读数入口；C 站部署后观察（D-1 观察期） |
+| O-4 | P-382 后 C 站现场 run 尚未执行（`evaluation_report.json` 真实读数 / fail 线未定） | 部署 P-381/P-382 后按 D-2 观察期取读数，再决定 fail 线 |
 
 ## 5. 回退确认
 
@@ -100,3 +101,30 @@ upstream: arc-eval-scenario-guardrails-IMPLEMENTATION
 | V-10 | ARL 表只内联已核验锚点（Lucas & Saccucci / NIST / Hawkins & Olwell）；其他目标需显式 `L`/`h` | 同上 |
 
 - **回退**：见 IMPLEMENTATION §7.5；无配置/schema/门禁变化。
+
+## 8. P-382 增补验收（E-4 + D-1..D-4 裁决）
+
+| # | 验收项 | 证据（测试） | 结论 |
+|---|---|---|---|
+| C-36 | 现场形态 8 条件×3 seeds 报告触发 `evaluation_calibration_contains_changepoint` / `evaluation_no_predictions` / `evaluation_degenerate_scores`（frechet unique=16，tau 39/hier 42 不触发）/ `evaluation_threshold_unused`（列出 tau_kl_threshold 等）/ `evaluation_all_conditions_identical` / `evaluation_fallback_delay` / `evaluation_duplicate_helper`（build_monitor_inputs 漂移），不含 overlap 与 zero_true | `test_onsite_shape_report_flags_all_degradation_codes` | ✅ |
+| C-37 | 报告字段：`status=warn`、`scenario.declared/family/threshold_method`、`split.contains_declared_changepoint/disjoint/truth_available`、8 条件计数（tau n_pred=0/n_true=2）、`diagnostic_codes` 与 diagnostics 文案 | 同上 | ✅ |
+| C-38 | 干净 A 族（分位阈值、阈值键被代码引用、无重复 helper、分数分布健康、split 纯净）⇒ `diagnostics=[]`、`status=pass`、`diagnostic_codes=[]` | `test_clean_a_scenario_report_has_no_diagnostics` | ✅ |
+| C-39 | results 缺失仍产出报告：`results_available=false`、`evaluation_results_unavailable`、`truth_available=false`、`contains_declared_changepoint=false`（不冒充） | `test_results_unavailable_still_reports` | ✅ |
+| C-40 | 场景未声明 ⇒ `evaluation_scenario_undeclared`；缺 negative 控 ⇒ `evaluation_no_negative_control`（positive 不误报）；B 族/contaminated ⇒ `evaluation_not_identifiable`；E 族带 alarm 计数 ⇒ `evaluation_alarm_on_aggregate` | `test_scenario_and_control_diagnostics` | ✅ |
+| C-41 | 零真值 ⇒ `evaluation_zero_true_events`；split 相交 ⇒ `evaluation_calibration_overlap`；`score_min==score_max` ⇒ `evaluation_degenerate_scores`（ptp==0） | `test_zero_true_overlap_and_degenerate_ptp` | ✅ |
+| C-42 | Stage 10 端到端：生成 main.py 写出 results.json（n_pred=0）后，`stage-10/evaluation_report.json` 落盘、`report.results_available=true`、含 `evaluation_no_predictions`、`status=warn`、`evaluation_report.json` 在 `StageResult.artifacts` 且阶段状态仍 DONE（不阻断、不新增门禁序号） | `test_stage10_writes_evaluation_report_artifact` | ✅ |
+| C-43 | 全部诊断码初始 warn 级（15 码常量集合 `DIAGNOSTIC_CODES`），无 fail 升级 | `eval_quality.py` `DIAGNOSTIC_CODES` + 报告 `diagnostics[*].severity` | ✅ |
+| C-44 | D-1..D-4 裁决记录写入 DESIGN §11.3（维持 fail-closed 边界 / 观察期 warn / 六族模板与零依赖 / D 级 split 派生） | DESIGN §11.3 | ✅ |
+| C-45 | 测试读数：`test_p382` **6 passed**（3.79 s）；回归 A 171 passed（20.10 s）/ B 82 passed（2.15 s） | IMPLEMENTATION §8.3 | ✅ |
+
+## 9. P-382 偏差与回退
+
+| # | 偏差 | 处置 |
+|---|---|---|
+| V-11 | 不新增 gate id/门禁序号；诊断走 `evaluation_report.json` 的 `status`/`diagnostic_codes` 字段 + `logger.warning`（§3.5 report 字段分支） | DESIGN §11.2 记录 |
+| V-12 | `evaluation_degenerate_scores` 初值：唯一值 <5 或 ptp==0；给 `n_timesteps` 时唯一值 ≤5% 也计入 | 同上 |
+| V-13 | `experiment/results.json` 优先、`stage-10/results.json` 回退；皆缺仍产出报告并记 `evaluation_results_unavailable` | 同上 |
+| V-14 | 新增 `evaluation_results_unavailable` 码（原 §3.4 表未列） | 同上 |
+| V-15 | `evaluation_threshold_unused` 只扫名称含 threshold 的配置数值键 | 同上 |
+
+- **回退**：见 IMPLEMENTATION §8.5；无配置/schema/门禁变化。

@@ -1,7 +1,7 @@
 ---
 id: arc-eval-scenario-guardrails-DESIGN
 type: design
-version: 1.3
+version: 1.4
 status: draft
 date: 2026-12-16
 depends: [arc-eval-scenario-guardrails-RESEARCH]
@@ -13,7 +13,7 @@ upstream: arc-eval-scenario-guardrails-RESEARCH
 > **Feature**: arc-eval-scenario-guardrails（P-378 立项批，T3 / Layer-0；零代码 / 零门禁）
 > **创建日期**: 2026-12-16
 > **状态**: draft（机制设计草案；实施留后续 T1 批）
-> **修订**: v1.1（2026-12-16，P-379：复审 R-2 区间端点语义明确化——闭区间、端点不共享、校准严于首个变点、示例改 `[0,127]`/`[128,511]`）；v1.2（2026-12-16，P-380：E-1+E-3 实施记录见 §9；§4 接口签名同步）；v1.3（2026-12-16，P-381：E-2+E-5 实施记录见 §10；§3.1 码表补 `evaluation_split_malformed`）
+> **修订**: v1.1（2026-12-16，P-379：复审 R-2 区间端点语义明确化——闭区间、端点不共享、校准严于首个变点、示例改 `[0,127]`/`[128,511]`）；v1.2（2026-12-16，P-380：E-1+E-3 实施记录见 §9；§4 接口签名同步）；v1.3（2026-12-16，P-381：E-2+E-5 实施记录见 §10；§3.1 码表补 `evaluation_split_malformed`）；v1.4（2026-12-17，P-382：E-4 实施记录见 §11；D-1..D-4 裁决记录见 §11.3）
 > **Spec 步骤**: Step 3-4（本批只落设计；实施留后续 T1 批）
 > **基于调研**: [RESEARCH.md](./RESEARCH.md)
 
@@ -377,3 +377,35 @@ def evaluation_quality_diagnostics(
 - **偏差 V-9**：probe 真值只读 `dataset_shape` 步骤的 `truth` 键（缺失按空映射），不改 probe 既有 JSON 契约；`evaluation_range` 由 `test_mask` 的 `[first,last]` 闭区间派生，`test_mask` 缺失时回退到声明值（validator 既有行为）。
 - **偏差 V-10**：EWMA/CUSUM ARL 表只内联已核验锚点（Lucas & Saccucci 1990 / shewhartr：λ→L at ARL0≈370；NIST §6.3.2.3.1 + Hawkins & Olwell：k=0.5 双侧 h=4.0→168、4.77→370、5.0→465），其他目标 ARL0 需显式传 `L`/`h`。
 - **未实施**：E-4（`evaluation_report.json` 产出、退化诊断码、Stage 10 评测后接线）留 P-C；生成侧真实 run 的 `evaluation_scenario` 产出率（D-1）待 C 站部署 P-381 后观察。
+
+## 11. P-382 实施记录（E-4）与 D-1..D-4 裁决
+
+> **实施批**：P-382（T1，`feat/p382-eval-quality-report`）。本批实施 §3.4 E-4（退化指标与评估质量护栏）并记录 D-1..D-4 的本轮裁决；E-1/E-2/E-3/E-5 已由 P-380/P-381 实施。
+
+### 11.1 落地内容
+
+| # | 内容 | 位置 |
+|---|---|---|
+| 1 | 新增 `evaluation_report.json` 构建器：`build_evaluation_report`（场景摘要 / split 核验 / 条件计数 / 诊断）、`summarize_results`（容忍 `conditions→cond→seed_N` 等 results.json 形态）、`evaluation_quality_diagnostics`、`write_evaluation_report`、`load_stage_evaluation_report` | [eval_quality.py](../../researchclaw/pipeline/eval_quality.py) |
+| 2 | 诊断码 15 个（全部初始 `severity=warn`）：`evaluation_scenario_undeclared`、`evaluation_results_unavailable`、`evaluation_no_predictions`、`evaluation_zero_true_events`、`evaluation_degenerate_scores`、`evaluation_threshold_unused`、`evaluation_calibration_contains_changepoint`、`evaluation_calibration_overlap`、`evaluation_all_conditions_identical`、`evaluation_fallback_delay`、`evaluation_duplicate_helper`、`evaluation_no_negative_control`、`evaluation_no_positive_control`、`evaluation_not_identifiable`、`evaluation_alarm_on_aggregate` | 同上 |
+| 3 | 初始判据读数：`evaluation_degenerate_scores` = 唯一值 `<5` 或 `ptp==0`，若提供 `n_timesteps` 则唯一值 `<=` 5% 也计入（现场 512 点 ⇒ frechet/euclid unique=16 触发，tau 39/hier 42 不触发）；`evaluation_no_predictions` = 全部条件 `n_pred==0`；`evaluation_fallback_delay` = `tp==0` 且 `delay==tolerance`；`evaluation_threshold_unused` = `config.py` 中名称含 threshold 的数值键在其余生成代码中从未以 Load 方式引用；`evaluation_duplicate_helper` = 同名顶层函数在 ≥2 个文件且 AST 体不一致 | 同上 |
+| 4 | Stage 10 接线：identifiability 门之后、grant 之前调用 `load_stage_evaluation_report`（读 `experiment/results.json` → `results.json` 回退；读生成侧 `experiment/evaluation_report.json` 的 score/threshold 字段；场景来自蓝图 `identifiability.evaluation_scenario`；真值来自 probe `dataset truth`），写 `stage-10/evaluation_report.json` 并加入 artifacts；有诊断时 `logger.warning` 记录码列表 | [_code_generation.py](../../researchclaw/pipeline/stage_impls/_code_generation.py) |
+| 5 | 新增 `tests/test_p382_eval_quality_report.py` **6 例**：现场形态 8 条件×3 seeds 触发 7 类诊断（含 `evaluation_threshold_unused` 列出 tau_kl_threshold、`evaluation_duplicate_helper` 指向 build_monitor_inputs、`evaluation_degenerate_scores` 指向 frechet）；干净 A 族零诊断 pass；results 不可用仍落报告；场景未声明/正负控缺失/B 族诚实出口/E 族 alarm 误用；零真值/split 相交/ptp==0；Stage 10 端到端写出 `evaluation_report.json` artifact | [test_p382_eval_quality_report.py](../../tests/test_p382_eval_quality_report.py) |
+
+### 11.2 偏差与边界
+
+- **偏差 V-11（不新增门禁序号）**：按 §3.5「gates 记录 warn 或 report 字段」的 report 字段分支落地——不新增 gate id/registry 条目/顺序号，不改退出类与 metric_scan 语义；诊断状态写 `evaluation_report.json` 的 `status`（有诊断=`warn`、无=`pass`）、`diagnostic_codes` 与 `diagnostics`，并 `logger.warning` 记录。
+- **偏差 V-12（退化阈值初值）**：`evaluation_degenerate_scores` 采用 `DEGENERATE_UNIQUE_FLOOR=5` + `DEGENERATE_UNIQUE_RATIO=0.05`（需 `n_timesteps`）；此为 D-2 观察期初值，现场读数后再定 fail 线。
+- **偏差 V-13（results 位置与缺口）**：优先读 `experiment/results.json`（probe 运行生成 main.py 的产物），回退 `stage-10/results.json`；两者皆缺仍产出报告并记 `evaluation_results_unavailable`（warn），不阻断阶段。
+- **偏差 V-14（新增码）**：`evaluation_results_unavailable` 为原 §3.4 表未列的新码（为落实「始终产出报告、缺口显形」）。
+- **偏差 V-15（静态码范围）**：`evaluation_threshold_unused` 只识别名称含 `threshold` 的配置数值键（`cusum_k/cusum_h` 等非 threshold 命名键本轮不扫，避免误伤）。
+- **未实施**：C 站现场 run（`evaluation_report.json` 真实读数与 D-1/D-2/D-3 观察触发）；任何 fail 级别提升。
+
+### 11.3 D-1..D-4 裁决记录（P-382）
+
+| 决策项 | 本轮裁决 | 依据 / 证据 | 后续触发与责任 |
+|---|---|---|---|
+| **D-1** 声明缺失强制级别 | **维持 fail-closed 边界**：缺失 `evaluation_scenario` ⇒ warn（E-1 `evaluation_scenario_undeclared` + E-4 报告 `scenario.declared=false` 与 `evaluation_scenario_undeclared` 诊断）；有声明且违反 ⇒ fail；不新增硬门 | P-380 E-1 边界未变；P-381 已补生成提示（第 13 条）与 probe 真值接线；P-382 提供 `scenario.declared`/`diagnostic_codes` 产出率读数入口 | C 站部署 P-381/P-382 后前 2 次 Stage 10 现场 run 或 ≥3 次模拟 run 读取 `evaluation_report.json` 的 `scenario.declared`；若连续 2 次仍 `undeclared`，先修生成侧落盘链路再议 fail-close |
+| **D-2** 退化 guard 阈值与阶段化 | **观察期（warn）落地**：15 个诊断码全部 `severity=warn`、`report.status=warn`；初值 `DEGENERATE_UNIQUE_FLOOR=5`、`DEGENERATE_UNIQUE_RATIO=0.05`、`n_pred==0` 全条件、`delay==tolerance` 且 `tp==0`、唯一值/ptp 判据；不把任何诊断升级为 fail | P-382 测试覆盖现场形态与干净形态（干净 A 族 0 诊断）；DESIGN §3.4 表初值 | 首次 C 站现场 run 的 `evaluation_report.json` 读数 + 回归误伤率 ≤5%；若正常 run 被误判 >5% 回退阈值；fail 线另开 T1 |
+| **D-3** 六族覆盖面与外部库边界 | **确认 A/C/D/F 模板 + E 族拒绝 + B 族诚实出口已落地**（P-381）；事件提取 5 模式 + margin 匹配；零新增第三方依赖，ARL 表只内联 Lucas&Saccucci/shewhartr、NIST/Hawkins&Olwell 已核验锚点；D-3 判据中「A/C/E 三族可跑通」由 P-381 测试与 P-382 现场形态 fixture 承担 | P-381 23 例 + P-382 现场形态 8 条件报告；P-378 RESEARCH §2.5 零依赖约束 | C 站现场 run 观察生成侧 `evaluation_scenario` 遵循率；若 <50%，按 D-3 缩小模板范围或改分阶段提示 |
+| **D-4** calibration_split 与真值变点绑定 | **确认 D 级派生已落地**：`derive_calibration_purity` 用 probe 真值 `changepoints` 与 `test_mask` 闭区间计算 `contains_declared_changepoint`/`disjoint`；LLM 只填 L 级意图；A 族含变点 ⇒ fail；真值缺失不误判（`first_cp=None`、contains=False、报告 `truth_available=false`）；B 族声明出口保留 | P-380 契约测试 21 例 + P-381 端到端（probe truth → Stage 10 fail）+ P-382 报告 `split` 字段（含 `truth_available`） | 真值缺失（无标签/真实数据）时以 B 族声明走 `evaluation_not_identifiable`；无需额外批次 |

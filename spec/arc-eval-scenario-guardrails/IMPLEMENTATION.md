@@ -1,7 +1,7 @@
 ---
 id: arc-eval-scenario-guardrails-IMPLEMENTATION
 type: design
-version: 1.1
+version: 1.2
 status: verified
 date: 2026-12-16
 depends: [arc-eval-scenario-guardrails-DESIGN, arc-eval-scenario-guardrails-RESEARCH]
@@ -10,12 +10,12 @@ upstream: arc-eval-scenario-guardrails-DESIGN
 
 # 实施：E-1 场景声明契约 + E-3 标定区间不变量（P-380）
 
-> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批；P-381 增补见 §7）
+> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批；P-381 增补见 §7；P-382 增补见 §8）
 > **创建日期**: 2026-12-16
-> **状态**: verified（E-1/E-3 已实施 [P-380]；E-2/E-5 已实施 [P-381 §7]；E-4 未实施）
+> **状态**: verified（E-1/E-3 已实施 [P-380]；E-2/E-5 已实施 [P-381 §7]；E-4 已实施 [P-382 §8]；D-1..D-4 裁决记录见 DESIGN §11.3）
 > **Spec 步骤**: Step 5-6 / Step 9
-> **基于设计**: [DESIGN.md](./DESIGN.md) §3.1、§3.2、§3.3、§3.5、§4、§9、§10
-> **基于调研**: [RESEARCH.md](./RESEARCH.md) §3.1.2-§3.1.3、§3.2.3、§3.2.4
+> **基于设计**: [DESIGN.md](./DESIGN.md) §3.1、§3.2、§3.3、§3.4、§3.5、§4、§9、§10、§11
+> **基于调研**: [RESEARCH.md](./RESEARCH.md) §3.1.2-§3.1.5、§3.2.3、§3.2.4
 
 ---
 
@@ -131,3 +131,50 @@ P-380（T1）只实施 P-378 设计草案中的 **E-1 场景声明契约** 与 *
 - **未实施**：E-4（`evaluation_report.json` 产出、退化诊断码、Stage 10 评测后接线）留 P-C；D-1..D-4 仍开放；生成侧真实 run 的 `evaluation_scenario` 产出率待 C 站部署后观察（D-1）。
 - **未做**：C 站现场 run（部署 P-381 后执行）。
 - **回退**：删除 `eval_scenario_templates.py` 与 `tests/test_p381_eval_scenario_templates.py`；回退 `identifiability.py` 的 `SCENARIO_SPLIT_MALFORMED` 常量/码集/判据；回退 `integration_probe.py` 的 `_dataset_truth`/`dataset_truth`；回退 `_code_generation.py` 的 import 与两行实参；回退 `shared.py` 三处提示增补；同步恢复 `test_p380` 码集合断言为 7 码。
+
+---
+
+## 8. P-382 增补：E-4 退化指标与评估质量报告（+ D-1..D-4 裁决）
+
+> **实施批**：P-382（T1，`feat/p382-eval-quality-report`）。基于 DESIGN §3.4/§11；本批 E-4 观察期（warn）落地并记录 D-1..D-4 裁决。
+
+### 8.1 改动清单
+
+| # | 文件 | 改动 |
+|---|---|---|
+| 1 | [eval_quality.py](../../researchclaw/pipeline/eval_quality.py)（新） | 新增 `EvaluationDiagnostic` / `DIAGNOSTIC_CODES`（15 码）/ `summarize_results` / `evaluation_quality_diagnostics` / `build_evaluation_report` / `write_evaluation_report` / `load_stage_evaluation_report`；容忍 results.json 的 `conditions→cond→seed_N` / `seeds` 字典/列表等形态；静态检查 `_config_threshold_keys`/`_used_identifiers`/`_duplicate_helper_groups` |
+| 2 | [_code_generation.py](../../researchclaw/pipeline/stage_impls/_code_generation.py) | identifiability 门之后、grant 之前加载并写 `stage-10/evaluation_report.json`（读 `experiment/results.json` → `results.json` 回退；生成侧 `experiment/evaluation_report.json` 的 score/threshold 字段并入；场景取自蓝图、真值取自 probe `truth`），`evaluation_report.json` 加入 artifacts，有诊断时 `logger.warning` 码列表；`_probe_truth` 提取移出 identifiability try 并加保护 |
+| 3 | [test_p382_eval_quality_report.py](../../tests/test_p382_eval_quality_report.py)（新） | **6 例**（见 8.3） |
+
+### 8.2 接口与回退点
+
+| 接口 / 行为 | 实现要点 | 回退点 |
+|---|---|---|
+| `summarize_results(results) -> dict` | 从 `conditions`/`results`/顶层条件映射提取每条件 seed 记录；按别名聚合 n_true/n_pred/tp/fp/fn/delay 与 precision/recall/f1/false_alarm；保留 score/threshold 统计键 | 删除函数与调用 |
+| `evaluation_quality_diagnostics(results, report_inputs=None, *, declared_scenario=None)` | 15 码全部 `severity=warn`；场景/正负控/B 族诚实出口/E 族 alarm；split 含变点与相交（复用 `derive_calibration_purity`）；无预测/零真值/退化分数/fallback delay/全条件同值；静态死配置阈值键与漂移重复 helper | 删除模块；`_code_generation` 移除调用 |
+| `build_evaluation_report(...)` / `load_stage_evaluation_report(...)` | 输出 `status`（warn/pass）、`scenario`、`split`（含 `truth_available`）、`conditions`、`diagnostics`、`diagnostic_codes`、`results_available`、`results_path`、`at` | 同上 |
+| `write_evaluation_report(stage_dir, report)` | 始终写 `evaluation_report.json`；不新增 gate id/序号、不改退出类 | 删除写盘调用与 artifact 追加 |
+| Stage 10 默认行为（test_p373 等旧夹具） | results 缺失 ⇒ `evaluation_results_unavailable` warn 诊断，报告仍产出，阶段状态仍 DONE（如测例原本 DONE） | 删除调用块 |
+
+### 8.3 TDD 红→绿记录（Step 9）
+
+| 阶段 | 命令 | 读数 |
+|---|---|---|
+| **红**（先写测试） | `python -m pytest tests/test_p382_eval_quality_report.py -q` | collection **ImportError**（`eval_quality` 未创建，0.39 s） |
+| **绿**（实现后） | 同上 | **6 passed**（3.79 s；含真实 Stage 10 端到端写 report artifact） |
+| **相关回归 A**（10 文件：p382/p381/p380/p373/p360/p363/p366/p367/p368/p372） | `pytest tests/test_p382_eval_quality_report.py tests/test_p381_eval_scenario_templates.py tests/test_p380_eval_scenario_contract.py tests/test_p373_identifiability_execution_path.py tests/test_p360_identifiability_corpus.py tests/test_p363_identifiability_gate.py tests/test_p366_identifiability_calibration.py tests/test_p367_identifiability_gate_u3.py tests/test_p368_identifiability_draft_review.py tests/test_p372_onsite_identifiability_fixes.py -q` | **171 passed**（20.10 s） |
+| **相关回归 B**（8 文件：p375/p377/codegen_truncation/data_entry/train_entry/monitor_input/p301/p345） | `pytest tests/test_p375_truncated_repair_guard.py tests/test_p377_repair_surface_guards.py tests/test_codegen_truncation.py tests/test_data_entry_contract.py tests/test_train_entry_contract.py tests/test_monitor_input_contract.py tests/test_p301_contract_rules.py tests/test_p345_probe_binding_and_adjoint_grad.py -q` | **82 passed**（2.15 s） |
+
+### 8.4 低效操作排除
+
+| 潜在低效 | 排除措施 |
+|---|---|
+| 报告构建重复解析代码 | 静态检查只在 `files`（内存映射）上做一次 AST 遍历；无子进程/无网络/I/O 仅读 2 个 JSON |
+| 诊断影响既有阶段语义 | 全部 warn + 报告字段分支；无 gate_registry 改动、无退出类变更；`_code_generation` 调用包在 try/except，崩溃只记日志 |
+| results.json 形态漂移 | `summarize_results` 容忍 `conditions→cond→seed_N`、`seeds` dict/list、顶层条件映射与 `n_pred`/`n_predictions` 等别名；解析失败则 `evaluation_results_unavailable` 显形 |
+| AST/文件读取放大 | 仅对 `files` 内存字符串做一次 `ast.parse`；wrap in SyntaxError 容错 |
+
+### 8.5 未覆盖与回退
+
+- **未实施**：C 站现场 run（`evaluation_report.json` 真实读数与 D-1/D-2/D-3 观察触发）；fail 级诊断（留 D-2 裁决后另开 T1）；`cusum_k/cusum_h` 等非 threshold 命名配置键的未使用扫描（V-15）。
+- **回退**：删除 `eval_quality.py` 与 `tests/test_p382_eval_quality_report.py`；回退 `_code_generation.py` 的 `eval_quality` import、`_probe_truth` 提取调整与 evaluation_report 写盘块；无配置/schema/门禁变更。
