@@ -1,20 +1,20 @@
 ---
 id: arc-stage10-repair-surface-guards-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
-date: 2026-12-16
+date: 2026-12-17
 depends: [arc-stage10-repair-surface-guards-DESIGN, arc-stage10-repair-surface-guards-RESEARCH]
 upstream: arc-stage10-repair-surface-guards-DESIGN
 ---
 
-# 实施：G-1 符号替换结构保全 + G-2 类内方法级 anchor
+# 实施：G-1 符号替换结构保全 + G-2 类内方法级 anchor（P-377）/ G-3 预验事务 + G-4 回归可观测（P-384）
 
-> **Feature**: arc-stage10-repair-surface-guards（P-377 T1 实施批）
-> **创建日期**: 2026-12-16
-> **状态**: verified（G-1/G-2 已实施；G-3..G-5 未实施）
+> **Feature**: arc-stage10-repair-surface-guards（P-377 / P-384 T1 实施批）
+> **创建日期**: 2026-12-16（P-384 增补 2026-12-17）
+> **状态**: verified（G-1/G-2 已于 P-377 实施，G-3/G-4 已于 P-384 实施；G-5 未实施）
 > **Spec 步骤**: Step 5-6 / Step 9
-> **基于设计**: [DESIGN.md](./DESIGN.md) §3.1-§3.2、§9
+> **基于设计**: [DESIGN.md](./DESIGN.md) §3.1-§3.4、§9、§10
 > **基于调研**: [RESEARCH.md](./RESEARCH.md) §3.1.2
 
 ---
@@ -59,6 +59,54 @@ P-377（T1）只实施 P-376 设计中的 **G-1 符号替换结构保全校验**
 
 ## 6. 未覆盖与回退
 
-- **未实施**：G-3（候选 probe 事务化预验）、G-4（回归识别 / trace 扩展）、G-5（经验指南与事件账本）；D-1/D-2 保持开放（DESIGN §8/§9.3）。
+- **未实施**（P-377 时点）：G-3（候选 probe 事务化预验）、G-4（回归识别 / trace 扩展）、G-5（经验指南与事件账本）；D-1/D-2 保持开放（DESIGN §8/§9.3）。G-3/G-4 已于 P-384 落地，见 §7；G-5 仍未实施。
 - **未做**：C 站现场 Stage 10 重跑（部署 `arc-p377-src` 后执行，见 CHECKLIST O-1）。
 - **回退**：回退 `_code_generation.py` 中 `_class_surface`/`class_surface_regressions`/`_replace_symbol` 校验/两处提示词、`patch_edit.py` anchor 解析与缩进、删除 `tests/test_p377_repair_surface_guards.py` 即完全回退；无配置/schema 变更。
+
+## 7. P-384 增补（G-3 + G-4）
+
+> **实施批**：P-384（T1，`feat/p384-repair-probe-transaction`）。实施 DESIGN §3.3 G-3（候选 probe 事务化预验）与 §3.4 G-4（修复回归识别与可观测）；零新增第三方依赖；不改门禁/退出类/P-377 行为。
+
+### 7.1 改动清单
+
+| # | 文件 | 改动 |
+|---|---|---|
+| 1 | [stage10_probe_transaction.py](../../researchclaw/pipeline/stage10_probe_transaction.py)（新） | 步骤映射纯函数 `probe_step_status`/`probe_failed_steps`/`step_regressions`（pass→fail 或丢失）/`step_fixes`（先前失败转 ok）/`candidate_digest`（`sha256:` 前缀）/`alignment_hard_codes`；`CandidateVerdict`（`accepted`/`reason`/`regressions`/`fixed`/`steps_before`/`steps_after`/`failed_before`/`failed_after`/`candidate_digest`/`elapsed_sec`/`error`/`probe`，`diff_text()` 与 `as_dict()` 以 `verdict*` 前缀避开 trace 保留键）；`validate_probe_candidate` 将候选写入 `exp_dir` 的临时副本（`shutil.copytree` 忽略 `__pycache__`/`*.pyc`）后跑 `run_probe`，按 timeout → regression → no_progress → accepted 顺序判定，**原 `exp_dir` 不被候选写入** |
+| 2 | [_code_generation.py](../../researchclaw/pipeline/stage_impls/_code_generation.py) | 新增 `PROBE_CANDIDATE_PREFLIGHT = True`（回退开关）/`PROBE_CANDIDATE_TIMEOUT_SEC = 180`、`_probe_issues_with_alignment`、`_preflight_probe_candidate`（调 `validate_probe_candidate` 后写 `repair_trace.jsonl` 的 `probe_candidate_preflight` 行）；probe repair 循环：循环前算 `_probe_alignment_hard = _alignment_hard_codes(alignment_report)`，`probe_repair_round` trace extra 追加 `failed_steps` 与 `alignment_hard_failures`，修复 issue 文本经 `_probe_issues_with_alignment` 附注硬失败码，在 `_new_contract_issues` 之后、`files[_probe_target] = _probe_fixed` 之前调用 `_preflight_probe_candidate`，拒绝则 WARN（含 `diff_text()`）并 `continue` 不写盘 |
+| 3 | [test_p384_repair_probe_transaction.py](../../tests/test_p384_repair_probe_transaction.py)（新） | 新增 7 例：步骤映射/回归/修复/对齐码；accepted 且 `exp_dir` 不变且候选只在副本；regression 拒绝与 `diff`；no_progress/timeout/probe_error；`_preflight_probe_candidate` 落 trace 行；`_probe_issues_with_alignment`；循环源码守卫（preflight 位于写盘之前 + 常量/字段在位） |
+
+### 7.2 接口与回退点
+
+| 接口 / 行为 | 实现要点 | 回退点 |
+|---|---|---|
+| `probe_step_status(probe)` / `probe_failed_steps(probe)` | 由 `probe.steps[*].ok` 构造 `{step: ok}`；`probe.ok is False` 时补入 `probe.failed_step`；结果排序 | 删除新模块 + 恢复 import/调用 |
+| `step_regressions(previous, candidate)` / `step_fixes(previous, candidate)` | 先前 ok 而候选非 ok（含步骤丢失）⇒ 回归；先前失败而候选 ok ⇒ 修复 | 同上 |
+| `CandidateVerdict.as_dict()` | 键以 `verdict`/`verdict_accepted`/`verdict_reason` 前缀，附 `regressions`/`fixed`/`steps_before`/`steps_after`/`failed_before`/`failed_after`/`diff`/`candidate_digest`/`elapsed_sec`/`error` | 同上 |
+| `validate_probe_candidate(files, *, exp_dir, previous_probe, run_probe_fn, timeout_sec, min_samples, layers, expected_monitors)` | 临时目录复制 `exp_dir`（忽略 `__pycache__`/`*.pyc`）→ `safe_join` 写候选 → `run_probe(candidate_dir, ...)`；异常 ⇒ `probe_error`；判定顺序 timeout → regression → no_progress → accepted（允许仍有其它失败步骤） | 调用处 `PROBE_CANDIDATE_PREFLIGHT = False` 即恢复旧直接写盘路径 |
+| `_preflight_probe_candidate(...)` | 调 `validate_probe_candidate` + `repair_trace.record(phase="probe_candidate_preflight", accepted/rejected=文件列表, extra=verdict.as_dict())` | 删除调用块 + helper |
+| probe 循环接线 | 对齐硬失败文本附注 + trace 两字段 + 拒绝 `continue` 不写 `exp_dir`/`files`/`_probe_sources` | 删 import/常量/两 helper/循环块/两 trace 字段/issue 附注即回 P-377 行为 |
+| 对齐硬失败进入修复输入（G-4） | `alignment_hard_codes(alignment_report)` 提取 `hard_failures[*]["code"]` 去重；以 `Alignment hard failures: ...` 附到 issue 文本上；alignment 门保持 warn 语义 | 删除 `_probe_issues_with_alignment` 调用与 `_probe_alignment_hard` |
+
+### 7.3 TDD 红→绿与回归读数（Step 9）
+
+| 阶段 | 命令 | 读数 |
+|---|---|---|
+| **红**（先写测试，未建模块） | `python -m pytest tests/test_p384_repair_probe_transaction.py -q` | collection **ImportError**（`cannot import name 'stage10_probe_transaction'`，0.53 s） |
+| **绿**（实现后） | 同上 | **7 passed**（0.73 s） |
+| **相关回归 1**（10 文件：p384/p311/p377/p375/p316/p325/p334/p338/late_write_contract_gate/probe_multi_failure） | `pytest ... -q` | **60 passed**（1.56 s） |
+| **相关回归 2**（9 文件：probe_layers/stage10_probe_report/repair_trace/repair_budget/repair_guardrails_fixture/p342/p381/p382/p383） | `pytest ... -q` | **104 passed**（11.49 s） |
+| **相关回归 3**（8 文件：codegen_truncation/blueprint_size_budget/p340/p301/data_entry/train_entry/monitor_input/integration_probe） | `pytest ... -q` | **128 passed**（10.69 s） |
+
+### 7.4 低效操作排除
+
+| 潜在低效 | 排除措施 |
+|---|---|
+| 每次候选都完整复制 `exp_dir` | 仅当预验开启且候选已过 compile/契约检查才执行；复制忽略 `__pycache__`/`*.pyc`；`exp_dir` 为 Stage 10 实验目录（少量源码文件，无数据体） |
+| 每候选一次 `run_probe` 的耗时 | 单次硬超时复用 `PROBE_CANDIDATE_TIMEOUT_SEC=180`，超时按拒绝处理（不无限重试）；`PROBE_CANDIDATE_PREFLIGHT` 常量可一键关闭 |
+| 回归判定重复扫描 steps | 步骤映射为 O(steps) 的字典构造，回归/修复判定均为集合运算 |
+
+### 7.5 未覆盖与回退
+
+- **未实施**：G-5（经验指南与事件账本，D-2 台账形态待定）；C 站现场 Stage 10 重跑（D-1 现场耗时/回滚读数与 `evaluation_report.json` 观察仍未取）。
+- **未做**：`stage10_repair_transaction.py` 的 `issue_digest`/`NoProgressTracker` 与本批判定未合并（本批以 probe 步骤集合口径判进展；两个口径并存，不互相替代）。
+- **回退**：见 §7.2 回退点；删除 `stage10_probe_transaction.py`、`tests/test_p384_repair_probe_transaction.py`，移除 `_code_generation.py` 中对应 import/常量/两 helper 与循环 preflight 块、两 trace 字段与 issue 附注即回到 P-377 行为；无配置/schema/门禁变更。

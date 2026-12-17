@@ -80,6 +80,11 @@ from researchclaw.pipeline.integration_probe import (
     write_probe_diagnostics,
     write_probe_report,
 )
+from researchclaw.pipeline.stage10_probe_transaction import (
+    alignment_hard_codes as _alignment_hard_codes,
+    probe_failed_steps as _probe_failed_steps,
+    validate_probe_candidate as _validate_probe_candidate,
+)
 from researchclaw.pipeline.stage10_preflight import (
     introduced_preflight_issues,
     validate_stage10_candidate,
@@ -189,6 +194,60 @@ def _experiment_sources(exp_dir: Path, files: dict[str, str]) -> dict[str, str]:
 # (methods_adjoint.py, then methods_base.py), so the second round still ran
 # out before the real failing monitor; the budget is three now.
 PROBE_REPAIR_ROUNDS = 3
+# P-384 (G-3/G-4): transactional candidate preflight.  False restores the
+# direct-write probe repair path (DESIGN §3.3 rollback switch).
+PROBE_CANDIDATE_PREFLIGHT = True
+PROBE_CANDIDATE_TIMEOUT_SEC = 180
+
+
+def _probe_issues_with_alignment(issues: str, hard_codes: list[str]) -> str:
+    """P-384 (G-4): surface alignment hard failures inside probe repair issues."""
+    codes = [str(code) for code in (hard_codes or []) if str(code).strip()]
+    if not codes:
+        return issues
+    return f"{issues}\nAlignment hard failures: " + ", ".join(codes[:6])
+
+
+def _preflight_probe_candidate(
+    candidate_files: dict[str, str],
+    *,
+    stage_dir: Path,
+    exp_dir: Path,
+    previous_probe: Any,
+    target: str,
+    round_no: int,
+    timeout_sec: int = PROBE_CANDIDATE_TIMEOUT_SEC,
+    min_samples: int = 64,
+    layers: str = "v1",
+    expected_monitors: list[str] | None = None,
+    run_probe_fn: Any = None,
+) -> Any:
+    """P-384 (G-3/G-4): preflight a probe repair candidate in a temp copy of
+    ``exp_dir`` and record the verdict in ``repair_trace.jsonl`` (phase
+    ``probe_candidate_preflight``).  The delivered ``exp_dir`` is never touched.
+    """
+    verdict = _validate_probe_candidate(
+        candidate_files,
+        exp_dir=exp_dir,
+        previous_probe=previous_probe,
+        run_probe_fn=run_probe_fn,
+        timeout_sec=timeout_sec,
+        min_samples=min_samples,
+        layers=layers,
+        expected_monitors=expected_monitors,
+    )
+    _record_repair_trace(
+        stage_dir,
+        phase="probe_candidate_preflight",
+        file=target,
+        attempt=round_no,
+        max_attempts=PROBE_REPAIR_ROUNDS,
+        reason=verdict.reason or ("accepted" if verdict.accepted else ""),
+        accepted=[target] if verdict.accepted else [],
+        rejected=[] if verdict.accepted else [target],
+        extra=verdict.as_dict(),
+    )
+    return verdict
 
 
 def _next_probe_repair_round(
@@ -4970,6 +5029,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     write_probe_report(stage_dir, _probe)
     artifacts.append("integration_probe.json")
     _probe_hard = getattr(_probe, "layer", "hard_fail") == "hard_fail"
+    _probe_alignment_hard = _alignment_hard_codes(alignment_report)
     _probe_rounds = 0
     if _probe_hard:
         # P-293 (D-293-2): a repair can expose the next contract failure
@@ -5016,6 +5076,8 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         f"{getattr(_probe, 'layer', '')}:{name}"
                         for name in (getattr(_probe, "files", None) or [])
                     ]),
+                    "failed_steps": _probe_failed_steps(_probe),
+                    "alignment_hard_failures": list(_probe_alignment_hard),
                 },
             )
             logger.info(
@@ -5033,6 +5095,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 # missing entry; a runtime exception keeps its own error text.
                 _probe_issues = _probe_repair_issues_for_target(
                     _probe, _probe_target,
+                )
+                _probe_issues = _probe_issues_with_alignment(
+                    _probe_issues, _probe_alignment_hard,
                 )
                 _probe_source = _probe_sources.get(_probe_target, "")
                 _probe_fixed = ""
@@ -5111,6 +5176,32 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         "; ".join(_probe_regressions[:2]),
                     )
                     continue
+                # P-384 (G-3/G-4): transactional candidate preflight — write the
+                # candidate into a temp copy, run the probe there, and commit
+                # only when a previously-failing step is fixed with no
+                # pass->fail regression (rejections leave exp_dir untouched).
+                if PROBE_CANDIDATE_PREFLIGHT:
+                    _candidate_verdict = _preflight_probe_candidate(
+                        _probe_candidate,
+                        stage_dir=stage_dir,
+                        exp_dir=exp_dir,
+                        previous_probe=_probe,
+                        target=_probe_target,
+                        round_no=_probe_rounds,
+                        timeout_sec=PROBE_CANDIDATE_TIMEOUT_SEC,
+                        min_samples=config.experiment.probe_min_samples,
+                        layers=_probe_layers,
+                        expected_monitors=_expected_monitors,
+                        run_probe_fn=run_probe,
+                    )
+                    if not _candidate_verdict.accepted:
+                        logger.warning(
+                            "Stage 10: probe repair for %s rejected by preflight "
+                            "(%s): %s", _probe_target,
+                            _candidate_verdict.reason,
+                            _candidate_verdict.diff_text(),
+                        )
+                        continue
                 files[_probe_target] = _probe_fixed
                 _probe_sources[_probe_target] = _probe_fixed
                 _probe_path = exp_dir / _probe_target

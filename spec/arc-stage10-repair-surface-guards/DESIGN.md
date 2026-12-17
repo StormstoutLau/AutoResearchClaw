@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-repair-surface-guards-DESIGN
 type: design
-version: 1.1
+version: 1.2
 status: verified
 date: 2026-12-16
 depends: [arc-stage10-repair-surface-guards-RESEARCH]
@@ -12,7 +12,7 @@ upstream: arc-stage10-repair-surface-guards-RESEARCH
 
 > **Feature**: arc-stage10-repair-surface-guards（P-376 立项批，T3 / Layer-0；零代码 / 零门禁）
 > **创建日期**: 2026-12-16
-> **状态**: verified（G-1/G-2 已于 P-377 实施；G-3..G-5 待后续批，见 §9）
+> **状态**: verified（G-1/G-2 已于 P-377 实施；G-3/G-4 已于 P-384 实施，见 §10；G-5 待后续批）
 > **Spec 步骤**: Step 3-4（本批只落设计；实施留后续 T1 批）
 > **基于调研**: [RESEARCH.md](./RESEARCH.md)
 
@@ -203,3 +203,35 @@ def normalize_metric_key(metric: str) -> tuple[str, ...]: ...
 - **偏差 V-1**：G-1 落在 `_replace_symbol` 而非 `_probe_symbol_repair` 外层（DESIGN §3.1 原写「返回后」）；好处是所有调用者都受保护，函数替换不变。
 - **偏差 V-2**：G-2 增加「裸类成员名唯一匹配」回退（原 DESIGN 仅写 `Class.method`）；p375 现场模型发出的就是裸名 `after=_bool_mask`，不兼容裸名则 G-2 解不了现场形态；歧义时拒绝。
 - **未实施**：G-3（候选 probe 事务化预验）、G-4（回归识别/trace 扩展）、G-5（经验指南/事件账本）。
+
+## 10. P-384 实施记录（G-3 / G-4）
+
+> **实施批**：P-384（T1，`feat/p384-repair-probe-transaction`）。本批实施 §3.3 G-3（候选 probe 事务化预验）与 §3.4 G-4（修复回归识别与可观测）；G-5 与 D-1/D-2 保持开放。
+
+### 10.1 落地内容
+
+| # | 内容 | 位置 |
+|---|---|---|
+| 1 | 新增 `stage10_probe_transaction.py`：`probe_step_status` / `probe_failed_steps` / `step_regressions`（pass→fail 或丢失步骤）/ `step_fixes`（先前失败步骤转 ok）/ `candidate_digest` / `alignment_hard_codes` / `CandidateVerdict`（含 `verdict`/`verdict_accepted`/`verdict_reason`/`steps_before`/`steps_after`/`failed_before`/`failed_after`/`regressions`/`fixed`/`diff`/`candidate_digest`/`elapsed_sec`）；`validate_probe_candidate` 把候选写入 `exp_dir` 的临时副本（忽略 `__pycache__`/`*.pyc`）再跑 probe，判定 accepted / regression / no_progress / timeout / probe_error，原 `exp_dir` 不被候选写入 | [stage10_probe_transaction.py](../../researchclaw/pipeline/stage10_probe_transaction.py) |
+| 2 | `_code_generation.py` 新增常量 `PROBE_CANDIDATE_PREFLIGHT = True` / `PROBE_CANDIDATE_TIMEOUT_SEC = 180`、`_preflight_probe_candidate`（预验 + 写 `repair_trace` 的 `probe_candidate_preflight` 行：`accepted`/`rejected` 文件列表由 trace 保留，verdict 字段以 `verdict_*` 前缀避免冲突）、`_probe_issues_with_alignment`（把对齐硬失败如 `core_monitor_missing` 附到修复 issue 文本） | [_code_generation.py](../../researchclaw/pipeline/stage_impls/_code_generation.py) |
+| 3 | probe repair 循环接线：计算 `_probe_alignment_hard = _alignment_hard_codes(alignment_report)`；`probe_repair_round` trace extra 追加 `failed_steps` 与 `alignment_hard_failures`；修复 issue 文本经 `_probe_issues_with_alignment`；在 `_new_contract_issues` 契约检查之后、写盘之前调用 `_preflight_probe_candidate`，拒绝（regression/no_progress/timeout/probe_error）时 `continue` 不写 `exp_dir`/`files`，日志带 `diff_text()`（含 regressed/fixed 步骤）；接受后才写回原文件并计 `_probe_repaired` | 同上 |
+| 4 | 新增 `tests/test_p384_repair_probe_transaction.py` **7 例**：步骤映射/回归/修复/对齐码纯函数；accepted 且 `exp_dir` 原文件不变、候选只在临时副本；regression 拒绝且 `diff` 含回归步骤；no_progress/timeout/probe_error；`_preflight_probe_candidate` 落 trace 行（verdict 字段 + candidate_digest + steps_before/after + elapsed）；`_probe_issues_with_alignment`；循环源码守卫（preflight 在写盘之前 + 常量/字段在位） | [test_p384_repair_probe_transaction.py](../../tests/test_p384_repair_probe_transaction.py) |
+
+### 10.2 偏差与边界
+
+- **偏差 V-3**：`CandidateVerdict.as_dict()` 的布尔/原因键以 `verdict`/`verdict_accepted`/`verdict_reason` 命名，避免覆盖 `repair_trace.record()` 的 `accepted`/`rejected`（文件列表）与 `reason` 字段（初版撞键由测试发现并修正）。
+- **偏差 V-4**：验收判定取「修复至少一个先前失败步骤且无 pass→fail 回归」，允许仍有其它失败步骤（多轮修复可继续推进）；timeout/runner 异常一律视为拒绝（不写盘）。
+- **偏差 V-5**：预验在每个候选上执行一次 `run_probe`（临时副本），整轮接受后仍走既有整轮复跑；由 `PROBE_CANDIDATE_PREFLIGHT` 常量可一键回退到旧直接写盘路径；单次预验超时复用 `PROBE_CANDIDATE_TIMEOUT_SEC=180`，超时按拒绝处理（对应 D-1 倾向）。
+- **偏差 V-6**：对齐硬失败（如 `core_monitor_missing`）以文本附注 + trace 字段进入修复循环与 issue 列表参考；alignment 门仍为 warn 语义，未改任何门禁/退出类。
+- **未实施**：G-5（经验指南与事件账本，D-2 台账形态待定）；C 站现场 run；D-1 的现场耗时/回滚读数。
+
+### 10.3 TDD 红→绿与回归读数
+
+| 阶段 | 命令 | 读数 |
+|---|---|---|
+| **红**（先写测试） | `python -m pytest tests/test_p384_repair_probe_transaction.py -q` | collection **ImportError**（`stage10_probe_transaction` 未创建，0.53 s） |
+| **绿**（实现后） | 同上 | **7 passed**（0.73 s） |
+| **相关回归 1**（10 文件：p384/p311/p377/p375/p316/p325/p334/p338/late_write_contract_gate/probe_multi_failure） | `pytest ... -q` | **60 passed**（1.56 s） |
+| **相关回归 2**（9 文件：probe_layers/stage10_probe_report/repair_trace/repair_budget/repair_guardrails_fixture/p342/p381/p382/p383） | `pytest ... -q` | **104 passed**（11.49 s） |
+| **相关回归 3**（8 文件：codegen_truncation/blueprint_size_budget/p340/p301/data_entry/train_entry/monitor_input/integration_probe） | `pytest ... -q` | **128 passed**（10.69 s） |
+| **回退点** | 删除 `stage10_probe_transaction.py` 与 P-384 测试、移除 `_code_generation.py` 的 import/常量/两 helper 与循环 preflight 块、恢复 `probe_repair_round` trace extra 两字段、去掉 issue 文本附注即回到 P-377 行为；无配置/schema/门禁变更。 |  |
