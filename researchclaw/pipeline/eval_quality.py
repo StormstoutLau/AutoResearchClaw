@@ -384,7 +384,10 @@ def evaluation_quality_diagnostics(
     if view is not None:
         family = str(view.get("family") or "").strip().upper()
         condition = str(view.get("calibration_condition") or "").strip()
-        if family == "B" or condition in {"contaminated", "none"}:
+        # P-383 (review R-1): only family B is the honest-exit not-identifiable
+        # path (DESIGN §3.4).  E/C declarations with calibration_condition=none
+        # are legal under the E-1 matrix and must not be flagged.
+        if family == "B":
             diagnostics.append(EvaluationDiagnostic(
                 "evaluation_not_identifiable",
                 f"family={family or '?'} calibration_condition={condition or '?'}: "

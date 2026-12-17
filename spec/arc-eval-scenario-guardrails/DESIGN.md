@@ -1,7 +1,7 @@
 ---
 id: arc-eval-scenario-guardrails-DESIGN
 type: design
-version: 1.4
+version: 1.5
 status: draft
 date: 2026-12-16
 depends: [arc-eval-scenario-guardrails-RESEARCH]
@@ -13,7 +13,7 @@ upstream: arc-eval-scenario-guardrails-RESEARCH
 > **Feature**: arc-eval-scenario-guardrails（P-378 立项批，T3 / Layer-0；零代码 / 零门禁）
 > **创建日期**: 2026-12-16
 > **状态**: draft（机制设计草案；实施留后续 T1 批）
-> **修订**: v1.1（2026-12-16，P-379：复审 R-2 区间端点语义明确化——闭区间、端点不共享、校准严于首个变点、示例改 `[0,127]`/`[128,511]`）；v1.2（2026-12-16，P-380：E-1+E-3 实施记录见 §9；§4 接口签名同步）；v1.3（2026-12-16，P-381：E-2+E-5 实施记录见 §10；§3.1 码表补 `evaluation_split_malformed`）；v1.4（2026-12-17，P-382：E-4 实施记录见 §11；D-1..D-4 裁决记录见 §11.3）
+> **修订**: v1.1（2026-12-16，P-379：复审 R-2 区间端点语义明确化——闭区间、端点不共享、校准严于首个变点、示例改 `[0,127]`/`[128,511]`）；v1.2（2026-12-16，P-380：E-1+E-3 实施记录见 §9；§4 接口签名同步）；v1.3（2026-12-16，P-381：E-2+E-5 实施记录见 §10；§3.1 码表补 `evaluation_split_malformed`）；v1.4（2026-12-17，P-382：E-4 实施记录见 §11；D-1..D-4 裁决记录见 §11.3）；v1.5（2026-12-17，P-383：复核 R-1 修复——`evaluation_not_identifiable` 仅 B 族触发，见 §11.4）
 > **Spec 步骤**: Step 3-4（本批只落设计；实施留后续 T1 批）
 > **基于调研**: [RESEARCH.md](./RESEARCH.md)
 
@@ -409,3 +409,16 @@ def evaluation_quality_diagnostics(
 | **D-2** 退化 guard 阈值与阶段化 | **观察期（warn）落地**：15 个诊断码全部 `severity=warn`、`report.status=warn`；初值 `DEGENERATE_UNIQUE_FLOOR=5`、`DEGENERATE_UNIQUE_RATIO=0.05`、`n_pred==0` 全条件、`delay==tolerance` 且 `tp==0`、唯一值/ptp 判据；不把任何诊断升级为 fail | P-382 测试覆盖现场形态与干净形态（干净 A 族 0 诊断）；DESIGN §3.4 表初值 | 首次 C 站现场 run 的 `evaluation_report.json` 读数 + 回归误伤率 ≤5%；若正常 run 被误判 >5% 回退阈值；fail 线另开 T1 |
 | **D-3** 六族覆盖面与外部库边界 | **确认 A/C/D/F 模板 + E 族拒绝 + B 族诚实出口已落地**（P-381）；事件提取 5 模式 + margin 匹配；零新增第三方依赖，ARL 表只内联 Lucas&Saccucci/shewhartr、NIST/Hawkins&Olwell 已核验锚点；D-3 判据中「A/C/E 三族可跑通」由 P-381 测试与 P-382 现场形态 fixture 承担 | P-381 23 例 + P-382 现场形态 8 条件报告；P-378 RESEARCH §2.5 零依赖约束 | C 站现场 run 观察生成侧 `evaluation_scenario` 遵循率；若 <50%，按 D-3 缩小模板范围或改分阶段提示 |
 | **D-4** calibration_split 与真值变点绑定 | **确认 D 级派生已落地**：`derive_calibration_purity` 用 probe 真值 `changepoints` 与 `test_mask` 闭区间计算 `contains_declared_changepoint`/`disjoint`；LLM 只填 L 级意图；A 族含变点 ⇒ fail；真值缺失不误判（`first_cp=None`、contains=False、报告 `truth_available=false`）；B 族声明出口保留 | P-380 契约测试 21 例 + P-381 端到端（probe truth → Stage 10 fail）+ P-382 报告 `split` 字段（含 `truth_available`） | 真值缺失（无标签/真实数据）时以 B 族声明走 `evaluation_not_identifiable`；无需额外批次 |
+
+### 11.4 P-383 微批（复核 R-1 修复）
+
+> **实施批**：P-383（T1，`feat/p383-eval-not-identifiable-scope`，叠在 P-382 分支）。修复复核 R-1：`evaluation_not_identifiable` 的触发条件由 `family == "B" or condition in {"contaminated", "none"}` 收窄为 `family == "B"`——§3.4 定义该码为「B 族诚实出口」；E-1 最小矩阵允许的 E+`none` 与 C+`none` 不再误报（复核补充：仅排除 E 仍会误报 C）。
+
+| # | 内容 | 位置 |
+|---|---|---|
+| 1 | `evaluation_quality_diagnostics` 的 `evaluation_not_identifiable` 触发收窄为 `family == "B"`（A/D/F 的 condition 组合由 E-1 拒绝；C/E 的 `none` 属合法声明） | [eval_quality.py](../../researchclaw/pipeline/eval_quality.py) |
+| 2 | 新增 `tests/test_p383_eval_not_identifiable_scope.py` **4 例**：E+none 不报、C+none 不报、B+contaminated/none 仍报、A+pure_prechange 不报 | [test_p383_eval_not_identifiable_scope.py](../../tests/test_p383_eval_not_identifiable_scope.py) |
+
+- **偏差 V-16**：`evaluation_not_identifiable` 不再由 `calibration_condition in {"contaminated", "none"}` 单独触发；诚实出口由 `family == "B"` 表达（与 §3.4 表格与 P-380 E-1 矩阵一致）。
+- **TDD**：红 **2 failed, 2 passed**（0.97 s；E+none 出 `{evaluation_alarm_on_aggregate, evaluation_not_identifiable}`、C+none 出 `{evaluation_not_identifiable}`）→ 绿 **4 passed**（1.05 s）；回归 A 11 文件 **175 passed**（23.55 s）/ B 8 文件 **82 passed**（2.47 s）；语料 `codes=10/10`。
+- **回退**：恢复 `if family == "B" or condition in {"contaminated", "none"}:` 条件并删除测试文件。

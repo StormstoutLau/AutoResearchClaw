@@ -1,16 +1,16 @@
 ---
 id: arc-eval-scenario-guardrails-CHECKLIST
 type: design
-version: 1.2
+version: 1.3
 status: accepted
 date: 2026-12-16
 depends: [arc-eval-scenario-guardrails-IMPLEMENTATION, arc-eval-scenario-guardrails-DESIGN]
 upstream: arc-eval-scenario-guardrails-IMPLEMENTATION
 ---
 
-# 验收清单：E-1/E-3（P-380）+ E-2/E-5（P-381）+ E-4（P-382）
+# 验收清单：E-1/E-3（P-380）+ E-2/E-5（P-381）+ E-4（P-382）+ R-1 微批（P-383）
 
-> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批；P-381 T1 增补见 §6；P-382 T1 增补见 §8）
+> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批；P-381 T1 增补见 §6；P-382 T1 增补见 §8；P-383 微批见 §10）
 > **Spec 步骤**: Step 7-8, Step 10。逐项绑定 E1 证据。
 
 ## 1. 功能验收
@@ -128,3 +128,21 @@ upstream: arc-eval-scenario-guardrails-IMPLEMENTATION
 | V-15 | `evaluation_threshold_unused` 只扫名称含 threshold 的配置数值键 | 同上 |
 
 - **回退**：见 IMPLEMENTATION §8.5；无配置/schema/门禁变化。
+
+## 10. P-383 微批验收（复核 R-1）
+
+| # | 验收项 | 证据（测试） | 结论 |
+|---|---|---|---|
+| C-46 | E+none（E-1 合法）不再触发 `evaluation_not_identifiable`（仍可报 `evaluation_alarm_on_aggregate`） | `test_e_family_none_is_not_flagged_not_identifiable` | ✅ |
+| C-47 | C+none（E-1 合法）不再触发 `evaluation_not_identifiable` | `test_c_family_none_is_not_flagged_not_identifiable` | ✅ |
+| C-48 | B+contaminated / B+none 仍触发 `evaluation_not_identifiable`（B 族诚实出口） | `test_b_family_contaminated_and_none_are_flagged_honest_exit` | ✅ |
+| C-49 | A+pure_prechange 干净场景不出 `evaluation_not_identifiable` | `test_a_family_pure_prechange_remains_clean` | ✅ |
+| C-50 | 读数：`test_p383` 4 passed（1.05 s，TDD 红 2 failed/2 passed 0.97 s）；回归 A 11 文件 175 passed（23.55 s）/ B 8 文件 82 passed（2.47 s）；语料 10/10 | IMPLEMENTATION §9.3 | ✅ |
+
+## 11. P-383 偏差与回退
+
+| # | 偏差 | 处置 |
+|---|---|---|
+| V-16 | `evaluation_not_identifiable` 仅 `family == "B"` 触发，不再由 `condition in {"contaminated","none"}` 单独触发 | DESIGN §11.4 记录；与 §3.4「B 族诚实出口」一致 |
+
+- **回退**：见 IMPLEMENTATION §9.5；无配置/schema/门禁变化。

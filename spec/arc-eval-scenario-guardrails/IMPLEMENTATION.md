@@ -1,7 +1,7 @@
 ---
 id: arc-eval-scenario-guardrails-IMPLEMENTATION
 type: design
-version: 1.2
+version: 1.3
 status: verified
 date: 2026-12-16
 depends: [arc-eval-scenario-guardrails-DESIGN, arc-eval-scenario-guardrails-RESEARCH]
@@ -10,11 +10,11 @@ upstream: arc-eval-scenario-guardrails-DESIGN
 
 # 实施：E-1 场景声明契约 + E-3 标定区间不变量（P-380）
 
-> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批；P-381 增补见 §7；P-382 增补见 §8）
+> **Feature**: arc-eval-scenario-guardrails（P-380 T1 实施批；P-381 增补见 §7；P-382 增补见 §8；P-383 微批见 §9）
 > **创建日期**: 2026-12-16
-> **状态**: verified（E-1/E-3 已实施 [P-380]；E-2/E-5 已实施 [P-381 §7]；E-4 已实施 [P-382 §8]；D-1..D-4 裁决记录见 DESIGN §11.3）
+> **状态**: verified（E-1/E-3 已实施 [P-380]；E-2/E-5 已实施 [P-381 §7]；E-4 已实施 [P-382 §8]；复核 R-1 修复 [P-383 §9]；D-1..D-4 裁决记录见 DESIGN §11.3）
 > **Spec 步骤**: Step 5-6 / Step 9
-> **基于设计**: [DESIGN.md](./DESIGN.md) §3.1、§3.2、§3.3、§3.4、§3.5、§4、§9、§10、§11
+> **基于设计**: [DESIGN.md](./DESIGN.md) §3.1、§3.2、§3.3、§3.4、§3.5、§4、§9、§10、§11、§11.4
 > **基于调研**: [RESEARCH.md](./RESEARCH.md) §3.1.2-§3.1.5、§3.2.3、§3.2.4
 
 ---
@@ -178,3 +178,44 @@ P-380（T1）只实施 P-378 设计草案中的 **E-1 场景声明契约** 与 *
 
 - **未实施**：C 站现场 run（`evaluation_report.json` 真实读数与 D-1/D-2/D-3 观察触发）；fail 级诊断（留 D-2 裁决后另开 T1）；`cusum_k/cusum_h` 等非 threshold 命名配置键的未使用扫描（V-15）。
 - **回退**：删除 `eval_quality.py` 与 `tests/test_p382_eval_quality_report.py`；回退 `_code_generation.py` 的 `eval_quality` import、`_probe_truth` 提取调整与 evaluation_report 写盘块；无配置/schema/门禁变更。
+
+---
+
+## 9. P-383 微批：复核 R-1 修复（`evaluation_not_identifiable` 范围）
+
+> **实施批**：P-383（T1，`feat/p383-eval-not-identifiable-scope`，叠在 P-382 `ac57ed1` 之上）。基于 DESIGN §11.4。
+
+### 9.1 改动清单
+
+| # | 文件 | 改动 |
+|---|---|---|
+| 1 | [eval_quality.py](../../researchclaw/pipeline/eval_quality.py) | `evaluation_quality_diagnostics` 的 `evaluation_not_identifiable` 触发条件由 `family == "B" or condition in {"contaminated", "none"}` 收窄为 `family == "B"`（E-1 合法声明 E+none / C+none 不再误报） |
+| 2 | [test_p383_eval_not_identifiable_scope.py](../../tests/test_p383_eval_not_identifiable_scope.py)（新） | **4 例**：E+none 不报、C+none 不报、B+contaminated/none 仍报、A+pure_prechange 干净 |
+
+### 9.2 接口与回退点
+
+| 接口 / 行为 | 实现要点 | 回退点 |
+|---|---|---|
+| `evaluation_quality_diagnostics` → `evaluation_not_identifiable` | 仅 `view["family"] == "B"` 时出码；detail 仍记录 family/calibration_condition | 恢复原 `or condition in {"contaminated", "none"}` 条件 |
+
+### 9.3 TDD 红→绿记录（Step 9）
+
+| 阶段 | 命令 | 读数 |
+|---|---|---|
+| **红**（先写测试） | `python -m pytest tests/test_p383_eval_not_identifiable_scope.py -q` | **2 failed, 2 passed**（0.97 s；E+none 出 `{evaluation_alarm_on_aggregate, evaluation_not_identifiable}`、C+none 出 `{evaluation_not_identifiable}`） |
+| **绿**（实现后） | 同上 | **4 passed**（1.05 s） |
+| **相关回归 A**（11 文件：p383/p382/p381/p380/p373/p360/p363/p366/p367/p368/p372） | `pytest tests/test_p383_eval_not_identifiable_scope.py tests/test_p382_eval_quality_report.py tests/test_p381_eval_scenario_templates.py tests/test_p380_eval_scenario_contract.py tests/test_p373_identifiability_execution_path.py tests/test_p360_identifiability_corpus.py tests/test_p363_identifiability_gate.py tests/test_p366_identifiability_calibration.py tests/test_p367_identifiability_gate_u3.py tests/test_p368_identifiability_draft_review.py tests/test_p372_onsite_identifiability_fixes.py -q` | **175 passed**（23.55 s） |
+| **相关回归 B**（8 文件：p375/p377/codegen_truncation/data_entry/train_entry/monitor_input/p301/p345） | `pytest tests/test_p375_truncated_repair_guard.py tests/test_p377_repair_surface_guards.py tests/test_codegen_truncation.py tests/test_data_entry_contract.py tests/test_train_entry_contract.py tests/test_monitor_input_contract.py tests/test_p301_contract_rules.py tests/test_p345_probe_binding_and_adjoint_grad.py -q` | **82 passed**（2.47 s） |
+| **语料自检** | `python scripts/identifiability_corpus_check.py` | `cases=20 positive=15 negative=5 families=10 codes=10/10 violations=0` |
+
+### 9.4 低效操作排除
+
+| 潜在低效 | 排除措施 |
+|---|---|
+| 改判据影响性能/报告形态 | 仅 1 行条件判断变化，无新增遍历/IO/AST；`evaluation_report.json` 字段与诊断码集合不变（只少一个误报码） |
+| 既有测试兼容 | `test_p382` 的 E+none 用例只断言 `evaluation_alarm_on_aggregate in codes`，未依赖 `evaluation_not_identifiable`；回归 A 175 例覆盖 |
+
+### 9.5 未覆盖与回退
+
+- **未实施**：R-2/R-3/R-4 观察面维持原状（DESIGN §11.2 已登记）；C 站现场 run 未跑。
+- **回退**：恢复 `eval_quality.py` 原条件、删除 `tests/test_p383_eval_not_identifiable_scope.py` 即回退；无配置/schema/门禁变更。
