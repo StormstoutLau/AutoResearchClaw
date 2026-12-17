@@ -102,6 +102,172 @@ class ModuleExtractionError(RuntimeError):
         )
 
 
+# P-386 (P-385 S-1/S-2): generation-time syntax recovery switches.
+# ``SYNTAX_HOIST_ENABLED=False`` restores P-268 fail-fast for misplaced
+# future imports; ``SYNTAX_REPAIR_ROUNDS=0`` disables the single feedback
+# repair round.  Both are pure-code rollback points.
+SYNTAX_HOIST_ENABLED = True
+SYNTAX_REPAIR_ROUNDS = 1
+
+_FUTURE_PLACEMENT_MSG = (
+    "from __future__ imports must occur at the beginning of the file"
+)
+
+
+def _syntax_error(code: str, file_name: str) -> SyntaxError | None:
+    """Return ``compile()``'s ``SyntaxError``, or ``None`` when code compiles."""
+    try:
+        compile(code, file_name, "exec")
+    except SyntaxError as exc:
+        return exc
+    return None
+
+
+def _is_docstring_node(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
+def _is_future_import_node(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.ImportFrom)
+        and not node.level
+        and node.module == "__future__"
+    )
+
+
+def hoist_late_future_imports(code: str) -> tuple[str, list[int]]:
+    """Move top-level misplaced ``from __future__`` imports upward (S-2).
+
+    Applies only when ``compile()`` fails with the future-placement message
+    and ``ast.parse`` still succeeds.  Moves only single-line top-level
+    ``ImportFrom(module="__future__")`` statements that appear after the first
+    non-future statement, preserving their relative order and every other
+    line byte-for-byte.  Returns ``(rewritten, moved_linenos)``; any failed
+    safety check (multiline/semicolon statement, compile failure, changed
+    non-future lines, non-idempotent rewrite) returns the original code and
+    an empty list.
+    """
+    err = _syntax_error(code, "<syntax-hoist>")
+    if err is None or err.msg != _FUTURE_PLACEMENT_MSG:
+        return code, []
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code, []
+
+    body = list(tree.body)
+    start = 0
+    doc_end: int | None = None
+    if body and _is_docstring_node(body[0]):
+        doc_end = int(body[0].end_lineno or body[0].lineno)
+        start = 1
+
+    leading_future_end: int | None = None
+    idx = start
+    while idx < len(body) and _is_future_import_node(body[idx]):
+        leading_future_end = int(body[idx].end_lineno or body[idx].lineno)
+        idx += 1
+
+    misplaced: list[ast.ImportFrom] = []
+    saw_other = False
+    for node in body[start:]:
+        if _is_future_import_node(node):
+            if saw_other:
+                misplaced.append(node)
+            continue
+        saw_other = True
+    if not misplaced:
+        return code, []
+
+    lines = code.splitlines(keepends=True)
+    if not lines:
+        return code, []
+    newline = (
+        "\r\n" if any(line.endswith("\r\n") for line in lines) else "\n"
+    )
+
+    remove_idx: set[int] = set()
+    moved_lines: list[str] = []
+    moved_linenos: list[int] = []
+    for node in misplaced:
+        lineno = int(node.lineno)
+        end_lineno = int(node.end_lineno or lineno)
+        if end_lineno != lineno or lineno < 1 or lineno > len(lines):
+            return code, []
+        raw = lines[lineno - 1]
+        if ";" in raw:
+            return code, []
+        moved_lines.append(
+            raw if raw.endswith(("\n", "\r")) else raw + newline
+        )
+        remove_idx.add(lineno - 1)
+        moved_linenos.append(lineno)
+
+    if leading_future_end is not None:
+        insert_at = leading_future_end
+    elif doc_end is not None:
+        insert_at = doc_end
+    else:
+        insert_at = 0
+        for i, raw in enumerate(lines):
+            if i in remove_idx:
+                continue
+            stripped = raw.strip()
+            if stripped and not stripped.startswith("#"):
+                insert_at = i
+                break
+
+    kept = [raw for i, raw in enumerate(lines) if i not in remove_idx]
+    if insert_at > len(kept):
+        return code, []
+    rewritten = "".join(
+        kept[:insert_at] + moved_lines + kept[insert_at:]
+    )
+
+    if _syntax_error(rewritten, "<syntax-hoist>") is not None:
+        return code, []
+
+    def _non_future_lines(text: str) -> list[str] | None:
+        """Non-blank lines excluding every future-import node's line span.
+
+        Line spans come from the AST so non-canonical spacing is handled
+        consistently with the parser (P-386 review R-1).
+        """
+        try:
+            parsed = ast.parse(text)
+        except SyntaxError:
+            return None
+        future_lines: set[int] = set()
+        for node in ast.walk(parsed):
+            if _is_future_import_node(node):
+                start = int(getattr(node, "lineno", 0) or 0)
+                end = int(getattr(node, "end_lineno", start) or start)
+                future_lines.update(range(start, end + 1))
+        return [
+            line.strip()
+            for idx, line in enumerate(text.splitlines(), 1)
+            if idx not in future_lines and line.strip()
+        ]
+
+    original_lines = _non_future_lines(code)
+    rewritten_lines = _non_future_lines(rewritten)
+    if (
+        original_lines is None
+        or rewritten_lines is None
+        or original_lines != rewritten_lines
+    ):
+        return code, []
+
+    # Idempotence is structural: ``rewritten`` compiles, so a second call
+    # has no trigger and returns it unchanged (covered by tests; P-386 review
+    # R-3 removed the unreachable recursive re-check).
+    return rewritten, moved_linenos
+
+
 # ---------------------------------------------------------------------------
 # Data structures
 # ---------------------------------------------------------------------------
@@ -2276,32 +2442,142 @@ class CodeAgent:
             # P-268: ast.parse accepts a misplaced ``from __future__``; only
             # compile() rejects it.  Check at the module boundary so the stage
             # fails here instead of at the exit smoke gate hours later.
-            try:
-                compile(code, file_name, "exec")
-            except SyntaxError as exc:
-                message = (
-                    f"{file_name}: generated module does not compile "
-                    f"(line {exc.lineno}): {exc.msg}"
-                )
-                self._codegen_diag.setdefault("module_failures", []).append({
-                    "file": file_name,
-                    "reason": "syntax_error",
-                    "line": exc.lineno,
-                })
-                self._record_module_failure(
-                    file_name=file_name,
-                    reason="syntax_error",
-                    truncated=False,
-                    file_spec_str=file_spec_str,
-                    dep_code=dep_code,
-                    prompt_version=getattr(sp, "version", ""),
-                    model=str(getattr(resp, "model", "") or ""),
-                )
-                self._log_event(f"  ERROR: {message}")
-                logger.error("Stage 10 module generation failed: %s", message)
-                raise ModuleExtractionError(
-                    file_name=file_name, reason="syntax_error",
-                ) from exc
+            # P-386 (S-1/S-2): recover first — deterministic future hoist,
+            # then at most one feedback repair round — and only then fail.
+            _syntax_err = _syntax_error(code, file_name)
+            if _syntax_err is not None:
+                _syntax_line = int(_syntax_err.lineno or 0)
+                _syntax_msg = str(_syntax_err.msg or "")
+                if SYNTAX_HOIST_ENABLED:
+                    _hoisted, _moved = hoist_late_future_imports(code)
+                    if _moved and _syntax_error(_hoisted, file_name) is None:
+                        self._codegen_diag.setdefault(
+                            "syntax_hoist", [],
+                        ).append({
+                            "file": file_name,
+                            "moved_lines": _moved,
+                            "before_digest": hash_text(code),
+                            "after_digest": hash_text(_hoisted),
+                        })
+                        self._log_event(
+                            f"  {file_name}: hoisted misplaced future "
+                            "import(s) from line(s) "
+                            + ", ".join(str(n) for n in _moved)
+                        )
+                        code = _hoisted
+                        _syntax_err = None
+                if _syntax_err is not None and SYNTAX_REPAIR_ROUNDS > 0:
+                    for _repair_round in range(1, SYNTAX_REPAIR_ROUNDS + 1):
+                        _syntax_line = int(_syntax_err.lineno or 0)
+                        _syntax_msg = str(_syntax_err.msg or "")
+                        _repair_t0 = time.time()
+                        repair_user = sp.user + (
+                            "\n\nSYNTAX ERROR: The previous response failed to "
+                            f"compile as {file_name} at line {_syntax_line}: "
+                            f"{_syntax_msg}. Re-emit the COMPLETE file "
+                            f"\"{file_name}\" fixing only this syntax error. "
+                            "Keep every function, class, constant and behavior "
+                            "intact."
+                        )
+                        _repair_resp = self._chat(
+                            sp.system, repair_user, max_tokens=budget,
+                            **_extra_kwargs,
+                        )
+                        _repair_truncated = bool(
+                            getattr(_repair_resp, "truncated", False)
+                        )
+                        if _repair_truncated and budget < 32768:
+                            _repair_resp = self._chat(
+                                sp.system, repair_user, max_tokens=32768,
+                                **_extra_kwargs,
+                            )
+                            _repair_truncated = bool(
+                                getattr(_repair_resp, "truncated", False)
+                            )
+                        _code2 = self._extract_single_file_code(
+                            _repair_resp.content, file_name,
+                        )
+                        if not (_code2 and not _repair_truncated):
+                            continue
+                        _code2, _ = synthesize_constant_defaults(
+                            blueprint, file_name, _code2,
+                            missing_symbols(blueprint, file_name, _code2),
+                        )
+                        if (
+                            _syntax_error(_code2, file_name) is not None
+                            or file_contract_violations(
+                                blueprint, file_name, _code2,
+                            )
+                        ):
+                            continue
+                        code = _code2
+                        resp = _repair_resp
+                        _syntax_err = None
+                        self._codegen_diag.setdefault(
+                            "syntax_repairs", [],
+                        ).append({
+                            "file": file_name,
+                            "line": _syntax_line,
+                            "message": _syntax_msg,
+                            "repaired": True,
+                        })
+                        attempt_ledger.record(
+                            self._stage_dir,
+                            round_no=_repair_round,
+                            phase="syntax_repair",
+                            files=(file_name,),
+                            issues=(
+                                f"line {_syntax_line}: {_syntax_msg}",
+                            ),
+                            outcome="repaired",
+                        )
+                        self._journal_progress_step(
+                            "syntax_repair",
+                            variant=file_name,
+                            status="done",
+                            inputs_digest=hash_text(
+                                f"{file_name}:{_syntax_line}:"
+                                f"{_syntax_msg}"
+                            ),
+                            model=str(
+                                getattr(_repair_resp, "model", "") or ""
+                            ),
+                            elapsed_sec=time.time() - _repair_t0,
+                            prompt_version=getattr(sp, "version", ""),
+                        )
+                        self._log_event(
+                            f"  {file_name}: syntax error fixed after "
+                            f"{_repair_round} repair round(s)"
+                        )
+                        break
+                if _syntax_err is not None:
+                    message = (
+                        f"{file_name}: generated module does not compile "
+                        f"(line {_syntax_line}): {_syntax_msg}"
+                    )
+                    self._codegen_diag.setdefault(
+                        "module_failures", [],
+                    ).append({
+                        "file": file_name,
+                        "reason": "syntax_error",
+                        "line": _syntax_line,
+                    })
+                    self._record_module_failure(
+                        file_name=file_name,
+                        reason="syntax_error",
+                        truncated=False,
+                        file_spec_str=file_spec_str,
+                        dep_code=dep_code,
+                        prompt_version=getattr(sp, "version", ""),
+                        model=str(getattr(resp, "model", "") or ""),
+                    )
+                    self._log_event(f"  ERROR: {message}")
+                    logger.error(
+                        "Stage 10 module generation failed: %s", message,
+                    )
+                    raise ModuleExtractionError(
+                        file_name=file_name, reason="syntax_error",
+                    ) from _syntax_err
 
             generated_files[file_name] = code
             self._record_actual_module_size(file_name, code)

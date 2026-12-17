@@ -1310,7 +1310,11 @@ _DEFAULT_SUB_PROMPTS: dict[str, dict[str, Any]] = {
             "per-condition counts (n_true, n_pred, tp, fp, fn), the threshold "
             "actually used and its source, the score range / number of unique "
             "values, and any diagnostics (e.g. no predictions, degenerate "
-            "scores, unused config thresholds).\n\n"
+            "scores, unused config thresholds).\n"
+            "20. FUTURE IMPORTS: If you use \"from __future__ import ...\", "
+            "place it immediately after the module docstring (if any) and "
+            "before all other imports and statements. If you do not need "
+            "it, omit it.\n\n"
             "Output ONLY the Python code for `{file_name}` — no markdown fences, "
             "no explanations, just the code."
         ),
