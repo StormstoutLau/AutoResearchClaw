@@ -90,6 +90,10 @@ from researchclaw.pipeline.identifiability import (
     plan_conditions as _plan_conditions,
     write_identifiability_report as _write_identifiability_report,
 )
+from researchclaw.pipeline.eval_quality import (
+    load_stage_evaluation_report as _load_stage_evaluation_report,
+    write_evaluation_report as _write_evaluation_report,
+)
 from researchclaw.pipeline.stage10_repair_transaction import (
     NoProgressTracker,
     evaluate_round,
@@ -5401,10 +5405,13 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     # that is present *and* violated fails the stage, as ``unidentifiable``
     # (DATA): the delivery ships, the design stays unjudgeable.
     try:
+        _probe_truth = _probe_dataset_truth(_probe)
+    except Exception:  # noqa: BLE001 - truth extraction is best-effort
+        _probe_truth = {}
+    try:
         # P-381 (E-5): pass the dataset truth the probe actually observed so the
         # E-3 checks ("calibration contains a declared changepoint" / split
         # overlap against the real test_mask range) run at Stage 10 time.
-        _probe_truth = _probe_dataset_truth(_probe)
         _ident_changepoints = list(_probe_truth.get("changepoints") or ())
         _ident_eval_range = _probe_truth.get("test_mask")
         _ident = _evaluate_identifiability(
@@ -5450,6 +5457,23 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     else:
         _record_gate(stage_dir, "identifiability", "pass")
 
+    # P-382 (E-4): evaluation-quality report and degradation diagnostics
+    # (observe/warn only).  Always written; diagnostics never add a gate order
+    # or change an exit class (D-2 observation phase, DESIGN §3.4 / §10).
+    try:
+        _eval_quality_report = _load_stage_evaluation_report(
+            stage_dir, exp_dir, dict(files), load_blueprint(stage_dir),
+            probe_truth=_probe_truth,
+        )
+        _write_evaluation_report(stage_dir, _eval_quality_report)
+        artifacts.append("evaluation_report.json")
+        if _eval_quality_report.get("diagnostic_codes"):
+            logger.warning(
+                "Stage 10: evaluation quality diagnostics (warn only): %s",
+                ", ".join(_eval_quality_report["diagnostic_codes"]),
+            )
+    except Exception:  # noqa: BLE001 - diagnostics must not kill the stage
+        logger.warning("Stage 10: evaluation report failed", exc_info=True)
 
     # P-256 (R-253c): post-write content check; failures are recorded as
     # ``grant_denied`` (write_grant.json + grant_denied.jsonl) and do not
