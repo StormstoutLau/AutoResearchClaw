@@ -267,6 +267,7 @@ class TestDiagnosticsAndRepairCompile:
             "message": "invalid syntax",
             "repair_attempted": False,
             "hoisted": False,
+            "failure_class": "syntax_error",
         }]
         diag = json.loads(
             (tmp_path / "codegen_diag.json").read_text(encoding="utf-8"),

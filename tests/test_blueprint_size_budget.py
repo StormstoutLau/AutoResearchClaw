@@ -174,7 +174,7 @@ class TestSplitRepair:
             {"file": "models.py", "est_lines": 600},
         ]
         steps = [s for s in load_steps(tmp_path) if s["step_id"] == "blueprint"]
-        assert [s["variant"] for s in steps] == ["first", "size_split"]
+        assert [s["variant"] for s in steps] == ["first", "size_split", "final"]
         assert _names(load_blueprint(tmp_path)) == _names(blueprint)
         assert "models_core.py" in arch
         size = json.loads(
@@ -193,7 +193,7 @@ class TestSplitRepair:
         assert agent._codegen_diag["blueprint_size_split"] == "failed"
         assert _names(load_blueprint(tmp_path)) == ["config.py", "models.py"]
         steps = [s for s in load_steps(tmp_path) if s["step_id"] == "blueprint"]
-        assert [s["variant"] for s in steps] == ["first"]
+        assert [s["variant"] for s in steps] == ["first", "final"]
 
     def test_still_oversized_split_keeps_the_original(
         self, tmp_path: Path,
