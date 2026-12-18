@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-generation-resume-gates-CHECKLIST
 type: design
-version: 1.2
+version: 1.3
 status: accepted
 date: 2026-12-18
 depends: [arc-stage10-generation-resume-gates-IMPLEMENTATION]
@@ -12,13 +12,13 @@ upstream: arc-stage10-generation-resume-gates-IMPLEMENTATION
 
 > **Feature**: arc-stage10-generation-resume-gates（P-388 设计 → P-389 T1 实施）
 > **创建日期**: 2026-12-18
-> **状态**: accepted（P-389 已实施 S-1..S-5 并完成 Step 9 TDD 与 Step 10 ADD 审查验收（0 P1）；C-31 C 站现场验证待做，见 O-6）
-> **修订**: v1.1（2026-12-18，P-389 实施回填：C-1..C-30 实测状态/证据、R-D8..R-D12、§7 实测记录）；v1.2（2026-12-18，Step 10 ADD 审计与取证矩阵：§8 审计记录、F-1..F-6 发现与处置、R-D13..R-D16、O-7、§8.5 异构第二会话复核）
+> **状态**: accepted（P-389 已实施 S-1..S-5 并完成 Step 9 TDD、Step 10 ADD 审查验收（0 P1）与 C-31 C 站现场验证；C-1..C-31 全部通过）
+> **修订**: v1.1（2026-12-18，P-389 实施回填：C-1..C-30 实测状态/证据、R-D8..R-D12、§7 实测记录）；v1.2（2026-12-18，Step 10 ADD 审计与取证矩阵：§8 审计记录、F-1..F-6 发现与处置、R-D13..R-D16、O-7、§8.5 异构第二会话复核）；v1.3（2026-12-18，C-31 C 站现场验证回填：C-31 通过、§9 现场读数与 p387 基线对比、O-1/O-6/O-7 收口）
 > **Spec 步骤**: Step 7（验收清单）→ Step 8（一致性 Review）→ Step 9（TDD）→ Step 10（审查验收）
 > **基于设计**: [DESIGN.md](./DESIGN.md) §3-§4、§6-§9
 > **基于实施**: [IMPLEMENTATION.md](./IMPLEMENTATION.md) §2-§7、§9
 
-> **状态约定**：v1.0 在编码前建立，未预填 ✅；v1.1 按 P-389 实测证据回填（Step 9 红→绿与回归读数见 §7），C-31 因需 C 站部署保持待现场验证。
+> **状态约定**：v1.0 在编码前建立，未预填 ✅；v1.1 按 P-389 实测证据回填（Step 9 红→绿与回归读数见 §7）；v1.3 回填 C-31 C 站现场验证（§9）。
 
 ---
 
@@ -83,7 +83,7 @@ upstream: arc-stage10-generation-resume-gates-IMPLEMENTATION
 | C-28 | 低效排除表非空且逐项有措施 | IMPLEMENTATION §7 | §7 至少 8 项措施与签名实现对应；无未排除的明显低效 | 文档比对 | ✅ Step 8 已复核（§7 共 8 项，实现与签名对应） |
 | C-29 | TDD 红→绿记录与相关回归读数 | Step 9 编码完成 | 新测试先红后绿；相关回归（Stage 10/limits/step_journal/blueprint/repair/probe 等）全通过；全量测试结果记录 | pytest 读数（见 §7） | ✅ 通过（红 collection ImportError → 绿 25 passed；相关回归 277+229 passed；全量见 §7） |
 | C-30 | 四文档/session/PROGRESS/派生视图与门禁收口 | 实施与验收完成 | CHECKLIST/IMPLEMENTATION 实测读数回填；PROGRESS P-389 行；P-389 session 5/5；P-388/P-389 session digest 重绑；dc/step-gate/verify-anchor/step_enforce/console/repo-stats/private-config 全绿 | 门禁读数（见 §7） | ✅ 通过（§7 门禁链读数） |
-| C-31 | C 站现场验证（P-C） | 实施完成并部署新 commit | 记录 `codegen_diag.json`（resume/ladder/phase_timings/file_sizes）、蓝图/模块复用命中、截断升级次数、S-2 observe 读数；与 p387 基线对比 | 现场产物摘要（待填） | 待现场验证（需部署新提交到 C 站重跑 Stage 10；`FILE_SMOKE_GATE` 保持 observe） |
+| C-31 | C 站现场验证（P-C） | 实施完成并部署新 commit | 记录 `codegen_diag.json`（resume/ladder/phase_timings/file_sizes）、蓝图/模块复用命中、截断升级次数、S-2 observe 读数；与 p387 基线对比 | §9 现场读数：schema v2 全键在位；Stage 10 5462.2 s vs p387 11896.0 s（-54.1%）；phase1 1331.7 s / phase2 1233.8 s；截断重试 2 vs 9；blueprint final 摘要==磁盘 canonical（sha256:40ba9196…）；5/5 smoke pass（≤0.13 s）；同目录直接重入 blueprint hit digest_match（0.016 s）+ 4/5 模块 hit（1–3 ms，main.py 摘要失配未复用） | ✅ 通过（2026-12-18，commit `73450bc` 部署 `~/arc-p389-src`，run `~/arc-runs/p389-onsite-stage10`；exit_class=probe_contract 与 p387 同因模型生成质量，非本批回归） |
 
 ## 3. 与 DESIGN 的偏差登记（P-389 已回填）
 
@@ -110,13 +110,13 @@ upstream: arc-stage10-generation-resume-gates-IMPLEMENTATION
 
 | # | 事项 | 处置 |
 |---|---|---|
-| O-1 | 本地实现/测试已完成；C 站现场读数未取 | C-1..C-30 已按 P-389 实测回填；C-31 待部署后验证，禁止预填现场结论 |
+| O-1 | 本地实现/测试与 C 站现场读数均已完成 | C-1..C-31 全部通过；C-31 现场读数见 §9，无预填结论 |
 | O-2 | attempt journal 连续性已实测：共享 `stage-10/steps.jsonl`，attempt 记录隔离在 `attempts/stage-10/` | 无需汇聚/复制；见 DESIGN §9.2 V-6 与 `test_stage_attempt_journal_continuity_fixture` |
 | O-3 | `FILE_SMOKE_GATE="enforce"` 误报率/耗时未现场测量 | 默认保持 `observe`；C 站收集 `file_smoke` 读数后再评估 enforce；误报/超时可退回 observe/off |
 | O-4 | 外部库缺失分类依赖 `ModuleNotFoundError` 名称判断 | 已用生成模块缺失/外部库缺失/符号缺失/超时 4 类 fixture 验证；未知错误保守 `fail`（enforce）或 observe `deferred` 并留明细 |
 | O-5 | 旧 `codegen_diag.json` 读者只认识 schema 1 | schema 2 仅新增键；既有 syntax 键语义保留；旧 run 无文件保持兼容 |
-| O-6 | C 站现场验证待实施后执行（C-31） | 部署新提交重跑 Stage 10；记录 `codegen_diag.json`（resume/ladder/phase_timings/file_sizes/file_smoke）并与 p387 基线对比 |
-| O-7 | S-2 smoke 导入会执行生成模块顶层代码（不含 `__main__`），在 `agent_sandbox` 临时目录隔离运行；observe 默认不改阶段结果 | 借助 C-31 `file_smoke` 读数评估顶层副作用/耗时；必要时切 `off` 或调整 `FILE_SMOKE_TIMEOUT_SEC` |
+| O-6 | C 站现场验证已执行（2026-12-18，C-31，见 §9） | commit `73450bc` 部署 `~/arc-p389-src`；run `~/arc-runs/p389-onsite-stage10` 首轮 + 同目录直接重入复核；读数与 p387 基线对比见 §9 |
+| O-7 | S-2 smoke 导入会执行生成模块顶层代码（不含 `__main__`），在 `agent_sandbox` 临时目录隔离运行；observe 默认不改阶段结果 | C-31 读数：5/5 pass（0.048–0.127 s），无 module_failures；本轮保持 `observe`，后续批可基于更多现场数据评估 `enforce` |
 
 ## 5. 回退确认
 
@@ -226,17 +226,51 @@ upstream: arc-stage10-generation-resume-gates-IMPLEMENTATION
 | 静态读码（E3 @基线 `07a955d` + 工作区改动） | S-1..S-5 落点、F-1..F-6 位置、`output_ladder`/`should_skip` 未改 | ✅ 位置见 §8.2 与 DESIGN §9.1；`limits.py` L161-177 `output_ladder` 与改动前一致 |
 | 盲区扫描（E4，扫描范围：DESIGN §3.1-§3.5 全部条目 × 实现符号 × `codegen_diag`/`module_failures.jsonl` 字段） | 全部审计项 | **发现 6 项**（F-1..F-6；扫描范围如上，不作无遗漏主张；残余已登记偏差 V-8..V-11） |
 | 门禁链（E1） | C-25/C-30 | ✅ 见 §8.4 终态读数 |
-| C-31 C 站现场验证 | C-31 | ✗ 未覆盖（需部署新提交重跑 Stage 10；E5 推测禁止入结论） |
+| C-31 C 站现场验证 | C-31 | ✅ 通过（2026-12-18，commit `73450bc` 部署 `~/arc-p389-src`；首轮 + 同目录直接重入复核读数见 §9） |
 
 ### 8.4 门禁终态读数（Step 10 收口）
 
 - `python scripts/spec/grandfather_gate.py` → `grandfathered=0 expired=0 violations=0`（exit 0）。
 - `python scripts/spec/step_enforce.py` → `mode=batch pid=P-388,P-389 sessions=specwf-p388-generation-resume-gates,specwf-p389-generation-resume-gates`；`digest_bound=2`（exit 0）。
 - `python scripts/spec/step_enforce.py --base main docs/PROGRESS.md spec/arc-stage10-generation-resume-gates/DESIGN.md` → `mode=batch pid=P-384..P-389`；`digest_bound=6`（exit 0）。
-- `python tools/spec_runner/spec_runner.py step-gate --session specwf-p388-generation-resume-gates --expect research design implement verify finalize` → `决策链一致 pass → exit 0`（seq6/8/10/12 受控回边受理）；P-389 同命令 → `决策链一致 pass → exit 0`（seq6 受控回边受理）。
-- `python tools/spec_runner/spec_runner.py verify-anchor --session specwf-p388-generation-resume-gates` → `锚点 26 真实 / 0 硬性 / 0 软性`；P-389 → `锚点 14 真实 / 0 硬性 / 0 软性`（均 exit 0）。
+- `python tools/spec_runner/spec_runner.py step-gate --session specwf-p388-generation-resume-gates --expect research design implement verify finalize` → `决策链一致 pass → exit 0`（seq6/8/10/12/14 受控回边受理）；P-389 同命令 → `决策链一致 pass → exit 0`（seq6/8 受控回边受理）。
+- `python tools/spec_runner/spec_runner.py verify-anchor --session specwf-p388-generation-resume-gates` → `锚点 30 真实 / 0 硬性 / 0 软性`；P-389 → `锚点 18 真实 / 0 硬性 / 0 软性`（均 exit 0）。
 - `python scripts/spec/console_gen.py --check` → `CONSOLE.md 与源一致`；`python scripts/spec/repo_stats.py --check` → `一致（代码文件=428, 代码行=136945, 测试文件=320, 测试行=82394, P 批次=384）`。
 - `python scripts/private_config_check.py` → exit 0；`python scripts/spec/ci_coverage_check.py` → `覆盖闭合：L=315，R=0，C=315`；`python scripts/spec/blackbox_check.py` → `module=ok(0.3s) console=skip`；`python scripts/code_agent_wiring_check.py` → `PASS (providers=claude_code,codex,llm)`。
+
+## 9. C-31 C 站现场验证记录（2026-12-18）
+
+> 环境：C 站 `<C-STATION-HOST>`；部署树 `~/arc-p389-src`（commit `73450bc` 的 `git archive` 包）；run `~/arc-runs/p389-onsite-stage10`（复制自 p387 基线 run 并清空 `stage-10`、`attempts/stage-10`；stage-01..09 与 p387 同源）；`~/arc-venv/bin/python3`；`FILE_SMOKE_GATE="observe"`（默认）。日志 `p389-stage10.log`（首轮）与 `p389-direct-resume.log`（重入复核）。
+
+### 9.1 首轮现场读数（`stage-10/codegen_diag.json` schema v2）
+
+| 指标 | P-387 基线（`p387-onsite-stage10`） | P-389 现场（`p389-onsite-stage10`） | 变化 / 结论 |
+|---|---|---|---|
+| Stage 10 总耗时 | 11896.0 s（21:05:12→00:22:54） | 5462.2 s（10:55:20→12:25:47） | **-54.1%** |
+| Phase 1（blueprint） | ~1856 s（21:05:12→21:36:08） | **1331.692 s**（`phase_timings.phase1_sec`） | -28.3% |
+| Phase 2（逐文件生成） | ~4388 s（21:36:08→22:49:16） | **1233.817 s**（`phase_timings.phase2_sec`） | -71.9%（5 文件 vs 6 文件） |
+| `phase_timings.per_file` | 无（无 diag） | config 29.258 / data 118.406 / models 462.368 / monitors 233.728 / main 390.051 s | 新增诊断 |
+| blueprint ladder | 8192→32768→65536（日志 2 次重试；后 compact+segmented） | start=32768（floor），rungs [32768,65536]，truncated_count=1，calls=2，elapsed=1092.411 s；compact 采纳，5 文件 | 起步提升到 floor，重试 -1 |
+| codegen ladder / sticky | 日志 7 次 codegen 截断重试（data 1/models 2/training 1/evaluate 1/main 2） | 6 条历史：config 8192、data 8192、models 8192→32768（truncated_count=1/calls=2）、monitors **32768**（sticky）、main **32768**（sticky） | 截断重试 2 vs 9（含 blueprint）；sticky 运行内生效 |
+| blueprint final 摘要 | `retry` 行摘要 `d330a…` ≠ 磁盘 canonical `a9c99…`（失配） | `final` 行摘要 == 磁盘 `sha256:40ba91969bfaca15f55df7b83314afc9b06902bac791276f462dc2ebe1eec28d`（True；`architecture_spec.json` twin 存在） | **S-1 修复现场验证通过** |
+| `codegen_diag.json` | 无 | 存在，`schema_version=2`；含 `phase_timings`/`ladder_history`/`resume`/`file_sizes`/`file_smoke`（本次无 `module_failures`/`syntax_*`） | **S-5 现场验证通过** |
+| `file_sizes` / `blueprint_size.json` | 仅 planned 6 文件 | 5 文件均合并 `est_lines` + `actual_lines` + `est_tokens`（config 57/620、data 93/769、models 196/2194、monitors 378/3871、main 144/2554） | 实际规模可诊断 |
+| `file_smoke`（observe） | 无 | 5/5 pass，elapsed 0.048 / 0.100 / 0.127 / 0.103 / 0.060 s；`module_failures.jsonl` 不存在 | **S-2 现场验证通过**（无顶层副作用异常） |
+| Stage 10 结果 | `failed` / `exit_class=probe_contract`（monitor 契约） | `failed` / `exit_class=probe_contract`（monitors 未暴露 score/fit 契约） | 同因模型生成质量（blueprint 声明 5 个 monitor 类均缺 score/fit），**非 P-389 回归** |
+
+### 9.2 重入复用现场复核（S-1 / S-4）
+
+- 管道重跑 `--from-stage CODE_GENERATION` 会先把旧 `stage-10` 快照为 `stage-10_v1` 并重建空 `stage-10`，因此 runner 重跑不会触发 journal 复用（`resume.blueprint.reason=no_journal`，符合预期；原始首轮产物已备份 `stage-10.firstrun`）。
+- 为验证断点复用，基于首轮 `stage-10.firstrun` 直接调用 `researchclaw.pipeline.stage_impls._code_generation._execute_code_generation`（绕过 runner 快照，同 config/run_dir）；结果落盘 `stage-10.direct-resume.codegen_diag.json`：
+  - `resume.blueprint = {"hit": true, "reason": "digest_match"}`；`phase_timings.phase1_sec = 0.016` s（**零 LLM 调用**）。
+  - `resume.files`：config.py / data.py / models.py / monitors.py 均 `hit=true, reason=digest_match`，`per_file` 各 0.001–0.003 s；`ladder_history=[]`（无新生成调用）。
+  - main.py：journal 摘要 `sha256:fdf5d399877…` ≠ 磁盘 `sha256:be942eb2577…`（首轮 entrypoint 后置修复重写），未复用（摘要守卫生效，重新进入生成）；复核进程在 main.py 重新生成期间停止，未覆盖首轮 `stage-10` 产物（已恢复）。
+- 首轮 `resume` 为 `blueprint: no_journal`、5 文件 `no_done`（全新 run），符合预期。
+
+### 9.3 结论
+
+- C-31 通过：S-1 最终入账/断点复用、S-2 observe smoke、S-3 能力感知起步 + sticky、S-4 失败隔离/摘要守卫、S-5 schema v2 诊断均在 C 站现场产出真实读数并与设计一致；Stage 10 总耗时较 p387 基线下降 54.1%，截断重试 9→2。
+- 遗留观察：`FILE_SMOKE_GATE` 维持 `observe`（O-7）；`phase25_sec`/`repair_sec` 仍未写（V-11/R-D16）；C 站 Stage 10 最终仍因模型生成的 monitor 契约缺失在 probe 阶段失败（与 p387 同类问题，非本批范围）。
 
 ### 8.5 异构第二会话复核（2026-12-18，RULE-5）
 

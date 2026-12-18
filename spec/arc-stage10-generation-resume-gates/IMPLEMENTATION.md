@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-generation-resume-gates-IMPLEMENTATION
 type: design
-version: 1.2
+version: 1.3
 status: verified
 date: 2026-12-18
 depends: [arc-stage10-generation-resume-gates-DESIGN, arc-stage10-generation-resume-gates-RESEARCH]
@@ -12,9 +12,9 @@ upstream: arc-stage10-generation-resume-gates-DESIGN
 
 > **Feature**: arc-stage10-generation-resume-gates（P-388 设计 → P-389 T1 实施）
 > **创建日期**: 2026-12-18
-> **状态**: verified（P-389 已按 §4 实现并完成 Step 9 红→绿与 Step 10 ADD 审查验收（0 P1）；C 站现场验证待做）
-> **修订**: v1.1（2026-12-18，P-389 实施：新增 §9 实施记录、偏差登记与红→绿/回归读数）；v1.2（2026-12-18，Step 10 ADD 审计：新增 V-8..V-11、F-1/F-6 修复与复审读数）
-> **Spec 步骤**: Step 5-6 / Step 9（实施计划与 TDD 实现）；Step 10 审查验收已完成（见 CHECKLIST §8），C-31 现场验证待做
+> **状态**: verified（P-389 已按 §4 实现并完成 Step 9 红→绿、Step 10 ADD 审查验收（0 P1）与 C-31 C 站现场验证）
+> **修订**: v1.1（2026-12-18，P-389 实施：新增 §9 实施记录、偏差登记与红→绿/回归读数）；v1.2（2026-12-18，Step 10 ADD 审计：新增 V-8..V-11、F-1/F-6 修复与复审读数）；v1.3（2026-12-18，C-31 C 站现场验证读数）
+> **Spec 步骤**: Step 5-6 / Step 9（实施计划与 TDD 实现）；Step 10 审查验收与 C-31 现场验证均已完成（见 CHECKLIST §8/§9）
 > **基于设计**: [DESIGN.md](./DESIGN.md) §3-§4、§9（v1.2）
 > **基于调研**: [RESEARCH.md](./RESEARCH.md) §3-§4
 
@@ -299,9 +299,10 @@ Step 10 ADD 审计补充：V-8（S-4 每文件汇总以 `module_failures[].failu
 | boundary coverage | `python -m pytest tests/test_boundary_coverage.py -q` | **17 passed**（7.92 s；`S-067` 登记后） |
 | 全量测试 | `python -m pytest -q` | **5463 passed, 6 failed, 111 skipped**（258.23 s）；6 项均为本机既有环境失败（`test_hitl_advanced` WinError 193、4×`test_memory_system` Keras 3/tf-keras、`test_sentinel_script_is_valid_bash` Git Bash 路径转义），与本批无关 |
 | Step 10 ADD 修复（F-1/F-6） | `python -m pytest tests/test_p388_generation_resume_gates.py -q` | 红 **2 failed / 24 passed**（3.33 s）→ 绿 **26 passed**（3.12 s）；13 文件回归 **176 passed**（18.35 s） |
+| **C-31 C 站现场验证** | `~/arc-runs/p389-onsite-stage10` 首轮 + 同目录直接重入 | Stage 10 **5462.2 s vs p387 11896.0 s（-54.1%）**；blueprint `final` 摘要==磁盘 canonical；`file_smoke` 5/5 pass；重入 blueprint hit（0.016 s）+ 4/5 模块 hit（1–3 ms，main.py 失配未复用）；详见 CHECKLIST §9 |
 
 ### 9.4 未覆盖与回退
 
-- **未做（C-31）**：C 站部署新提交重跑 Stage 10，采集 `codegen_diag.json`（resume/ladder/phase_timings/file_sizes/file_smoke）与 p387 基线对比；`FILE_SMOKE_GATE` 默认 `observe`，enforce 待现场评估；`phase25_sec`/`repair_sec` 本轮无既有收口点位，未写入。
+- **C-31 C 站现场验证（2026-12-18，已完成）**：commit `73450bc` 部署 `~/arc-p389-src`；run `~/arc-runs/p389-onsite-stage10` 首轮 `codegen_diag.json`（schema v2）与 p387 基线对比 + 同目录直接重入复核；读数见 CHECKLIST §9。`FILE_SMOKE_GATE` 保持 `observe`，enforce 待后续现场数据评估；`phase25_sec`/`repair_sec` 仍无既有收口点位未写入。
 - **Step 10 审查验收（2026-12-18）**：ADD 四阶段 + 取证矩阵见 CHECKLIST §8；P1=0；F-1/F-6 已修复并复审；F-2..F-5 登记为 V-8..V-11。
 - **回退**：按 DESIGN §9.4/§8.2；各常量开关可独立关闭，删除新增 helper/诊断键并恢复旧 `_write_codegen_diag_summary`/`_write_canonical_blueprint` 调用即回 P-387 行为。

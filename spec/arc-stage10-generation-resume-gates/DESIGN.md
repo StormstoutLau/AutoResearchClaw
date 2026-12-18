@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-generation-resume-gates-DESIGN
 type: design
-version: 1.3
+version: 1.4
 status: draft
 date: 2026-12-17
 depends: [arc-stage10-generation-resume-gates-RESEARCH]
@@ -12,8 +12,8 @@ upstream: arc-stage10-generation-resume-gates-RESEARCH
 
 > **Feature**: arc-stage10-generation-resume-gates（P-388 立项批，T3 / Layer-0；P-389 实施 T1 S-1..S-5）
 > **创建日期**: 2026-12-17
-> **状态**: draft（P-388 立项批设计定稿；P-389 已实施 S-1..S-5 并完成 Step 10 ADD 审查验收（0 P1）见 §9；C 站现场验证待做；实施文档见 [IMPLEMENTATION.md](./IMPLEMENTATION.md)，验收清单见 [CHECKLIST.md](./CHECKLIST.md)）
-> **修订**: v1.1（2026-12-18，Step 5 实施文档对齐：`step_journal.last_done` 需精确 `variant`，S-1 改为本地 helper 反向扫描 `step_id=="blueprint"` 的最新 done 行，兼容 `first/retry/final`）；v1.2（2026-12-18，P-389 实施 S-1..S-5：新增 §9 实施记录、偏差与实测读数）；v1.3（2026-12-18，Step 10 ADD 审计：补 V-8..V-11、F-1/F-6 修复与复审读数）
+> **状态**: draft（P-388 立项批设计定稿；P-389 已实施 S-1..S-5 并完成 Step 10 ADD 审查验收（0 P1）与 C-31 C 站现场验证见 §9；实施文档见 [IMPLEMENTATION.md](./IMPLEMENTATION.md)，验收清单见 [CHECKLIST.md](./CHECKLIST.md)）
+> **修订**: v1.1（2026-12-18，Step 5 实施文档对齐：`step_journal.last_done` 需精确 `variant`，S-1 改为本地 helper 反向扫描 `step_id=="blueprint"` 的最新 done 行，兼容 `first/retry/final`）；v1.2（2026-12-18，P-389 实施 S-1..S-5：新增 §9 实施记录、偏差与实测读数）；v1.3（2026-12-18，Step 10 ADD 审计：补 V-8..V-11、F-1/F-6 修复与复审读数）；v1.4（2026-12-18，C-31 C 站现场验证：补现场读数与 p387 对比）
 > **Spec 步骤**: Step 3-4（设计）；Step 9-10（P-389 实施与验收）
 > **基于调研**: [RESEARCH.md](./RESEARCH.md)
 
@@ -299,9 +299,10 @@ CODEGEN_DIAG_KEYS = (
 | boundary | `python -m pytest tests/test_boundary_coverage.py -q` | **17 passed**（7.92 s；`S-067` 登记 `CodeAgent._file_smoke_check#1` 后双向一致） |
 | 全量测试 | `python -m pytest -q` | **5463 passed, 6 failed, 111 skipped**（258.23 s）；6 项均为本机既有环境失败（`test_hitl_advanced` WinError 193、4×`test_memory_system` Keras 3/tf-keras、`test_sentinel_script_is_valid_bash` Git Bash 路径转义），与本批无关 |
 | Step 10 ADD 修复（F-1 repair ladder 历史 + F-6 smoke JSONL `failure_class`） | `python -m pytest tests/test_p388_generation_resume_gates.py -q` | **红 2 failed/24 passed**（3.33 s）→ **绿 26 passed**（3.12 s）；13 文件相关回归 **176 passed**（18.35 s）；P1=0，F-2..F-5 登记 V-8..V-11 |
+| **C-31 C 站现场验证**（commit `73450bc` 部署 `~/arc-p389-src`，run `~/arc-runs/p389-onsite-stage10`） | 首轮 `p389-stage10.log` + `codegen_diag.json`；同目录直接重入 `stage-10.direct-resume.codegen_diag.json` | Stage 10 **5462.2 s vs p387 11896.0 s（-54.1%）**；phase1 1331.692 s / phase2 1233.817 s；截断重试 **2 vs 9**（blueprint start=32768，models 8192→32768，monitors/main sticky 32768）；blueprint `final` 摘要==磁盘 canonical（`sha256:40ba9196…`，p387 为失配）；`file_smoke` 5/5 pass（0.048–0.127 s）；重入 blueprint hit `digest_match`（0.016 s）+ 4/5 模块 hit（1–3 ms，main.py 摘要失配未复用）；详见 CHECKLIST §9 |
 
 ### 9.4 未实施与回退
 
-- **未做（C-31）**：C 站部署新提交重跑 Stage 10，采集 `codegen_diag.json`（resume/ladder/phase_timings/file_sizes/file_smoke）与 p387 基线对比；`FILE_SMOKE_GATE` 保持默认 `observe`，enforce 待现场观察数据评估。
+- **C-31 C 站现场验证（2026-12-18，已完成）**：commit `73450bc` 部署 `~/arc-p389-src`，run `~/arc-runs/p389-onsite-stage10` 首轮采集 `codegen_diag.json`（schema v2：resume/ladder/phase_timings/file_sizes/file_smoke）并与 p387 基线对比，另做同目录直接重入复核；读数见 CHECKLIST §9。`FILE_SMOKE_GATE` 保持默认 `observe`，enforce 待后续现场数据评估；Stage 10 最终仍因模型生成的 monitor 契约缺失以 `probe_contract` 失败（与 p387 同类，非本批回归）。
 - **Step 10 审查验收（2026-12-18）**：ADD 四阶段审计 + 取证矩阵见 CHECKLIST §8；P1=0；F-1（repair 未记 `ladder_history`）与 F-6（smoke JSONL 缺 `failure_class`）已修复并复审；F-2..F-5 登记为 V-8..V-11 / R-D13..R-D16。
 - **回退**：`BLUEPRINT_RESUME_ENABLED=False` 关闭 S-1；`FILE_SMOKE_GATE="off"` 关闭 S-2；`LADDER_START_POLICY_ENABLED=False` 关闭 S-3；`resume_from_journal=False` 关闭 S-1/S-4 复用；删除 S-5 新增键并恢复 `if not payload: return` 回到 P-387 诊断行为；无配置/schema/门禁/退出码变化。
