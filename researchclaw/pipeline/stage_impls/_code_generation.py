@@ -38,6 +38,7 @@ from researchclaw.pipeline.codegen_evidence import (
     write_evidence_report,
 )
 from researchclaw.pipeline.metric_contract import plan_metric
+from researchclaw.pipeline.contract_registry import is_data_entry_name
 from researchclaw.pipeline.repair_trace import (
     digest as _repair_digest,
     record as _record_repair_trace,
@@ -75,6 +76,7 @@ from researchclaw.pipeline.entrypoint_contract import (
 from researchclaw.pipeline.integration_probe import (
     check_entry_completeness,
     dataset_truth as _probe_dataset_truth,
+    monitor_contract_issue_text as _monitor_contract_issue_text,
     repair_issues_for_target as _probe_repair_issues_for_target,
     run_probe,
     write_probe_diagnostics,
@@ -198,6 +200,75 @@ PROBE_REPAIR_ROUNDS = 3
 # direct-write probe repair path (DESIGN §3.3 rollback switch).
 PROBE_CANDIDATE_PREFLIGHT = True
 PROBE_CANDIDATE_TIMEOUT_SEC = 180
+# P-393 (S-3): rollback switch for probe-repair continuation/compile rejection
+# trace + in-budget retry and data-entry symbol targeting.
+PROBE_REPAIR_RESILIENCE_ENABLED = True
+
+# P-395 (P-394 DESIGN S-2): when a project-level deep-repair reply is rejected
+# by P-375 (truncated) or yields no valid file, do not stop the round: repair
+# at most this many known files one at a time, entry-completeness issues
+# first.  False restores the P-375-era immediate ``break`` (no extra call and
+# no deep_repair_targeted trace).
+PROJECT_REPAIR_FALLBACK_ENABLED = True
+PROJECT_REPAIR_TARGETED_MAX_FILES = 2
+_ISSUE_FILE_RE = re.compile(r"([A-Za-z0-9_]+\.py)")
+
+
+def _probe_repair_reject_trace(
+    stage_dir: Path,
+    *,
+    target: str,
+    round_no: int,
+    reason: str,
+    error: str,
+    continuation_used: bool = False,
+) -> None:
+    """P-393 (S-3): record a candidate rejected before preflight."""
+    _record_repair_trace(
+        stage_dir,
+        phase="probe_candidate_rejected",
+        file=target,
+        attempt=round_no,
+        max_attempts=PROBE_REPAIR_ROUNDS,
+        reason=reason,
+        error_summary=str(error),
+        rejected=[target],
+        extra={
+            "round": round_no,
+            "target": target,
+            "continuation_used": bool(continuation_used),
+        },
+    )
+
+
+def _probe_should_retry_after_rejections(
+    repaired: int,
+    retryable_rejections: int,
+    rounds_done: int,
+    max_rounds: int = PROBE_REPAIR_ROUNDS,
+) -> bool:
+    """P-393 (S-3): only preflight-unreachable invalid candidates are retried."""
+    if repaired:
+        return True
+    if not PROBE_REPAIR_RESILIENCE_ENABLED:
+        return False
+    return retryable_rejections > 0 and rounds_done < max_rounds
+
+
+def _probe_data_entry_symbols(source: str) -> list[str]:
+    """P-393 (S-3): top-level data entry functions for symbol-level repair."""
+    try:
+        tree = ast.parse(str(source or ""))
+    except SyntaxError:
+        return []
+    names: list[str] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if is_data_entry_name(node.name) and node.name not in names:
+                names.append(node.name)
+    if "get_dataset" in names:
+        return ["get_dataset"] + [name for name in names if name != "get_dataset"]
+    return names
 
 
 def _probe_issues_with_alignment(issues: str, hard_codes: list[str]) -> str:
@@ -206,6 +277,23 @@ def _probe_issues_with_alignment(issues: str, hard_codes: list[str]) -> str:
     if not codes:
         return issues
     return f"{issues}\nAlignment hard failures: " + ", ".join(codes[:6])
+
+
+def _alignment_contract_guidance(alignment_report: Any) -> str:
+    """P-391 (S-3): targeted monitor contract guidance for alignment regen.
+
+    p389 spent ~25 minutes on a generic regen prompted only by
+    ``core_monitor_missing``; the regenerated files still had no monitor
+    hooks.  Append the concrete contract checklist when the hard failure is
+    monitor-related; other hard failures keep the previous prompt unchanged.
+    """
+    failures = getattr(alignment_report, "hard_failures", None) or []
+    for item in failures:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("code") or "") == "core_monitor_missing":
+            return _monitor_contract_issue_text()
+    return ""
 
 
 def _preflight_probe_candidate(
@@ -511,7 +599,11 @@ def _repair_reply_is_truncated(resp: Any) -> bool:
 
 
 def _extract_mergeable_repair_files(
-    content: str, known_files: set[str], resp: Any,
+    content: str,
+    known_files: set[str],
+    resp: Any,
+    *,
+    promote_main: bool = True,
 ) -> dict[str, str]:
     """P-375: reject a still-truncated repair reply as a whole before merging.
 
@@ -529,7 +621,293 @@ def _extract_mergeable_repair_files(
             "reply instead of merging partial files",
         )
         return {}
-    return _extract_valid_repair_files(content, known_files)
+    return _extract_valid_repair_files(
+        content, known_files, promote_main=promote_main,
+    )
+
+
+def _is_entry_completeness_issue_text(issue: str) -> bool:
+    """P-395 S-2: identify P-262 entry-completeness issue text."""
+    low = str(issue).lower()
+    return (
+        "has no return" in low
+        or "data entry" in low
+        or "data_entry" in low
+        or "incomplete generated entry" in low
+    )
+
+
+def _deep_repair_target_files(
+    issues: list[str], files: dict[str, str],
+) -> list[str]:
+    """P-395 S-2: resolve known target files from deep-repair issues.
+
+    Entry-completeness files come first (C-17's fatal ``data.py`` issue must
+    not be hidden behind copy-paste/quality issues), then remaining files in
+    issue order.  Deduplicated, known non-empty ``.py`` files only, capped by
+    ``PROJECT_REPAIR_TARGETED_MAX_FILES``.
+    """
+    known = [
+        name for name, code in files.items()
+        if isinstance(name, str)
+        and name.endswith(".py")
+        and str(code or "").strip()
+    ]
+    entry_targets: list[str] = []
+    other_targets: list[str] = []
+    for issue in issues or []:
+        text = str(issue)
+        matched: list[str] = []
+        for name in _ISSUE_FILE_RE.findall(text):
+            if name in known and name not in matched:
+                matched.append(name)
+        if not matched:
+            continue
+        bucket = (
+            entry_targets
+            if _is_entry_completeness_issue_text(text)
+            else other_targets
+        )
+        for name in matched:
+            if name not in bucket:
+                bucket.append(name)
+    ordered: list[str] = []
+    for name in [*entry_targets, *other_targets]:
+        if name not in ordered:
+            ordered.append(name)
+    cap = max(0, int(PROJECT_REPAIR_TARGETED_MAX_FILES))
+    return ordered[:cap]
+
+
+def _deep_repair_target_issues(target: str, issues: list[str]) -> list[str]:
+    """P-395 S-2: keep only issue rows that mention ``target``."""
+    matched: list[str] = []
+    for issue in issues or []:
+        text = str(issue)
+        mentioned = set(_ISSUE_FILE_RE.findall(text))
+        if target in mentioned or target in text:
+            matched.append(text)
+    return matched
+
+
+def _deep_repair_targeted_prompt(
+    target: str, issues: list[str], source: str,
+) -> str:
+    """P-395 S-2: single-file targeted repair prompt (one file only)."""
+    issue_lines = "\n".join(f"- {issue}" for issue in issues) or (
+        "- preserve every declared symbol and return a complete file"
+    )
+    return (
+        f"SINGLE-FILE CRITICAL REPAIR: {target}\n"
+        f"CRITICAL CODE QUALITY ISSUES FOR {target}:\n{issue_lines}\n\n"
+        f"Fix ONLY `{target}`. Return the complete corrected `{target}` "
+        f"using ```filename:{target} format.\n\n"
+        "RULES:\n"
+        "- Preserve every declared symbol (class/function); never remove or "
+        "rename one\n"
+        "- Re-emit the COMPLETE file; never stop mid-function, mid-statement "
+        "or mid-comment\n"
+        "- If this file defines a data entry such as `get_dataset`, it MUST "
+        "execute a `return` statement returning a mapping with 'X' (2-D, "
+        "T>=64 rows) and 'y_next' (length T)\n"
+        "- Keep every function, class, constant and behavior intact except "
+        "the listed issues\n"
+        "- Never rename the file, add files, or touch other modules\n\n"
+        f"Current code:\n```python\n{source}\n```\n"
+    )
+
+
+def _repair_usage(resp: Any) -> dict[str, Any]:
+    return {
+        "prompt_tokens": int(getattr(resp, "prompt_tokens", 0) or 0),
+        "completion_tokens": int(getattr(resp, "completion_tokens", 0) or 0),
+        "total_tokens": int(getattr(resp, "total_tokens", 0) or 0),
+        "finish_reason": str(getattr(resp, "finish_reason", "") or ""),
+    }
+
+
+def _run_deep_repair_targeted_fallback(
+    *,
+    stage_dir: Path,
+    exp_dir: Path,
+    llm: LLMClient,
+    system_prompt: str,
+    files: dict[str, str],
+    issues: list[str],
+    blueprint: dict[str, Any] | None,
+    metric: str,
+    round_no: int,
+    code_max_tokens: int,
+    grant_attempt: int,
+    trigger_reason: str,
+    targets: list[str] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """P-395 S-2: degrade an unusable project reply into single-file repairs.
+
+    Every candidate is an independent complete-file reply; the rejected
+    project-level reply is never salvaged.  Each accepted target goes through
+    the same P-384 snapshot/evaluate/grant transaction as project repair.
+    """
+    if not PROJECT_REPAIR_FALLBACK_ENABLED:
+        return files, []
+    working = dict(files)
+    if targets is None:
+        target_list = _deep_repair_target_files(issues, working)
+    else:
+        cap = max(0, int(PROJECT_REPAIR_TARGETED_MAX_FILES))
+        target_list = [
+            target for target in list(targets)
+            if target in working and str(working.get(target) or "").strip()
+        ][:cap]
+    if not target_list:
+        return working, []
+
+    from researchclaw.pipeline.code_agent import CodeAgent as _ContextAgent
+
+    accepted_targets: list[str] = []
+    for target in target_list:
+        target_issues = _deep_repair_target_issues(target, issues)
+        source_ctx = _ContextAgent._format_files(
+            {target: working[target]}, keep_full={target}, budget=80000,
+        )
+        prompt = _deep_repair_targeted_prompt(
+            target, target_issues, source_ctx,
+        )
+        try:
+            resp = _request_repair_response(
+                llm,
+                system_prompt,
+                prompt,
+                max_tokens=max(16384, int(code_max_tokens)),
+            )
+        except Exception as exc:  # noqa: BLE001 - one target must not kill others
+            _record_repair_trace(
+                stage_dir,
+                phase="deep_repair_targeted",
+                file=target,
+                attempt=int(round_no),
+                max_attempts=2,
+                reason=trigger_reason,
+                error_summary=f"exception: {type(exc).__name__}",
+                accepted=[],
+                rejected=[target],
+                prompt=prompt,
+                extra={
+                    "round": int(round_no),
+                    "trigger_reason": trigger_reason,
+                    "reject_reason": "exception",
+                },
+            )
+            continue
+
+        content = str(getattr(resp, "content", "") or "")
+        truncated = _repair_reply_is_truncated(resp)
+        extracted = (
+            {} if truncated
+            else _extract_mergeable_repair_files(
+                content, {target}, resp, promote_main=False,
+            )
+        )
+        candidate = extracted.get(target)
+        reject_reason = ""
+        if truncated:
+            reject_reason = "truncated"
+        elif not candidate:
+            reject_reason = "no_valid_file"
+        elif str(candidate).strip() == str(working.get(target, "")).strip():
+            reject_reason = "no_change"
+        if candidate and not reject_reason:
+            candidate_issues = check_entry_completeness({target: candidate})
+            if candidate_issues:
+                reject_reason = "completeness_failed"
+            elif blueprint is not None and file_contract_violations(
+                blueprint, target, candidate,
+            ):
+                reject_reason = "contract_regression"
+
+        if candidate and not reject_reason:
+            merged = _merge_repair_files(working, {target: candidate})
+            if merged.get(target) != candidate:
+                reject_reason = "contract_regression"
+            else:
+                deep_round = snapshot_round(
+                    working,
+                    validate_stage10_candidate(
+                        working, blueprint, metric, exp_dir=exp_dir,
+                    ),
+                    round_no=round_no,
+                )
+                after_issues = validate_stage10_candidate(
+                    merged, blueprint, metric, exp_dir=exp_dir,
+                )
+                if not evaluate_round(deep_round, merged, after_issues):
+                    reject_reason = "preflight_regression"
+                    working = deep_round.restore()
+                else:
+                    working = merged
+                    granted_write_files(
+                        stage_dir, exp_dir, working, attempt=grant_attempt,
+                    )
+                    accepted_targets.append(target)
+
+        accepted = bool(
+            candidate and not reject_reason and target in accepted_targets
+        )
+        _record_repair_trace(
+            stage_dir,
+            phase="deep_repair_targeted",
+            file=target,
+            attempt=int(round_no),
+            max_attempts=2,
+            reason=trigger_reason,
+            error_summary="" if accepted else reject_reason,
+            accepted=[target] if accepted else [],
+            rejected=[] if accepted else [target],
+            prompt=prompt,
+            response=content,
+            model=str(getattr(resp, "model", "") or ""),
+            truncated=getattr(resp, "truncated", None),
+            extra={
+                "round": int(round_no),
+                "trigger_reason": trigger_reason,
+                "reject_reason": "" if accepted else reject_reason,
+                "target_issues": len(target_issues),
+                "usage": _repair_usage(resp),
+            },
+        )
+        if accepted:
+            logger.info(
+                "Stage 10 deep repair: targeted single-file repair accepted %s",
+                target,
+            )
+    return working, accepted_targets
+
+
+def _deep_repair_next_issues(
+    files: dict[str, str],
+    *,
+    baseline: list[str],
+    blueprint: dict[str, Any] | None,
+) -> tuple[int, int, list[str], list[str]]:
+    """P-395 S-2: shared post-round deep-warning recomputation."""
+    deep_warnings_after = deep_validate_files(
+        files,
+        declared_files=_blueprint_file_names(blueprint),
+    )
+    deep_warnings_after.extend(check_entry_completeness(files))
+    fixed, remaining = _deep_repair_counts(baseline, deep_warnings_after)
+    issues = _critical_deep(deep_warnings_after)
+    for failure in check_symbol_contract(blueprint, files):
+        issues.append(f"[symbols] {failure.detail}")
+    late_issues = [
+        f"[imports] {failure}"
+        for failure in import_resolution_issues(files)
+    ] + [
+        f"[data_entry] {failure}"
+        for failure in _data_entry_return_issues(files)
+    ]
+    issues.extend(late_issues)
+    return fixed, remaining, issues, late_issues
 
 
 def _data_entry_return_issues(files: dict[str, str]) -> list[str]:
@@ -872,7 +1250,9 @@ def _probe_block_edit_repair(
     return result.text
 
 
-def _probe_symbols_for_target(probe: Any, target: str) -> list[str]:
+def _probe_symbols_for_target(
+    probe: Any, target: str, sources: dict[str, str] | None = None,
+) -> list[str]:
     """P-311: the symbol a probe failure names inside *target*, if any."""
     files = [str(name) for name in (getattr(probe, "files", None) or [])]
     if target not in files:
@@ -883,7 +1263,16 @@ def _probe_symbols_for_target(probe: Any, target: str) -> list[str]:
     code = str(getattr(probe, "code", "") or "")
     _prefix, _, symbol = code.partition(":")
     symbol = symbol.strip()
-    return [symbol] if symbol.isidentifier() else []
+    if symbol.isidentifier():
+        return [symbol]
+    # P-393 (S-3): data entry steps have no ":" symbol; use the top-level data
+    # entry definitions so a small symbol-level repair can run instead of
+    # rewriting the whole module.
+    if PROBE_REPAIR_RESILIENCE_ENABLED and code in (
+        "dataset_shape", "dataset_none", "data_entry",
+    ):
+        return _probe_data_entry_symbols(str((sources or {}).get(target) or ""))
+    return []
 
 
 def _class_surface(code: str, symbol: str) -> dict[str, Any] | None:
@@ -1694,6 +2083,7 @@ def _continue_truncated(
         total_tokens=int(getattr(resp, "total_tokens", 0) or 0)
         + int(getattr(cont, "total_tokens", 0) or 0),
     )
+    merged.continuation_used = True
     return merged, still
 
 
@@ -2802,6 +3192,22 @@ def _execute_code_generation(
             adapters,
             llm=llm,
             prompts=prompts,
+        )
+    except Exception as exc:  # noqa: BLE001 - classify only known contract errors
+        from researchclaw.pipeline.code_agent import ModuleExtractionError
+
+        if not isinstance(exc, ModuleExtractionError):
+            raise
+        logger.error(
+            "Stage 10 module extraction failed (hard_contract): %s", exc,
+        )
+        return StageResult(
+            stage=Stage.CODE_GENERATION,
+            status=StageStatus.FAILED,
+            artifacts=(),
+            error=str(exc),
+            decision="retry",
+            exit_class="hard_contract",
         )
     finally:
         if (
@@ -4165,7 +4571,75 @@ def _execute_code_generation_impl(
                     }},
                 )
                 if not repaired:
-                    break
+                    if not PROJECT_REPAIR_FALLBACK_ENABLED:
+                        break
+                    _fallback_targets = _deep_repair_target_files(_issues, files)
+                    if not _fallback_targets:
+                        break
+                    files, _targeted_accepted = _run_deep_repair_targeted_fallback(
+                        stage_dir=stage_dir,
+                        exp_dir=exp_dir,
+                        llm=llm,
+                        system_prompt=_pm.system("code_generation"),
+                        files=files,
+                        issues=_issues,
+                        blueprint=blueprint_for_symbols,
+                        metric=metric,
+                        round_no=_round,
+                        code_max_tokens=_code_max_tokens,
+                        grant_attempt=_grant_attempt,
+                        trigger_reason=(
+                            "project_repair_truncated" if _repair_truncated
+                            else "project_repair_no_valid_file"
+                        ),
+                        targets=_fallback_targets,
+                    )
+                    if not _targeted_accepted:
+                        break
+                    logger.info(
+                        "Stage 10 deep repair: project reply unusable; "
+                        "targeted fallback accepted %d file(s): %s",
+                        len(_targeted_accepted), ", ".join(_targeted_accepted),
+                    )
+                    _after_issues = validate_stage10_candidate(
+                        files, blueprint_for_symbols, metric, exp_dir=exp_dir,
+                    )
+                    if _deep_no_progress.observe(issue_digest(_after_issues)):
+                        _record_repair_trace(
+                            stage_dir,
+                            phase="repair_stalled",
+                            attempt=_round,
+                            max_attempts=2,
+                            reason="no_progress",
+                            extra={"issue_digest": issue_digest(_after_issues)},
+                        )
+                        logger.warning(
+                            "Stage 10 deep repair: targeted fallback made no "
+                            "progress on the issue set — stopping early",
+                        )
+                        break
+                    fixed, remaining, _issues, _late_issues = (
+                        _deep_repair_next_issues(
+                            files,
+                            baseline=_baseline,
+                            blueprint=blueprint_for_symbols,
+                        )
+                    )
+                    logger.info(
+                        "Stage 10: Deep repair fixed %d of %d critical issues "
+                        "(%d remain)",
+                        fixed, len(critical_deep), remaining,
+                    )
+                    complexity_warnings.append(
+                        f"[REPAIR] Deep repair fixed {fixed}/"
+                        f"{len(critical_deep)} critical issues "
+                        f"({remaining} remain)"
+                    )
+                    if not _issues:
+                        break
+                    if fixed == 0 and not _late_issues:
+                        break
+                    continue
                 # B-38 M3: whole-round transaction.  The candidate is merged in
                 # memory, judged by the full preflight and only then written.
                 _deep_round = snapshot_round(
@@ -4224,13 +4698,12 @@ def _execute_code_generation_impl(
                     )
                     break
                 # Re-check after repair
-                deep_warnings_after = deep_validate_files(
-                    files,
-                    declared_files=_blueprint_file_names(blueprint_for_symbols),
-                )
-                deep_warnings_after.extend(check_entry_completeness(files))
-                fixed, remaining = _deep_repair_counts(
-                    _baseline, deep_warnings_after,
+                fixed, remaining, _issues, _late_issues = (
+                    _deep_repair_next_issues(
+                        files,
+                        baseline=_baseline,
+                        blueprint=blueprint_for_symbols,
+                    )
                 )
                 logger.info(
                     "Stage 10: Deep repair fixed %d of %d critical issues "
@@ -4244,23 +4717,6 @@ def _execute_code_generation_impl(
                 # P-227 (F-4): feed whatever is still broken into the next
                 # round; stop early when a round made no progress (Self-Refine
                 # converges to the same output without new information).
-                _issues = _critical_deep(deep_warnings_after)
-                for failure in check_symbol_contract(
-                    blueprint_for_symbols, files,
-                ):
-                    _issues.append(f"[symbols] {failure.detail}")
-                # P-297: a late write can leave an unresolved local import.
-                # Re-check after the merge so the next round sees it instead
-                # of leaving it to the final smoke gate.  P-299 adds the
-                # data-entry return contract to the same re-check.
-                _late_issues = [
-                    f"[imports] {failure}"
-                    for failure in import_resolution_issues(files)
-                ] + [
-                    f"[data_entry] {failure}"
-                    for failure in _data_entry_return_issues(files)
-                ]
-                _issues.extend(_late_issues)
                 if not _issues:
                     break
                 if fixed == 0 and not _late_issues:
@@ -4494,12 +4950,18 @@ def _execute_code_generation_impl(
                            or "(no declared symbols)")
                         for name in sorted(_bp_names)
                     ) or "- (blueprint unavailable)"
+                    _monitor_guidance = _alignment_contract_guidance(alignment_report)
+                    _monitor_block = (
+                        f"MONITOR CONTRACT GUIDANCE:\n{_monitor_guidance}\n\n"
+                        if _monitor_guidance else ""
+                    )
                     regen_prompt = (
                         f"The experiment code you previously generated does NOT align "
                         f"with the research topic.\n\n"
                         f"TOPIC: {config.research.topic}\n"
                         f"MISALIGNMENT: {alignment_note}\n"
                         f"SUGGESTIONS: {suggestions}\n\n"
+                        f"{_monitor_block}"
                         f"REGENERATE the experiment code to DIRECTLY test the stated "
                         f"topic. The code MUST implement the core technique described "
                         f"in the topic, not a generic proxy.\n\n"
@@ -5031,6 +5493,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     _probe_hard = getattr(_probe, "layer", "hard_fail") == "hard_fail"
     _probe_alignment_hard = _alignment_hard_codes(alignment_report)
     _probe_rounds = 0
+    _probe_invalid_hint = ""
     if _probe_hard:
         # P-293 (D-293-2): a repair can expose the next contract failure
         # (2026-12-05: data_entry broadcast fixed, dataset_shape mapping
@@ -5090,6 +5553,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             )
             # P-300: one round repairs every failing file the probe reported.
             _probe_repaired = 0
+            _probe_retryable_rejections = 0
             for _probe_target in _probe_targets:
                 # P-243 (H-1): the train contract guidance is only added for a
                 # missing entry; a runtime exception keeps its own error text.
@@ -5099,7 +5563,10 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 _probe_issues = _probe_issues_with_alignment(
                     _probe_issues, _probe_alignment_hard,
                 )
+                if _probe_invalid_hint:
+                    _probe_issues = _probe_issues + "\n" + _probe_invalid_hint
                 _probe_source = _probe_sources.get(_probe_target, "")
+                _probe_cont = False
                 _probe_fixed = ""
                 if _is_large_file(_probe_source):
                     # P-300 (S3): a large file is patched, never rewritten.
@@ -5110,7 +5577,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     # P-311: a single failing definition fits one reply even
                     # when the file itself does not.
                     for _probe_symbol in _probe_symbols_for_target(
-                        _probe, _probe_target,
+                        _probe, _probe_target, _probe_sources,
                     ):
                         _probe_fixed = _probe_symbol_repair(
                             llm, _pm, _probe_target, _probe_source,
@@ -5139,6 +5606,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         llm, _probe_prompt.system, _probe_prompt.user,
                         max_tokens=_code_max_tokens,
                     )
+                    _probe_cont = bool(
+                        getattr(_probe_resp, "continuation_used", False)
+                    )
                     # P-243 (H-4): never fall back to an arbitrary first fence —
                     # an ambiguous reply skips this file rather than corrupting
                     # it.
@@ -5150,6 +5620,27 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         "Stage 10: probe repair produced no usable change for "
                         "%s — skipping this file", _probe_target,
                     )
+                    if PROBE_REPAIR_RESILIENCE_ENABLED and _probe_cont:
+                        _probe_cont_reason = "continuation_invalid"
+                        _probe_cont_error = (
+                            "response produced no usable file block after "
+                            "continuation"
+                        )
+                        _probe_repair_reject_trace(
+                            stage_dir,
+                            target=_probe_target,
+                            round_no=_probe_rounds,
+                            reason=_probe_cont_reason,
+                            error=_probe_cont_error,
+                            continuation_used=True,
+                        )
+                        _probe_retryable_rejections += 1
+                        _probe_invalid_hint = (
+                            f"Previous repair for {_probe_target} produced "
+                            f"invalid output after truncation: "
+                            f"{_probe_cont_error}; return a complete "
+                            "syntactically valid file."
+                        )
                     continue
                 try:
                     compile(_probe_fixed, _probe_target, "exec")
@@ -5158,6 +5649,25 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         "Stage 10: probe repair for %s did not compile: %s",
                         _probe_target, _probe_exc,
                     )
+                    if PROBE_REPAIR_RESILIENCE_ENABLED:
+                        _probe_compile_reason = (
+                            "continuation_invalid" if _probe_cont
+                            else "compile_error"
+                        )
+                        _probe_repair_reject_trace(
+                            stage_dir,
+                            target=_probe_target,
+                            round_no=_probe_rounds,
+                            reason=_probe_compile_reason,
+                            error=str(_probe_exc),
+                            continuation_used=_probe_cont,
+                        )
+                        _probe_retryable_rejections += 1
+                        _probe_invalid_hint = (
+                            f"Previous repair for {_probe_target} produced "
+                            f"invalid Python: {_probe_exc}; return a complete "
+                            "syntactically valid file."
+                        )
                     continue
                 # P-299: a probe repair must not introduce a contract
                 # regression (p296: the repaired data.py went back to returning
@@ -5209,7 +5719,17 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 _probe_path.write_text(_probe_fixed, encoding="utf-8")
                 _probe_repaired += 1
             if not _probe_repaired:
+                if _probe_should_retry_after_rejections(
+                    0, _probe_retryable_rejections, _probe_rounds,
+                ):
+                    logger.info(
+                        "Stage 10: probe repair candidate rejected before "
+                        "preflight; retrying within budget (round %d/%d)",
+                        _probe_rounds, PROBE_REPAIR_ROUNDS,
+                    )
+                    continue
                 break
+            _probe_invalid_hint = ""
             _probe = run_probe(
                 exp_dir,
                 timeout_sec=180,

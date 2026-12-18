@@ -67,6 +67,57 @@ def step_fixes(previous_probe: Any, candidate_probe: Any) -> list[str]:
     )
 
 
+# P-391 (S-4): rollback switch for coarse->granular monitor progression.
+MONITOR_PREFLIGHT_PROGRESS_ENABLED = True
+
+_MONITOR_FINE_PREFIXES = ("monitor:", "monitor_inputs:", "monitor_repeat:")
+
+
+def monitor_contract_progress(previous_probe: Any, candidate_probe: Any) -> list[str]:
+    """P-391 (S-4): accept a candidate that refines a ``monitors`` failure.
+
+    p389 candidate round 1 replaced the coarse ``monitors`` contract-unmet
+    failure with a granular ``monitor:DriftMonitor`` runtime failure.  The old
+    exact-name diff saw ``fixed=[]`` and rejected it as ``no_progress``, burning
+    the repair budget at round 1/3.  Progress here requires:
+
+    * ``previous_probe`` actually failed the ``monitors`` step;
+    * the candidate no longer reports ``monitors`` as failed;
+    * the candidate probe reached at least one ``monitor:*`` (or
+      ``monitor_inputs:*`` / ``monitor_repeat:*``) step;
+    * every remaining failed step belongs to the monitor domain (foreign new
+      failures remain no-progress; regressions are checked separately).
+    """
+    if not MONITOR_PREFLIGHT_PROGRESS_ENABLED:
+        return []
+    before_failed = set(probe_failed_steps(previous_probe))
+    if "monitors" not in before_failed:
+        return []
+    after_status = probe_step_status(candidate_probe)
+    if after_status.get("monitors") is False:
+        return []
+    if str(getattr(candidate_probe, "failed_step", "") or "") == "monitors":
+        return []
+    steps = getattr(candidate_probe, "steps", None) or []
+    reached_monitor = False
+    for step in steps:
+        if not isinstance(step, Mapping):
+            continue
+        name = str(step.get("step") or "")
+        if name.startswith(_MONITOR_FINE_PREFIXES):
+            reached_monitor = True
+            break
+    if not reached_monitor:
+        return []
+    after_failed = probe_failed_steps(candidate_probe)
+    if any(
+        not name.startswith(("monitor:", "monitor_inputs:", "monitor_repeat:"))
+        for name in after_failed
+    ):
+        return []
+    return ["monitors->monitor_discovery"]
+
+
 def candidate_digest(files: Mapping[str, str]) -> str:
     """Stable digest of the candidate file map (no bodies stored in trace)."""
     payload = "\n".join(f"{name}\0{code}" for name, code in sorted(files.items()))
@@ -94,6 +145,7 @@ class CandidateVerdict:
     reason: str = ""  # "" | regression | no_progress | timeout | probe_error
     regressions: list[str] = field(default_factory=list)
     fixed: list[str] = field(default_factory=list)
+    progressed: list[str] = field(default_factory=list)
     steps_before: dict[str, bool] = field(default_factory=dict)
     steps_after: dict[str, bool] = field(default_factory=dict)
     failed_before: list[str] = field(default_factory=list)
@@ -109,6 +161,8 @@ class CandidateVerdict:
             parts.append("regressed: " + ", ".join(self.regressions))
         if self.fixed:
             parts.append("fixed: " + ", ".join(self.fixed))
+        if self.progressed:
+            parts.append("progressed: " + ", ".join(self.progressed))
         if not parts:
             parts.append(
                 "failed_steps: " + (", ".join(self.failed_after) or "none"),
@@ -124,6 +178,7 @@ class CandidateVerdict:
             "verdict_reason": self.reason,
             "regressions": list(self.regressions),
             "fixed": list(self.fixed),
+            "progressed": list(self.progressed),
             "steps_before": dict(self.steps_before),
             "steps_after": dict(self.steps_after),
             "failed_before": list(self.failed_before),
@@ -202,11 +257,13 @@ def validate_probe_candidate(
     after_failed = probe_failed_steps(candidate_probe)
     regressions = step_regressions(previous_probe, candidate_probe)
     fixed = step_fixes(previous_probe, candidate_probe)
+    progressed = monitor_contract_progress(previous_probe, candidate_probe)
     failed_step = str(getattr(candidate_probe, "failed_step", "") or "")
     verdict = CandidateVerdict(
         accepted=False,
         regressions=regressions,
         fixed=fixed,
+        progressed=progressed,
         steps_before=before_status,
         steps_after=after_status,
         failed_before=before_failed,
@@ -220,7 +277,7 @@ def validate_probe_candidate(
         verdict.reason = "timeout"
     elif regressions:
         verdict.reason = "regression"
-    elif not fixed:
+    elif not fixed and not progressed:
         verdict.reason = "no_progress"
     else:
         verdict.accepted = True

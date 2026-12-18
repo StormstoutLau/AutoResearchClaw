@@ -381,6 +381,37 @@ def repair_issues(result: ProbeResult, target: str) -> str:
             "`detect_z` must be derived from `config` inside `__init__`, never "
             "taken as leading positional arguments."
         )
+    elif (
+        result.failed_step == "monitors"
+        or "monitor contract unmet" in str(result.error or "")
+    ):
+        # P-391 (S-3): p389 repair round 1 only saw the bare probe error and
+        # "Alignment hard failures: core_monitor_missing".  Give the model the
+        # concrete runtime contract plus per-class missing reasons.
+        missing_info: list[dict[str, str]] = []
+        for step in result.steps or []:
+            if str(step.get("step") or "") != "monitors":
+                continue
+            raw_missing = step.get("missing")
+            if isinstance(raw_missing, list):
+                missing_info = [
+                    item for item in raw_missing if isinstance(item, Mapping)
+                ]
+                break
+        expected_names: list[str] = []
+        match = re.search(
+            r"blueprint declares (.*?) but(?: missing:| none)",
+            str(result.error or ""),
+        )
+        if match:
+            expected_names = [
+                part.strip()
+                for part in match.group(1).split(",")
+                if part.strip()
+            ]
+        issues += "\n\n" + monitor_contract_issue_text(
+            expected_names, missing_info,
+        )
     if "cannot reshape array of size 1 into shape" in result.error:
         # P-291 / D-291-2: `np.log(np.expm1(2.0)).reshape(hidden_dim)` treats a
         # scalar as if it were a vector.  Name the broadcast form explicitly so
@@ -442,12 +473,194 @@ def repair_issues_all(result: ProbeResult, targets: list[str]) -> str:
     )
 
 
+# P-391 (S-2): one definition of the monitor runtime contract shared by the
+# probe script (via ``_PROBE_CONTRACT_HEADER``), alignment and diagnostics.
+MONITOR_CALIBRATION_HOOKS: tuple[str, ...] = ("fit_calibration", "fit")
+
+
+def monitor_contract_issue_text(
+    expected_monitors: list[str] | None = None,
+    missing: list[dict[str, str]] | None = None,
+) -> str:
+    """P-391 (S-3): actionable checklist for a monitor contract failure."""
+    lines = [
+        "monitor contract is unmet.",
+    ]
+    names = [str(name) for name in (expected_monitors or []) if str(name).strip()]
+    if names:
+        lines.append("Blueprint declares monitors: " + ", ".join(names) + ".")
+    lines.extend([
+        "Required runtime contract for EVERY concrete monitor class:",
+        "- Keep existing class names and update()/detect()/reset() APIs unchanged.",
+        "- Define score(self, ...) returning a non-empty, finite, non-constant "
+        "1-D float array over the test split (one score per test step).",
+        "- Define fit_calibration(self, ...) (or fit(self, ...)) called on the "
+        "calibration split; it may store thresholds/parameters and return self "
+        "or None.",
+        "- Constructor must remain compatible with (config, model, dataset) by "
+        "name or a valid subset (tuning-only/no-arg fallbacks are accepted).",
+        "- Keep a module-level build_monitor_inputs(dataset, config=None) -> dict "
+        "if monitor hooks are used (returns kwargs for fit/score).",
+        "Do not remove classes or wrap monitor output in model/tensor objects; "
+        "return plain floats.",
+    ])
+    missing_items = [
+        item for item in (missing or [])
+        if isinstance(item, Mapping) and item.get("name")
+    ]
+    if missing_items:
+        detail = ", ".join(
+            f"{item.get('name')}({item.get('reason') or 'unmet'})"
+            for item in missing_items
+        )
+        lines.append("Missing per class: " + detail + ".")
+    return "\n".join(lines)
+
+
+def _monitor_stub_body(body: list[ast.stmt]) -> bool:
+    """P-391 (S-2): static twin of the probe's ``_is_stub_body``."""
+    meaningful: list[ast.stmt] = []
+    for index, node in enumerate(body or []):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            value = node.value.value
+            if index == 0 and isinstance(value, str):
+                continue
+            if value is Ellipsis:
+                meaningful.append(node)
+                continue
+        meaningful.append(node)
+    if not meaningful:
+        return True
+    for node in meaningful:
+        if isinstance(node, (ast.Raise, ast.Pass)):
+            continue
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and node.value.value is Ellipsis
+        ):
+            continue
+        return False
+    return True
+
+
+def _method_bases(node: ast.ClassDef) -> list[str]:
+    bases: list[str] = []
+    for base in node.bases:
+        if isinstance(base, ast.Name):
+            bases.append(base.id)
+        elif isinstance(base, ast.Attribute):
+            bases.append(base.attr)
+    return bases
+
+
+def monitor_contract_status(
+    files: Mapping[str, str],
+    expected_monitors: list[str] | None = None,
+) -> list[dict[str, str]]:
+    """P-391 (S-2): pure-AST monitor contract status per declared class.
+
+    Mirrors the probe semantics: a concrete monitor must expose a callable
+    non-stub ``score`` and ``fit_calibration``/``fit`` (may be inherited from a
+    project base class); local stub overrides are rejected (P-294).  Returns
+    ``[{"name", "file", "reason"}]`` with reason in
+    ``ok|missing_class|missing_score|missing_fit|stub``.
+    """
+    classes: dict[str, dict[str, object]] = {}
+    for fname, code in (files or {}).items():
+        name = str(fname)
+        if not name.endswith(".py") or name.endswith("/main.py") or name == "main.py":
+            continue
+        if not isinstance(code, str):
+            continue
+        try:
+            tree = ast.parse(code)
+        except (SyntaxError, ValueError):
+            continue
+        for node in tree.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            methods = {
+                item.name: item for item in node.body
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            classes[node.name] = {
+                "file": name,
+                "methods": methods,
+                "bases": _method_bases(node),
+            }
+
+    def _resolve(cls_name: str, method: str, seen: set[str]) -> ast.AST | None:
+        info = classes.get(cls_name)
+        if not info or cls_name in seen:
+            return None
+        seen.add(cls_name)
+        methods = info["methods"]
+        assert isinstance(methods, dict)
+        if method in methods:
+            return methods[method]
+        for base in info["bases"]:
+            found = _resolve(str(base), method, seen)
+            if found is not None:
+                return found
+        return None
+
+    def _status_for(cls_name: str) -> tuple[str, str]:
+        info = classes.get(cls_name)
+        if not info:
+            return "missing_class", ""
+        methods = info["methods"]
+        assert isinstance(methods, dict)
+        local_hooks = [
+            methods[hook] for hook in MONITOR_CALIBRATION_HOOKS + ("score",)
+            if hook in methods
+        ]
+        if any(
+            _monitor_stub_body(list(getattr(node, "body", []) or []))
+            for node in local_hooks
+        ):
+            return "stub", str(info["file"])
+        score_node = _resolve(cls_name, "score", set())
+        if score_node is None:
+            return "missing_score", str(info["file"])
+        if _monitor_stub_body(list(getattr(score_node, "body", []) or [])):
+            return "stub", str(info["file"])
+        fit_nodes = [
+            node for node in (
+                _resolve(cls_name, hook, set())
+                for hook in MONITOR_CALIBRATION_HOOKS
+            )
+            if node is not None
+        ]
+        if not fit_nodes:
+            return "missing_fit", str(info["file"])
+        if all(
+            _monitor_stub_body(list(getattr(node, "body", []) or []))
+            for node in fit_nodes
+        ):
+            return "stub", str(info["file"])
+        return "ok", str(info["file"])
+
+    expected = [str(name) for name in (expected_monitors or []) if str(name).strip()]
+    if not expected:
+        expected = sorted(
+            name for name in classes
+            if name.endswith("Monitor") and not name.startswith("Base")
+        )
+    rows: list[dict[str, str]] = []
+    for name in expected:
+        reason, file_name = _status_for(name)
+        rows.append({"name": name, "reason": reason, "file": file_name})
+    return rows
+
 
 _PROBE_CONTRACT_HEADER = (
     "# P-284: generated from researchclaw.pipeline.contract_registry\n"
     f"DATA_PREFIXES = {tuple(DATA_ENTRY_PREFIXES)!r}\n"
     f"DATA_SUFFIX = {DATA_ENTRY_SUFFIX!r}\n"
     f"TRAIN_NAMES = {tuple(TRAIN_ENTRY_NAMES)!r}\n"
+    f"MONITOR_HOOKS = {MONITOR_CALIBRATION_HOOKS!r}\n"
+    "MONITOR_DISCOVERY_STRICT = True\n"
 )
 
 PROBE_SCRIPT = _PROBE_CONTRACT_HEADER + r'''import argparse
@@ -630,7 +843,23 @@ def _call_dataset(modules, config):
     for module in modules.values():
         if isinstance(module, Exception):
             continue
-        for attr, fn in vars(module).items():
+        module_vars = vars(module)
+        # P-393 (S-2): the canonical get_dataset is preferred when present;
+        # a broken canonical entry is reported as the failure instead of being
+        # silently masked by a legacy load_dataset returning a loader mapping.
+        canonical = module_vars.get("get_dataset")
+        if callable(canonical):
+            canonical_count, canonical_varargs = _positional_count(canonical)
+            try:
+                if canonical_count >= 1 or canonical_varargs:
+                    return "get_dataset", canonical(config), canonical, None
+                return "get_dataset", canonical(), canonical, None
+            except Exception as exc:
+                return (
+                    None, None, canonical,
+                    f"get_dataset: {type(exc).__name__}: {exc}",
+                )
+        for attr, fn in module_vars.items():
             if not callable(fn):
                 continue
             if not (attr.startswith(DATA_PREFIXES) and attr.endswith(DATA_SUFFIX)):
@@ -846,7 +1075,8 @@ def _construct_monitor(cls, config, ds, model):
     )
 
 
-def _monitor_classes(project, modules):
+def _monitor_classes_legacy(project, modules):
+    """P-294 legacy discovery (used when MONITOR_DISCOVERY_STRICT is off)."""
     found = {}
     for path in sorted(project.glob("*.py")):
         if path.name == "main.py":
@@ -882,7 +1112,7 @@ def _monitor_classes(project, modules):
                 continue
             local = [
                 methods[name]
-                for name in ("fit_calibration", "fit", "score")
+                for name in MONITOR_HOOKS + ("score",)
                 if name in methods
             ]
             if any(_is_stub_body(item.body) for item in local):
@@ -893,6 +1123,91 @@ def _monitor_classes(project, modules):
         for base in cls.__mro__[1:]:
             parents.add(base.__name__)
     return {name: cls for name, cls in found.items() if name not in parents}
+
+
+def _discover_monitor_classes(project, modules, expected_monitors=None):
+    """P-391 (S-2): discover monitors + per-declared-class contract status.
+
+    Accepts ``score`` inherited from a project base class (structural
+    protocol; local stub overrides remain rejected per P-294) and checks every
+    blueprint-declared class, returning concrete reasons for missing classes /
+    missing ``score`` / missing calibration hook / stubs.
+    """
+    expected = [
+        str(name) for name in (expected_monitors or []) if str(name).strip()
+    ]
+    if not MONITOR_DISCOVERY_STRICT:
+        legacy = _monitor_classes_legacy(project, modules)
+        return legacy, {}, []
+
+    status = {
+        name: {"name": name, "reason": "missing_class", "file": ""}
+        for name in expected
+    }
+    raw_found = {}
+    for path in sorted(project.glob("*.py")):
+        if path.name == "main.py":
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, OSError):
+            continue
+        module = modules.get(path.stem)
+        if module is None or isinstance(module, Exception):
+            continue
+        for node in tree.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            methods = {
+                item.name: item for item in node.body
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            cls = getattr(module, node.name, None)
+            if not isinstance(cls, type):
+                if node.name in status:
+                    status[node.name] = {
+                        "name": node.name, "reason": "missing_class",
+                        "file": path.name,
+                    }
+                continue
+            local_hooks = [
+                methods[name] for name in MONITOR_HOOKS + ("score",)
+                if name in methods
+            ]
+            local_stub = any(_is_stub_body(item.body) for item in local_hooks)
+            score_callable = callable(getattr(cls, "score", None))
+            fit_callable = any(
+                callable(getattr(cls, hook, None)) for hook in MONITOR_HOOKS
+            )
+            if local_stub:
+                reason = "stub"
+            elif not score_callable:
+                reason = "missing_score"
+            elif not fit_callable:
+                reason = "missing_fit"
+            else:
+                reason = "ok"
+            if node.name in status:
+                status[node.name] = {
+                    "name": node.name, "reason": reason, "file": path.name,
+                }
+            if reason == "ok":
+                raw_found[node.name] = cls
+    parents = set()
+    for cls in raw_found.values():
+        for base in cls.__mro__[1:]:
+            parents.add(base.__name__)
+    found = {
+        name: cls for name, cls in raw_found.items() if name not in parents
+    }
+    missing = [status[name] for name in expected if status[name]["reason"] != "ok"]
+    return found, status, missing
+
+
+def _monitor_classes(project, modules):
+    """Compatibility wrapper (P-294 signature): runnable monitor classes."""
+    found, _, _ = _discover_monitor_classes(project, modules, None)
+    return found
 
 
 def _class_files(project, names):
@@ -1302,11 +1617,37 @@ def run(project, min_samples, layers="v1", expected_monitors=None):
         return _result(False, "train", steps, message, files, started_all)
     _step(steps, "train:" + train_name, started)
 
-    monitors = _monitor_classes(project, modules)
+    monitors, _monitor_status, monitor_missing = _discover_monitor_classes(
+        project, modules, expected_monitors,
+    )
+    expected = [name for name in (expected_monitors or []) if name]
+    # P-391 (S-2): every blueprint-declared concrete monitor must satisfy the
+    # runtime contract; partial coverage used to be silently skipped.
+    if expected and monitor_missing:
+        expected_text = ", ".join(expected[:7])
+        missing_text = ", ".join(
+            f"{item['name']}({item['reason']})" for item in monitor_missing
+        )
+        message = (
+            "monitor contract unmet: blueprint declares "
+            f"{expected_text} but missing: {missing_text}"
+        )
+        steps.append({
+            "step": "monitors",
+            "ok": False,
+            "error": message,
+            "missing": monitor_missing,
+            "elapsed_sec": 0.0,
+        })
+        files = _class_files(project, expected)
+        if not files:
+            files = _class_files(project, list(monitors))
+        if not files and (project / "monitors.py").is_file():
+            files = ["monitors.py"]
+        return _result(False, "monitors", steps, message, files, started_all)
     if not monitors:
         # P-294: the blueprint naming monitor classes makes the monitor step
         # mandatory; a vacuous skip is a false pass.
-        expected = [name for name in (expected_monitors or []) if name]
         if expected:
             expected_text = ", ".join(expected[:5])
             message = (
@@ -1770,6 +2111,10 @@ _EXPECTED_BY_STEP = {
     "dataset_none": "get_dataset(config) must return the dataset mapping",
     "dataset_shape": (
         "dataset['X'] must be 2-D with T>=min_samples; len(y_next)==T"
+    ),
+    "monitors": (
+        "all blueprint-declared concrete monitor classes expose score() with "
+        "fit_calibration()/fit()"
     ),
     "import_modules": "every generated module must import cleanly",
     "entrypoint": (

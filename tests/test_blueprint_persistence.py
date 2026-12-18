@@ -71,8 +71,8 @@ class TestBlueprintPersistence:
         agent = _agent(tmp_path, [(BLUEPRINT, False)])
         agent._phase1_blueprint("topic", "plan", "accuracy")
         steps = [s for s in load_steps(tmp_path) if s["step_id"] == "blueprint"]
-        assert len(steps) == 1
-        assert steps[0]["variant"] == "first"
+        # P-388 S-1: the canonically written blueprint also gets a final row.
+        assert [s["variant"] for s in steps] == ["first", "final"]
         assert steps[0]["status"] == "done"
         assert "architecture_spec.yaml" in steps[0]["outputs"]
 
@@ -80,7 +80,7 @@ class TestBlueprintPersistence:
         agent = _agent(tmp_path, [(BLUEPRINT, True), (BLUEPRINT, False)])
         agent._phase1_blueprint("topic", "plan", "accuracy")
         steps = [s for s in load_steps(tmp_path) if s["step_id"] == "blueprint"]
-        assert [s["variant"] for s in steps] == ["retry"]
+        assert [s["variant"] for s in steps] == ["retry", "final"]
         # P-314: ladder call + one compact-blueprint retry.
         assert len(agent._llm.calls) == 3
 

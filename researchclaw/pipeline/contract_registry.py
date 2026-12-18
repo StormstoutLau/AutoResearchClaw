@@ -14,10 +14,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
+import re
 
 TRAIN_ENTRY_NAMES = ("train_model", "fit_model", "train")
 DATA_ENTRY_PREFIXES = ("get_", "load_", "make_", "build_")
 DATA_ENTRY_SUFFIX = "dataset"
+# P-393 (S-2): the probe's canonical data entry.  Other whitelisted names are
+# kept for legacy blueprints, but when a declaration explicitly returns a
+# DataLoader mapping it is not a probe dataset entry and must not short-circuit
+# the deterministic `get_dataset` injection.
+CANONICAL_DATA_ENTRY_NAME = "get_dataset"
+_DATA_LOADER_RE = re.compile(r"dataloader|dict\s*\[\s*str\s*,\s*[^\]]*loader", re.I)
 
 CONFIG_PARAM_NAMES = frozenset({
     "config", "cfg", "settings", "conf", "configuration",
@@ -42,6 +49,26 @@ def is_data_entry_name(name: str) -> bool:
     return text.startswith(DATA_ENTRY_PREFIXES) and text.endswith(
         DATA_ENTRY_SUFFIX
     )
+
+
+def declaration_mentions_loader(declaration: Any) -> bool:
+    """P-393 (S-2): does a blueprint function declaration expose a loader?
+
+    A function such as ``load_dataset(cfg) -> dict[str, DataLoader]`` has a
+    whitelisted name but returns a mapping of loaders, not the probe dataset
+    mapping (``X`` / ``y_next``).  Only explicit declaration text is checked;
+    name-only legacy declarations stay compatible.
+    """
+    if isinstance(declaration, Mapping):
+        parts = [
+            str(value)
+            for key, value in declaration.items()
+            if str(key) != "name" and isinstance(value, (str, int, float))
+        ]
+        text = " ".join(parts)
+    else:
+        text = str(declaration or "")
+    return bool(_DATA_LOADER_RE.search(text))
 
 
 def param_role(name: str) -> str:

@@ -27,6 +27,9 @@ import difflib
 import json
 import logging
 import re
+import subprocess
+import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -41,9 +44,11 @@ from researchclaw.pipeline._helpers import (
     _strip_leading_filename_line,
 )
 from researchclaw.llm.limits import (
+    CHARS_PER_TOKEN,
     DEFAULT_OUTPUT_TOKENS,
     ModelLimits,
     UNKNOWN_LIMITS,
+    ladder_start_for_role,
     output_ladder,
     prompt_budget_chars,
 )
@@ -55,6 +60,7 @@ from researchclaw.pipeline.codegen_evidence import (
     declared_symbols,
     ensure_data_entry_contract,
     ensure_metric_declaration,
+    ensure_monitor_entry_contract,
     ensure_train_entry_contract,
     file_contract_violations,
     file_generation_contract_block,
@@ -91,7 +97,12 @@ class ModuleExtractionError(RuntimeError):
     only failed at the evidence gate — up to hours later.  Raising here fails
     at the module that broke.  M5 adds ``symbols_missing``: the module parsed
     but does not define the names the blueprint promised.
+
+    P-387 (S-4): deterministic generation failure is explicit ``hard_contract``
+    so the executor retry loop never treats it as transient.
     """
+
+    exit_class = "hard_contract"
 
     def __init__(self, *, file_name: str, reason: str) -> None:
         self.file_name = file_name
@@ -100,6 +111,262 @@ class ModuleExtractionError(RuntimeError):
             f"{file_name}: module extraction failed ({reason}) — refusing to "
             "continue with a missing or partial module"
         )
+
+
+# P-386 (P-385 S-1/S-2): generation-time syntax recovery switches.
+# ``SYNTAX_HOIST_ENABLED=False`` restores P-268 fail-fast for misplaced
+# future imports; ``SYNTAX_REPAIR_ROUNDS=0`` disables the feedback repair
+# loop (P-387: values >= 2 run that many bounded rounds).  Both are
+# pure-code rollback points.
+SYNTAX_HOIST_ENABLED = True
+SYNTAX_REPAIR_ROUNDS = 1
+
+# P-395 (P-394 DESIGN S-1): check P-262 data-entry completeness right after
+# each file compiles/contracts and before file_smoke/write; one bounded
+# single-file targeted repair.  False restores the P-388 baseline (no extra
+# check, no extra call, no diag key).
+ENTRY_COMPLETENESS_GUARD_ENABLED = True
+ENTRY_COMPLETENESS_REPAIR_ROUNDS = 1
+
+# P-388 / P-389 (S-1): reuse a journalled canonical blueprint on re-entry.
+BLUEPRINT_RESUME_ENABLED = True
+# P-388 / P-389 (S-2): per-file runtime smoke gate ("off" | "observe" |
+# "enforce").  Observe records diagnostics without changing generation.
+FILE_SMOKE_GATE = "observe"
+FILE_SMOKE_TIMEOUT_SEC = 15
+# P-388 / P-389 (S-3): capability-aware output-budget start.
+LADDER_START_POLICY_ENABLED = True
+# P-388 / P-389 (S-4): failure classes recorded for failed modules.
+FILE_GENERATION_FAILURE_CLASSES = (
+    "syntax_error",
+    "contract_violation",
+    "truncated",
+    "file_smoke_failed",
+    "exception",
+)
+_FAILURE_CLASS_BY_REASON = {
+    "syntax_error": "syntax_error",
+    "symbols_missing": "contract_violation",
+    "signature_mismatch": "contract_violation",
+    "contract_violation": "contract_violation",
+    "truncated": "truncated",
+    "empty": "truncated",
+    "file_smoke_failed": "file_smoke_failed",
+    "exception": "exception",
+}
+# P-388 / P-389 (S-5): schema v2 diagnostics keys.
+CODEGEN_DIAG_KEYS = (
+    "syntax_hoist",
+    "syntax_repairs",
+    "module_failures",
+    "phase_timings",
+    "ladder_history",
+    "resume",
+    "file_sizes",
+    "file_smoke",
+    "entry_completeness",
+)
+
+_FILE_SMOKE_SCRIPT = r"""
+import importlib
+import json
+import sys
+
+module_name, symbols_raw, generated_raw, result_path = sys.argv[1:5]
+symbols = json.loads(symbols_raw)
+generated = set(json.loads(generated_raw))
+payload = {}
+try:
+    mod = importlib.import_module(module_name)
+except ModuleNotFoundError as exc:
+    name = str(getattr(exc, "name", "") or "")
+    root = name.split(".")[0]
+    status = "missing_generated" if root in generated else "missing_external"
+    payload = {"status": status, "detail": f"{type(exc).__name__}: {exc}"}
+except BaseException as exc:
+    payload = {
+        "status": "error",
+        "detail": f"{type(exc).__name__}: {exc}",
+    }
+else:
+    missing = [symbol for symbol in symbols if not hasattr(mod, symbol)]
+    if missing:
+        payload = {
+            "status": "missing_symbols",
+            "detail": "missing symbols: " + ", ".join(missing[:10]),
+        }
+    else:
+        payload = {"status": "ok", "detail": ""}
+with open(result_path, "w", encoding="utf-8") as handle:
+    json.dump(payload, handle)
+"""
+
+_FUTURE_PLACEMENT_MSG = (
+    "from __future__ imports must occur at the beginning of the file"
+)
+
+
+@dataclass(frozen=True)
+class FileSmokeResult:
+    """Result of one lightweight runtime smoke import (P-388 S-2)."""
+
+    status: str  # pass | deferred | fail | skipped
+    detail: str = ""
+    elapsed_sec: float = 0.0
+
+
+def _syntax_error(code: str, file_name: str) -> SyntaxError | None:
+    """Return ``compile()``'s ``SyntaxError``, or ``None`` when code compiles."""
+    try:
+        compile(code, file_name, "exec")
+    except SyntaxError as exc:
+        return exc
+    return None
+
+
+def _is_docstring_node(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
+def _is_future_import_node(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.ImportFrom)
+        and not node.level
+        and node.module == "__future__"
+    )
+
+
+def hoist_late_future_imports(code: str) -> tuple[str, list[int]]:
+    """Move top-level misplaced ``from __future__`` imports upward (S-2).
+
+    Applies only when ``compile()`` fails with the future-placement message
+    and ``ast.parse`` still succeeds.  Moves only single-line top-level
+    ``ImportFrom(module="__future__")`` statements that appear after the first
+    non-future statement, preserving their relative order and every other
+    line byte-for-byte.  Returns ``(rewritten, moved_linenos)``; any failed
+    safety check (multiline/semicolon statement, compile failure, changed
+    non-future lines, non-idempotent rewrite) returns the original code and
+    an empty list.
+    """
+    err = _syntax_error(code, "<syntax-hoist>")
+    if err is None or err.msg != _FUTURE_PLACEMENT_MSG:
+        return code, []
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code, []
+
+    body = list(tree.body)
+    start = 0
+    doc_end: int | None = None
+    if body and _is_docstring_node(body[0]):
+        doc_end = int(body[0].end_lineno or body[0].lineno)
+        start = 1
+
+    leading_future_end: int | None = None
+    idx = start
+    while idx < len(body) and _is_future_import_node(body[idx]):
+        leading_future_end = int(body[idx].end_lineno or body[idx].lineno)
+        idx += 1
+
+    misplaced: list[ast.ImportFrom] = []
+    saw_other = False
+    for node in body[start:]:
+        if _is_future_import_node(node):
+            if saw_other:
+                misplaced.append(node)
+            continue
+        saw_other = True
+    if not misplaced:
+        return code, []
+
+    lines = code.splitlines(keepends=True)
+    if not lines:
+        return code, []
+    newline = (
+        "\r\n" if any(line.endswith("\r\n") for line in lines) else "\n"
+    )
+
+    remove_idx: set[int] = set()
+    moved_lines: list[str] = []
+    moved_linenos: list[int] = []
+    for node in misplaced:
+        lineno = int(node.lineno)
+        end_lineno = int(node.end_lineno or lineno)
+        if end_lineno != lineno or lineno < 1 or lineno > len(lines):
+            return code, []
+        raw = lines[lineno - 1]
+        if ";" in raw:
+            return code, []
+        moved_lines.append(
+            raw if raw.endswith(("\n", "\r")) else raw + newline
+        )
+        remove_idx.add(lineno - 1)
+        moved_linenos.append(lineno)
+
+    if leading_future_end is not None:
+        insert_at = leading_future_end
+    elif doc_end is not None:
+        insert_at = doc_end
+    else:
+        insert_at = 0
+        for i, raw in enumerate(lines):
+            if i in remove_idx:
+                continue
+            stripped = raw.strip()
+            if stripped and not stripped.startswith("#"):
+                insert_at = i
+                break
+
+    kept = [raw for i, raw in enumerate(lines) if i not in remove_idx]
+    if insert_at > len(kept):
+        return code, []
+    rewritten = "".join(
+        kept[:insert_at] + moved_lines + kept[insert_at:]
+    )
+
+    if _syntax_error(rewritten, "<syntax-hoist>") is not None:
+        return code, []
+
+    def _non_future_lines(text: str) -> list[str] | None:
+        """Non-blank lines excluding every future-import node's line span.
+
+        Line spans come from the AST so non-canonical spacing is handled
+        consistently with the parser (P-386 review R-1).
+        """
+        try:
+            parsed = ast.parse(text)
+        except SyntaxError:
+            return None
+        future_lines: set[int] = set()
+        for node in ast.walk(parsed):
+            if _is_future_import_node(node):
+                start = int(getattr(node, "lineno", 0) or 0)
+                end = int(getattr(node, "end_lineno", start) or start)
+                future_lines.update(range(start, end + 1))
+        return [
+            line.strip()
+            for idx, line in enumerate(text.splitlines(), 1)
+            if idx not in future_lines and line.strip()
+        ]
+
+    original_lines = _non_future_lines(code)
+    rewritten_lines = _non_future_lines(rewritten)
+    if (
+        original_lines is None
+        or rewritten_lines is None
+        or original_lines != rewritten_lines
+    ):
+        return code, []
+
+    # Idempotence is structural: ``rewritten`` compiles, so a second call
+    # has no trigger and returns it unchanged (covered by tests; P-386 review
+    # R-3 removed the unreachable recursive re-check).
+    return rewritten, moved_linenos
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +395,47 @@ def _blueprint_inputs_digest(topic: str, exp_plan: str, metric: str) -> str:
     from researchclaw.pipeline.step_journal import hash_text
 
     return hash_text("\n---\n".join([str(topic), str(metric), str(exp_plan or "")]))
+
+
+def _failure_class_for_reason(reason: str) -> str:
+    """Map a module-failure reason to the S-4 failure-class enum."""
+    value = _FAILURE_CLASS_BY_REASON.get(str(reason or ""), "exception")
+    return value if value in FILE_GENERATION_FAILURE_CLASSES else "exception"
+
+
+def _latest_blueprint_done(
+    steps: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Newest done blueprint row, scanning any variant (P-388 S-1).
+
+    ``step_journal.last_done`` requires an exact variant match; the blueprint
+    can be journalled as ``first``/``retry``/``yaml_repair``/``size_split``
+    and finally ``final``, so resume scans backwards for any valid done row.
+    """
+    for entry in reversed(steps):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("step_id") != "blueprint":
+            continue
+        if entry.get("status") != "done":
+            continue
+        if entry.get("truncated"):
+            continue
+        outputs = entry.get("outputs")
+        if not isinstance(outputs, dict) or not outputs:
+            continue
+        return entry
+    return None
+
+
+def _module_import_name(file_name: str) -> str:
+    """Convert a blueprint file name to an importable dotted module name."""
+    rel = str(file_name or "").replace("\\", "/").lstrip("/")
+    if rel.endswith(".py"):
+        rel = rel[:-3]
+    if rel.endswith("/__init__"):
+        rel = rel[: -len("/__init__")]
+    return rel.replace("/", ".")
 
 
 # B-32 M1: a block-sequence item whose natural-language value ends with a
@@ -189,6 +497,20 @@ _BLUEPRINT_DETAIL_SUFFIX = (
 )
 
 BLUEPRINT_DETAIL_BATCH = 2
+# P-393 (S-1): rollback switch + retry budget for segmented detail calls.
+BLUEPRINT_DETAIL_GUARD_ENABLED = True
+BLUEPRINT_DETAIL_RETRIES = 1
+_BLUEPRINT_DETAIL_KEYS = ("classes", "functions", "required_symbols", "symbols")
+_BLUEPRINT_DETAIL_RETRY_SUFFIX = (
+    "\n\n---\n"
+    "Your previous detail answer could not be parsed as YAML. Re-emit the "
+    "SAME per-file contracts as valid YAML only.\n"
+    "Rules:\n"
+    "- Output exactly one ```yaml fenced block and nothing else.\n"
+    "- Quote every signature, type and pseudocode string safely; never put "
+    "raw double quotes inside unquoted YAML scalars.\n"
+    "- Do not omit any file listed above.\n"
+)
 
 # P-316: when no critical row names a file, the repair used to rewrite every
 # module.  A scoped defect must never spend the whole project's output budget.
@@ -538,7 +860,15 @@ class CodeAgent:
         self._log: list[str] = []
         self._sandbox: _SandboxLike | None = None
         # B-32 M1: diagnostics for the single-shot fallback record.
-        self._codegen_diag: dict[str, Any] = {}
+        # P-388 S-5: schema v2 extended keys (timings/ladder/resume/sizes).
+        self._codegen_diag: dict[str, Any] = {
+            "phase_timings": {},
+            "ladder_history": [],
+            "resume": {"blueprint": {}, "files": []},
+            "file_sizes": [],
+        }
+        # P-388 S-3: per-role sticky output-budget floors after truncation.
+        self._ladder_sticky: dict[str, int] = {}
         # P-230 (B-5): provenance of the persisted blueprint.
         self._blueprint_source = "model"
         self._last_blueprint_error = ""
@@ -724,6 +1054,7 @@ class CodeAgent:
         Returns (raw_yaml_str, parsed_blueprint_dict_or_None).
         """
         self._log_event("Phase 1: Blueprint planning")
+        _phase1_t0 = time.perf_counter()
 
         sp = self._pm.sub_prompt(
             "architecture_planning",
@@ -755,11 +1086,39 @@ class CodeAgent:
             )
             self._log_event("  Injected matched skills into blueprint prompt")
 
-        _start = (
-            self._model_limits().default_output_tokens or DEFAULT_OUTPUT_TOKENS
+        _inputs_digest = _blueprint_inputs_digest(topic, exp_plan, metric)
+        _prompt_version = str(getattr(sp, "version", "") or "")
+        # P-388 S-1: reuse the canonical blueprint when the journal and disk
+        # still match — zero LLM calls on re-entry.
+        _resumed = self._try_resume_blueprint(
+            inputs_digest=_inputs_digest,
+            prompt_version=_prompt_version,
         )
+        if _resumed is not None:
+            _resumed_text, _resumed_bp = _resumed
+            self._codegen_diag.setdefault("phase_timings", {})[
+                "phase1_sec"
+            ] = round(time.perf_counter() - _phase1_t0, 3)
+            self._write_codegen_diag_summary()
+            self._log_event(
+                "  Phase 1 resumed blueprint from steps.jsonl (digest match)"
+            )
+            return _resumed_text, _resumed_bp
+
+        if LADDER_START_POLICY_ENABLED:
+            _start = ladder_start_for_role(
+                "blueprint",
+                self._model_limits(),
+                sticky_floor=self._ladder_sticky.get("blueprint", 0),
+            )
+        else:
+            _start = (
+                self._model_limits().default_output_tokens
+                or DEFAULT_OUTPUT_TOKENS
+            )
         resp, _budget = self._chat_with_ladder(
             sp.system, sp.user, start=_start, label="Blueprint",
+            role="blueprint",
         )
         variant = "retry" if _budget != _start else "first"
 
@@ -777,8 +1136,8 @@ class CodeAgent:
         self._persist_blueprint(
             arch_spec,
             variant=variant,
-            inputs_digest=_blueprint_inputs_digest(topic, exp_plan, metric),
-            prompt_version=getattr(sp, "version", ""),
+            inputs_digest=_inputs_digest,
+            prompt_version=_prompt_version,
         )
 
         # Parse YAML into structured blueprint
@@ -826,17 +1185,14 @@ class CodeAgent:
                 sp.system,
                 sp.user,
                 variant="yaml_repair",
-                inputs_digest=_blueprint_inputs_digest(topic, exp_plan, metric),
-                prompt_version=getattr(sp, "version", ""),
+                inputs_digest=_inputs_digest,
+                prompt_version=_prompt_version,
             )
             if blueprint is not None:
                 arch_spec = repaired
         if blueprint:
             n_files = len(blueprint.get("files", []))
             self._log_event(f"  Parsed blueprint: {n_files} files")
-            # P-230 (B-1): replace the raw transport YAML with canonical
-            # serialization so downstream gates can always parse it.
-            self._write_canonical_blueprint(blueprint)
             # P-238 (D-4): a file that cannot fit one response is split before
             # any generation budget is spent.  Best-effort only.
             if self._cfg.sequential_generation:
@@ -853,20 +1209,29 @@ class CodeAgent:
                         sp.system,
                         sp.user,
                         signals=signals,
-                        inputs_digest=_blueprint_inputs_digest(
-                            topic, exp_plan, metric,
-                        ),
-                        prompt_version=getattr(sp, "version", ""),
+                        inputs_digest=_inputs_digest,
+                        prompt_version=_prompt_version,
                     )
                     if split_bp is not None:
                         arch_spec, blueprint = split_text, split_bp
                         self._codegen_diag["blueprint_size_split"] = "applied"
                     else:
                         self._codegen_diag["blueprint_size_split"] = "failed"
-            self._write_blueprint_size(blueprint)
+            # P-388 S-1: canonical write + final journal row happen once after
+            # compact/segmented/yaml_repair/size_split have all settled.
+            self._finalize_blueprint(
+                arch_spec,
+                blueprint,
+                inputs_digest=_inputs_digest,
+                prompt_version=_prompt_version,
+            )
         else:
             self._log_event("  WARNING: Could not parse blueprint YAML")
 
+        self._codegen_diag.setdefault("phase_timings", {})[
+            "phase1_sec"
+        ] = round(time.perf_counter() - _phase1_t0, 3)
+        self._write_codegen_diag_summary()
         return arch_spec, blueprint
 
     def _compact_blueprint_retry(
@@ -920,20 +1285,68 @@ class CodeAgent:
         ]
         if not files:
             return None, ""
+        detail_failures: list[str] = []
+        detail_retries = 0
         for start in range(0, len(files), BLUEPRINT_DETAIL_BATCH):
             batch = files[start:start + BLUEPRINT_DETAIL_BATCH]
-            detail = self._blueprint_contract_call(
-                system,
-                self._blueprint_detail_prompt(batch) + _BLUEPRINT_DETAIL_SUFFIX,
-                max_tokens=8192,
+            detail_prompt = (
+                self._blueprint_detail_prompt(batch) + _BLUEPRINT_DETAIL_SUFFIX
             )
+            detail = self._blueprint_contract_call(
+                system, detail_prompt, max_tokens=8192,
+            )
+            if detail is None and BLUEPRINT_DETAIL_GUARD_ENABLED:
+                for _ in range(max(0, BLUEPRINT_DETAIL_RETRIES)):
+                    detail_retries += 1
+                    detail = self._blueprint_contract_call(
+                        system,
+                        detail_prompt + _BLUEPRINT_DETAIL_RETRY_SUFFIX,
+                        max_tokens=8192,
+                    )
+                    if detail is not None:
+                        break
             if detail is not None:
                 self._merge_blueprint_details(skeleton, detail)
+            else:
+                detail_failures.extend(
+                    str(entry.get("name") or "") for entry in batch
+                )
+        missing_details = self._blueprint_missing_details(skeleton)
+        detail_problem = bool(detail_failures or missing_details)
+        if detail_problem:
+            logger.warning(
+                "Segmented blueprint details incomplete: failures=%s missing=%s",
+                sorted(set(detail_failures)), missing_details,
+            )
+        fail_closed = detail_problem and BLUEPRINT_DETAIL_GUARD_ENABLED
+        self._codegen_diag["blueprint_segmentation_detail"] = {
+            "adopted": not fail_closed,
+            "files": len(files),
+            "detail_retries": detail_retries,
+            "detail_failures": sorted(set(detail_failures)),
+            "missing_files": missing_details,
+        }
+        if fail_closed:
+            return None, ""
         if not self._is_valid_blueprint(skeleton):
             return None, ""
         import yaml
 
         return skeleton, yaml.safe_dump(skeleton, sort_keys=False, allow_unicode=True)
+
+    @staticmethod
+    def _blueprint_missing_details(blueprint: dict[str, Any]) -> list[str]:
+        """P-393 (S-1): files with no per-file contract after segmented merge."""
+        missing: list[str] = []
+        for entry in blueprint.get("files") or []:
+            if not isinstance(entry, dict):
+                continue
+            if not any(
+                isinstance(entry.get(key), list) and entry.get(key)
+                for key in _BLUEPRINT_DETAIL_KEYS
+            ):
+                missing.append(str(entry.get("name") or ""))
+        return missing
 
     def _blueprint_contract_call(
         self, system: str, user: str, *, max_tokens: int,
@@ -1338,10 +1751,16 @@ class CodeAgent:
         if details:
             try:
                 path = Path(self._stage_dir) / "module_failures.jsonl"
+                failure_class = _failure_class_for_reason(reason)
                 with path.open("a", encoding="utf-8") as handle:
                     handle.write(
                         json.dumps(
-                            {"file": file_name, "reason": reason, **details},
+                            {
+                                "file": file_name,
+                                "reason": reason,
+                                **details,
+                                "failure_class": failure_class,
+                            },
                             ensure_ascii=False,
                         )
                         + "\n"
@@ -1352,6 +1771,7 @@ class CodeAgent:
                     file_name,
                     exc,
                 )
+        self._write_codegen_diag_summary()
         try:
             append_step(
                 self._stage_dir,
@@ -1413,6 +1833,135 @@ class CodeAgent:
         )
         return hash_text(joined)
 
+    def _try_resume_blueprint(
+        self, *, inputs_digest: str, prompt_version: str,
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Reuse the canonical blueprint when journal + disk still match.
+
+        P-388 S-1: scans every blueprint variant via ``_latest_blueprint_done``
+        (``step_journal.last_done`` needs an exact variant) and validates the
+        digest through ``should_skip`` before parsing.  Any failure records a
+        miss reason and returns ``None`` so generation follows the old path.
+        """
+        def _miss(reason: str) -> None:
+            self._codegen_diag.setdefault("resume", {})["blueprint"] = {
+                "hit": False,
+                "reason": reason,
+            }
+            return None
+
+        if not BLUEPRINT_RESUME_ENABLED or not getattr(
+            self._cfg, "resume_from_journal", False,
+        ):
+            return _miss("disabled")
+        from researchclaw.pipeline import step_journal
+
+        try:
+            steps = self._journal_steps or step_journal.load_steps(
+                self._stage_dir,
+            )
+        except Exception as exc:  # noqa: BLE001 - resume is optional
+            self._log_event(
+                f"  WARNING: could not read step journal: {exc}",
+            )
+            return _miss("no_journal")
+        if not steps:
+            return _miss("no_journal")
+        last = _latest_blueprint_done(steps)
+        if last is None:
+            return _miss("no_journal")
+        if not self._journal_version:
+            try:
+                self._journal_version = step_journal.code_version()
+            except Exception:  # noqa: BLE001 - best-effort version probe
+                self._journal_version = ""
+        yaml_path = self._stage_dir / "architecture_spec.yaml"
+        try:
+            yaml_text = yaml_path.read_text(encoding="utf-8")
+        except OSError:
+            return _miss("missing_file")
+        ok = step_journal.should_skip(
+            last,
+            inputs_digest=inputs_digest,
+            files_on_disk={
+                "architecture_spec.yaml": step_journal.hash_text(yaml_text),
+            },
+            code_version_value=self._journal_version or None,
+            prompt_version=prompt_version,
+        )
+        if not ok:
+            return _miss("digest_mismatch")
+        try:
+            import yaml
+
+            loaded = yaml.safe_load(yaml_text)
+        except Exception:  # noqa: BLE001 - invalid YAML is a cache miss
+            loaded = None
+        blueprint: Any = (
+            loaded if isinstance(loaded, dict) and "files" in loaded else None
+        )
+        if blueprint is None:
+            blueprint = self._parse_blueprint(yaml_text)
+        if not isinstance(blueprint, dict) or not self._is_valid_blueprint(
+            blueprint,
+        ):
+            return _miss("invalid_blueprint")
+        ensure_metric_declaration(blueprint, getattr(self, "_metric", ""))
+        ensure_data_entry_contract(blueprint)
+        ensure_train_entry_contract(blueprint)
+        ensure_monitor_entry_contract(blueprint)
+        self._blueprint_source = "resumed"
+        self._journal_steps = steps
+        self._codegen_diag.setdefault("resume", {})["blueprint"] = {
+            "hit": True,
+            "reason": "digest_match",
+        }
+        self._write_blueprint_size(blueprint)
+        return yaml_text, blueprint
+
+    def _finalize_blueprint(
+        self,
+        arch_spec: str,
+        blueprint: dict[str, Any],
+        *,
+        inputs_digest: str,
+        prompt_version: str,
+    ) -> None:
+        """Write the canonical blueprint and append the final journal row.
+
+        P-388 S-1: the early ``_persist_blueprint`` row protects against a
+        crash, but its digest may describe raw transport YAML.  After all
+        compact/segmented/repair/split steps settle, this writes the canonical
+        YAML + JSON twin and journals ``variant="final"`` whose output digest
+        matches the file on disk.
+        """
+        text = self._write_canonical_blueprint(blueprint)
+        if not text:
+            return
+        from researchclaw.pipeline.step_journal import append_step, hash_text
+
+        try:
+            row = append_step(
+                self._stage_dir,
+                step_id="blueprint",
+                variant="final",
+                status="done",
+                inputs_digest=inputs_digest,
+                outputs={"architecture_spec.yaml": hash_text(text)},
+                prompt_version=prompt_version,
+            )
+            if isinstance(self._journal_steps, list):
+                self._journal_steps.append(row)
+            self._journal_version = str(
+                row.get("code_version") or self._journal_version
+            )
+        except Exception as exc:  # noqa: BLE001 - journal is best-effort
+            self._log_event(
+                f"  WARNING: could not append blueprint final record: {exc}",
+            )
+        self._write_blueprint_size(blueprint)
+        self._write_codegen_diag_summary()
+
     def _persist_blueprint(
         self,
         arch_spec: str,
@@ -1451,13 +2000,17 @@ class CodeAgent:
         except Exception:  # noqa: BLE001 - journal is best-effort
             self._log_event("  WARNING: could not append blueprint step record")
 
-    def _write_canonical_blueprint(self, blueprint: dict[str, Any]) -> None:
+    def _write_canonical_blueprint(
+        self, blueprint: dict[str, Any],
+    ) -> str | None:
         """Persist the parsed blueprint as canonical YAML plus a JSON twin.
 
         P-230 (B-1): the model's raw YAML is only a transport format.  Dumping
         the parsed dict lets ``yaml.safe_dump`` quote every value that contains
         ``:`` — run N's ``signature: (config: Config, ...)`` broke the file that
         the gates read while the in-memory copy had parsed fine.
+
+        Returns the canonical YAML text on success, ``None`` when writing failed.
         """
         if ensure_metric_declaration(blueprint, getattr(self, "_metric", "")):
             self._log_event(
@@ -1471,6 +2024,10 @@ class CodeAgent:
             self._log_event(
                 "  Probe train contract injected: module-level train_model(config, dataset)"
             )
+        if ensure_monitor_entry_contract(blueprint):
+            self._log_event(
+                "  Probe monitor contract injected: score() + fit_calibration()/fit()"
+            )
         try:
             import yaml
 
@@ -1480,39 +2037,64 @@ class CodeAgent:
             )
         except Exception as exc:  # noqa: BLE001 - persistence is best-effort
             self._log_event(f"  WARNING: could not serialize blueprint: {exc}")
-            return
+            return None
         try:
             path = self._stage_dir / "architecture_spec.yaml"
             tmp = path.with_name(path.name + ".tmp")
             tmp.write_text(text, encoding="utf-8")
             tmp.replace(path)
-            (self._stage_dir / "architecture_spec.json").write_text(
+            json_path = self._stage_dir / "architecture_spec.json"
+            json_tmp = json_path.with_name(json_path.name + ".tmp")
+            json_tmp.write_text(
                 json.dumps(blueprint, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            json_tmp.replace(json_path)
         except OSError as exc:  # noqa: BLE001
             self._log_event(f"  WARNING: could not persist blueprint: {exc}")
-            return
+            return None
         if self._blueprint_source == "model":
             self._blueprint_source = "canonical"
         self._log_event(
             f"  Canonical blueprint written ({len(text)} chars, "
             f"source={self._blueprint_source})"
         )
+        return text
 
     def _write_blueprint_size(self, blueprint: dict[str, Any]) -> None:
         """Persist planning/actual size telemetry (P-238 D-5 evidence)."""
+        planned = [
+            {
+                "file": str(spec.get("name") or ""),
+                "est_lines": _estimate_module_lines(spec),
+            }
+            for spec in blueprint.get("files", []) or []
+            if isinstance(spec, dict)
+        ]
+        actual_by_file = {
+            str(entry.get("file")): entry
+            for entry in (self._codegen_diag.get("file_sizes") or [])
+            if isinstance(entry, dict) and entry.get("file")
+        }
+        merged_files: list[dict[str, Any]] = []
+        planned_names: set[str] = set()
+        for item in planned:
+            merged = dict(item)
+            planned_names.add(item["file"])
+            actual = actual_by_file.get(item["file"])
+            if actual:
+                for key in ("actual_lines", "est_tokens"):
+                    if key in actual:
+                        merged[key] = actual[key]
+            merged_files.append(merged)
+        for name, actual in actual_by_file.items():
+            if name not in planned_names:
+                merged_files.append(dict(actual))
+        self._codegen_diag["file_sizes"] = merged_files
         payload: dict[str, Any] = {
             "max_lines": BLUEPRINT_MAX_FILE_LINES,
             "max_output_tokens": BLUEPRINT_MAX_OUTPUT_TOKENS,
-            "files": [
-                {
-                    "file": str(spec.get("name") or ""),
-                    "est_lines": _estimate_module_lines(spec),
-                }
-                for spec in blueprint.get("files", []) or []
-                if isinstance(spec, dict)
-            ],
+            "files": merged_files,
         }
         for key in (
             "oversize_planned",
@@ -1533,6 +2115,49 @@ class CodeAgent:
             tmp.replace(path)
         except OSError as exc:  # noqa: BLE001 - telemetry must not break codegen
             logger.warning("could not record blueprint size telemetry: %s", exc)
+
+    def _write_codegen_diag_summary(self) -> None:
+        """Persist generation diagnostics schema v2 (P-388 S-5).
+
+        Always written on success and failure.  ``syntax_hoist`` /
+        ``syntax_repairs`` / ``module_failures`` / ``file_smoke`` stay optional
+        (omitted when empty), while ``phase_timings`` / ``ladder_history`` /
+        ``resume`` / ``file_sizes`` are always present.  Only digests, counters,
+        paths and line numbers are stored (never prompts or code body, I-2).
+        """
+        diag = self._codegen_diag
+        payload: dict[str, Any] = {
+            "phase_timings": diag.get("phase_timings") or {},
+            "ladder_history": diag.get("ladder_history") or [],
+            "resume": diag.get("resume") or {"blueprint": {}, "files": []},
+            "file_sizes": diag.get("file_sizes") or [],
+        }
+        for key in (
+            "syntax_hoist",
+            "syntax_repairs",
+            "module_failures",
+            "file_smoke",
+            "blueprint_segmentation_detail",
+            "entry_completeness",
+        ):
+            if diag.get(key):
+                payload[key] = diag[key]
+        try:
+            directory = Path(self._stage_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / "codegen_diag.json"
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(
+                json.dumps(
+                    {"schema_version": 2, **payload},
+                    indent=2,
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            tmp.replace(path)
+        except OSError as exc:  # noqa: BLE001 - diagnostics must not break codegen
+            logger.warning("could not record codegen diagnostics: %s", exc)
 
     def _build_domain_context(self) -> str:
         """Build domain-specific context for injection into prompts.
@@ -1730,10 +2355,44 @@ class CodeAgent:
                 signals.append({"file": name, "est_lines": lines})
         return signals
 
+    def _update_file_size_entry(
+        self, file_name: str, *, actual_lines: int, est_tokens: int,
+    ) -> None:
+        """Record actual module size in ``file_sizes`` (P-388 S-5)."""
+        entries = self._codegen_diag.setdefault("file_sizes", [])
+        if not isinstance(entries, list):
+            entries = []
+            self._codegen_diag["file_sizes"] = entries
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("file") == file_name:
+                entry["actual_lines"] = int(actual_lines)
+                entry["est_tokens"] = int(est_tokens)
+                return
+        entries.append({
+            "file": file_name,
+            "actual_lines": int(actual_lines),
+            "est_tokens": int(est_tokens),
+        })
+
+    def _record_phase2_file_elapsed(
+        self, file_name: str, started_perf: float,
+    ) -> None:
+        """Record one module's Phase 2 duration (P-388 S-5)."""
+        elapsed = round(time.perf_counter() - started_perf, 3)
+        timings = self._codegen_diag.setdefault("phase_timings", {})
+        per_file = timings.setdefault("per_file", {})
+        if isinstance(per_file, dict):
+            per_file[file_name] = elapsed
+
     def _record_actual_module_size(self, file_name: str, code: str) -> None:
         """Flag a generated module that blew the planned budget (P-238)."""
         lines = code.count("\n") + (0 if code.endswith("\n") else 1)
         tokens = (len(code) + 3) // 4
+        self._update_file_size_entry(
+            file_name,
+            actual_lines=len(code.splitlines()),
+            est_tokens=int(len(code) / CHARS_PER_TOKEN),
+        )
         if (
             lines > BLUEPRINT_MAX_FILE_LINES
             or tokens > BLUEPRINT_MAX_OUTPUT_TOKENS
@@ -1787,6 +2446,39 @@ class CodeAgent:
             self._journal_steps = []
             self._journal_version = ""
 
+    def _try_resume_module_detailed(
+        self,
+        file_name: str,
+        *,
+        inputs_digest: str,
+        prompt_version: str,
+    ) -> tuple[str | None, str]:
+        """Resume one module and return ``(code, reason)`` (P-388 S-4)."""
+        if not getattr(self._cfg, "resume_from_journal", False):
+            return None, "disabled"
+        from researchclaw.pipeline import step_journal
+
+        last = step_journal.last_done(
+            self._journal_steps, "generate_file", file_name,
+        )
+        if last is None:
+            return None, "no_done"
+        path = self._stage_dir / "experiment" / file_name
+        try:
+            code = path.read_text(encoding="utf-8")
+        except OSError:
+            return None, "missing_file"
+        ok = step_journal.should_skip(
+            last,
+            inputs_digest=inputs_digest,
+            files_on_disk={file_name: step_journal.hash_text(code)},
+            code_version_value=self._journal_version,
+            prompt_version=prompt_version,
+        )
+        if not ok:
+            return None, "digest_mismatch"
+        return code, "digest_match"
+
     def _try_resume_module(
         self,
         file_name: str,
@@ -1800,28 +2492,12 @@ class CodeAgent:
         inputs/code version/prompt version, and an identical on-disk digest —
         so a changed blueprint, prompt or generator is always a cache miss.
         """
-        if not getattr(self._cfg, "resume_from_journal", False):
-            return None
-        from researchclaw.pipeline import step_journal
-
-        last = step_journal.last_done(
-            self._journal_steps, "generate_file", file_name,
-        )
-        if last is None:
-            return None
-        path = self._stage_dir / "experiment" / file_name
-        try:
-            code = path.read_text(encoding="utf-8")
-        except OSError:
-            return None
-        ok = step_journal.should_skip(
-            last,
+        code, _reason = self._try_resume_module_detailed(
+            file_name,
             inputs_digest=inputs_digest,
-            files_on_disk={file_name: step_journal.hash_text(code)},
-            code_version_value=self._journal_version,
             prompt_version=prompt_version,
         )
-        return code if ok else None
+        return code
 
     @staticmethod
     def _compress_dependencies(
@@ -1952,6 +2628,7 @@ class CodeAgent:
     ) -> dict[str, str]:
         """Generate files one-by-one following blueprint dependency order."""
         self._log_event("Phase 2: Sequential generation (blueprint-guided)")
+        _phase2_t0 = time.perf_counter()
         self._load_resume_context()
 
         generated_files: dict[str, str] = {}
@@ -1980,6 +2657,7 @@ class CodeAgent:
                 f"(order={file_spec.get('generation_order')})"
             )
             file_t0 = time.time()
+            _file_perf_t0 = time.perf_counter()
 
             # Build dependency context
             deps = file_spec.get("dependencies", [])
@@ -2049,16 +2727,26 @@ class CodeAgent:
             )
             # P-266 D-4: reuse a module the journal already records as done when
             # its inputs and the on-disk file still match.
-            _resume_code = self._try_resume_module(
+            _resume_code, _resume_reason = self._try_resume_module_detailed(
                 file_name,
                 inputs_digest=hash_text(file_spec_str + "\n---\n" + dep_code),
                 prompt_version=str(getattr(sp, "version", "") or ""),
             )
+            self._codegen_diag.setdefault("resume", {}).setdefault(
+                "files", [],
+            ).append({
+                "file": file_name,
+                "hit": _resume_code is not None,
+                "reason": _resume_reason,
+            })
             if _resume_code is not None:
                 generated_files[file_name] = _resume_code
                 code_memory[file_name] = self._build_code_summary(
                     file_name, _resume_code,
                 )
+                self._record_actual_module_size(file_name, _resume_code)
+                self._record_phase2_file_elapsed(file_name, _file_perf_t0)
+                self._write_codegen_diag_summary()
                 self._log_event(
                     f"  {file_name}: resumed from steps.jsonl (digest match)"
                 )
@@ -2091,12 +2779,28 @@ class CodeAgent:
                 self._log_event(
                     f"  {file_name}: thinking tier {_extra_body}"
                 )
-            _start = (
-                self._model_limits().default_output_tokens or DEFAULT_OUTPUT_TOKENS
-            )
+            if LADDER_START_POLICY_ENABLED:
+                _est_lines = _estimate_module_lines(file_spec)
+                _est_tokens = int(
+                    _est_lines
+                    * BLUEPRINT_MAX_OUTPUT_TOKENS
+                    / BLUEPRINT_MAX_FILE_LINES
+                )
+                _start = ladder_start_for_role(
+                    "codegen",
+                    self._model_limits(),
+                    est_output_tokens=_est_tokens,
+                    sticky_floor=self._ladder_sticky.get("codegen", 0),
+                )
+            else:
+                _start = (
+                    self._model_limits().default_output_tokens
+                    or DEFAULT_OUTPUT_TOKENS
+                )
             resp, budget = self._chat_with_ladder(
                 sp.system, sp.user, start=_start,
                 extra_body=_extra_body or None, label=file_name,
+                role="codegen",
             )
 
             # Extract code from response.  M1-a closes an unterminated fence
@@ -2113,9 +2817,11 @@ class CodeAgent:
                 self._codegen_diag.setdefault("module_failures", []).append({
                     "file": file_name,
                     "reason": reason,
+                    "failure_class": _failure_class_for_reason(reason),
                     "budget_tokens": budget,
                     "response_chars": len(str(getattr(resp, "content", "") or "")),
                 })
+                self._record_phase2_file_elapsed(file_name, _file_perf_t0)
                 self._record_module_failure(
                     file_name=file_name,
                     reason=reason,
@@ -2243,11 +2949,15 @@ class CodeAgent:
                         ).append({
                             "file": file_name,
                             "reason": reason,
+                            "failure_class": _failure_class_for_reason(reason),
                             "budget_tokens": budget,
                             "missing_symbols": missing[:20],
                             "contract_violations": violations[:20],
                             "symbol_only_repair": bool(_merged),
                         })
+                        self._record_phase2_file_elapsed(
+                            file_name, _file_perf_t0,
+                        )
                         self._record_module_failure(
                             file_name=file_name,
                             reason=reason,
@@ -2276,32 +2986,350 @@ class CodeAgent:
             # P-268: ast.parse accepts a misplaced ``from __future__``; only
             # compile() rejects it.  Check at the module boundary so the stage
             # fails here instead of at the exit smoke gate hours later.
-            try:
-                compile(code, file_name, "exec")
-            except SyntaxError as exc:
-                message = (
-                    f"{file_name}: generated module does not compile "
-                    f"(line {exc.lineno}): {exc.msg}"
+            # P-386 (S-1/S-2): recover first — deterministic future hoist,
+            # then at most one feedback repair round — and only then fail.
+            _syntax_err = _syntax_error(code, file_name)
+            if _syntax_err is not None:
+                _syntax_line = int(_syntax_err.lineno or 0)
+                _syntax_msg = str(_syntax_err.msg or "")
+                _syntax_hoist_applied = False
+                _syntax_repair_attempted = False
+                if SYNTAX_HOIST_ENABLED:
+                    _hoisted, _moved = hoist_late_future_imports(code)
+                    if _moved and _syntax_error(_hoisted, file_name) is None:
+                        self._codegen_diag.setdefault(
+                            "syntax_hoist", [],
+                        ).append({
+                            "file": file_name,
+                            "moved_lines": _moved,
+                            "before_digest": hash_text(code),
+                            "after_digest": hash_text(_hoisted),
+                        })
+                        self._log_event(
+                            f"  {file_name}: hoisted misplaced future "
+                            "import(s) from line(s) "
+                            + ", ".join(str(n) for n in _moved)
+                        )
+                        code = _hoisted
+                        _syntax_hoist_applied = True
+                        _syntax_err = None
+                if _syntax_err is not None and SYNTAX_REPAIR_ROUNDS > 0:
+                    for _repair_round in range(1, SYNTAX_REPAIR_ROUNDS + 1):
+                        _syntax_line = int(_syntax_err.lineno or 0)
+                        _syntax_msg = str(_syntax_err.msg or "")
+                        _repair_t0 = time.time()
+                        repair_user = sp.user + (
+                            "\n\nSYNTAX ERROR: The previous response failed to "
+                            f"compile as {file_name} at line {_syntax_line}: "
+                            f"{_syntax_msg}. Re-emit the COMPLETE file "
+                            f"\"{file_name}\" fixing only this syntax error. "
+                            "Keep every function, class, constant and behavior "
+                            "intact."
+                        )
+                        _syntax_repair_attempted = True
+                        _repair_resp = self._chat(
+                            sp.system, repair_user, max_tokens=budget,
+                            **_extra_kwargs,
+                        )
+                        _repair_truncated = bool(
+                            getattr(_repair_resp, "truncated", False)
+                        )
+                        _repair_rungs = [int(budget)]
+                        _repair_calls = 1
+                        _repair_truncated_count = 1 if _repair_truncated else 0
+                        if _repair_truncated and budget < 32768:
+                            _repair_rungs.append(32768)
+                            _repair_resp = self._chat(
+                                sp.system, repair_user, max_tokens=32768,
+                                **_extra_kwargs,
+                            )
+                            _repair_calls += 1
+                            _repair_truncated = bool(
+                                getattr(_repair_resp, "truncated", False)
+                            )
+                            if _repair_truncated:
+                                _repair_truncated_count += 1
+                        self._codegen_diag.setdefault(
+                            "ladder_history", [],
+                        ).append({
+                            "label": f"{file_name}:syntax_repair",
+                            "role": "repair",
+                            "start": int(budget),
+                            "rungs": _repair_rungs,
+                            "budget": int(_repair_rungs[-1]),
+                            "truncated_count": int(_repair_truncated_count),
+                            "calls": int(_repair_calls),
+                            "elapsed_sec": round(time.time() - _repair_t0, 3),
+                        })
+                        _code2 = self._extract_single_file_code(
+                            _repair_resp.content, file_name,
+                        )
+                        if not (_code2 and not _repair_truncated):
+                            continue
+                        _code2, _ = synthesize_constant_defaults(
+                            blueprint, file_name, _code2,
+                            missing_symbols(blueprint, file_name, _code2),
+                        )
+                        if (
+                            _syntax_error(_code2, file_name) is not None
+                            or file_contract_violations(
+                                blueprint, file_name, _code2,
+                            )
+                        ):
+                            continue
+                        code = _code2
+                        resp = _repair_resp
+                        _syntax_err = None
+                        self._codegen_diag.setdefault(
+                            "syntax_repairs", [],
+                        ).append({
+                            "file": file_name,
+                            "line": _syntax_line,
+                            "message": _syntax_msg,
+                            "repaired": True,
+                        })
+                        attempt_ledger.record(
+                            self._stage_dir,
+                            round_no=_repair_round,
+                            phase="syntax_repair",
+                            files=(file_name,),
+                            issues=(
+                                f"line {_syntax_line}: {_syntax_msg}",
+                            ),
+                            outcome="repaired",
+                        )
+                        self._journal_progress_step(
+                            "syntax_repair",
+                            variant=file_name,
+                            status="done",
+                            inputs_digest=hash_text(
+                                f"{file_name}:{_syntax_line}:"
+                                f"{_syntax_msg}"
+                            ),
+                            model=str(
+                                getattr(_repair_resp, "model", "") or ""
+                            ),
+                            elapsed_sec=time.time() - _repair_t0,
+                            prompt_version=getattr(sp, "version", ""),
+                        )
+                        self._log_event(
+                            f"  {file_name}: syntax error fixed after "
+                            f"{_repair_round} repair round(s)"
+                        )
+                        break
+                if _syntax_err is not None:
+                    message = (
+                        f"{file_name}: generated module does not compile "
+                        f"(line {_syntax_line}): {_syntax_msg}"
+                    )
+                    self._codegen_diag.setdefault(
+                        "module_failures", [],
+                    ).append({
+                        "file": file_name,
+                        "reason": "syntax_error",
+                        "failure_class": _failure_class_for_reason(
+                            "syntax_error",
+                        ),
+                        "line": _syntax_line,
+                        "repair_attempted": _syntax_repair_attempted,
+                        "hoisted": _syntax_hoist_applied,
+                    })
+                    self._record_phase2_file_elapsed(file_name, _file_perf_t0)
+                    self._record_module_failure(
+                        file_name=file_name,
+                        reason="syntax_error",
+                        truncated=False,
+                        file_spec_str=file_spec_str,
+                        dep_code=dep_code,
+                        prompt_version=getattr(sp, "version", ""),
+                        model=str(getattr(resp, "model", "") or ""),
+                        details={
+                            "line": _syntax_line,
+                            "message": _syntax_msg,
+                            "repair_attempted": _syntax_repair_attempted,
+                            "hoisted": _syntax_hoist_applied,
+                        },
+                    )
+                    self._log_event(f"  ERROR: {message}")
+                    logger.error(
+                        "Stage 10 module generation failed: %s", message,
+                    )
+                    raise ModuleExtractionError(
+                        file_name=file_name, reason="syntax_error",
+                    ) from _syntax_err
+
+            # P-395 (P-394 DESIGN S-1): a syntactically valid response can
+            # still stop inside a data-entry function body (C-17: data.py
+            # ended in a comment inside get_dataset with no return).  P-262
+            # only ran after CodeAgent finished; check this file NOW, before
+            # file_smoke/write, and spend at most one bounded single-file
+            # repair.  Failure keeps the original code and leaves the P-262
+            # terminal entry_contract gate authoritative (no new exit class).
+            if ENTRY_COMPLETENESS_GUARD_ENABLED:
+                from researchclaw.pipeline.integration_probe import (
+                    check_entry_completeness as _check_entry_completeness,
                 )
-                self._codegen_diag.setdefault("module_failures", []).append({
-                    "file": file_name,
-                    "reason": "syntax_error",
-                    "line": exc.lineno,
-                })
+
+                _entry_issues = _check_entry_completeness({file_name: code})
+                if _entry_issues:
+                    _entry_record: dict[str, Any] = {
+                        "file": file_name,
+                        "detected": list(_entry_issues),
+                        "repair_attempted": False,
+                        "repaired": False,
+                        "budget_tokens": int(budget),
+                        "truncated": False,
+                        "response_chars": 0,
+                    }
+                    self._codegen_diag.setdefault(
+                        "entry_completeness", [],
+                    ).append(_entry_record)
+                    self._log_event(
+                        f"  WARNING: {file_name}: entry completeness issue "
+                        f"({_entry_issues[0][:120]}) — targeted single-file repair"
+                    )
+                    _entry_repaired = False
+                    for _ec_round in range(
+                        1, max(0, int(ENTRY_COMPLETENESS_REPAIR_ROUNDS)) + 1,
+                    ):
+                        _entry_record["repair_attempted"] = True
+                        _entry_t0 = time.time()
+                        _entry_issue_lines = "\n".join(
+                            f"- {issue}" for issue in _entry_issues
+                        )
+                        _entry_user = sp.user + (
+                            "\n\nINCOMPLETE ENTRY: The previous response for "
+                            f"\"{file_name}\" is missing a return statement:\n"
+                            f"{_entry_issue_lines}\n"
+                            f"Re-emit the COMPLETE file \"{file_name}\" fixing "
+                            "only this incompleteness. Keep every function, "
+                            "class, constant and behavior intact. If this file "
+                            "defines a data entry such as `get_dataset`, it "
+                            "MUST execute a `return` statement returning a "
+                            "mapping with 'X' (2-D, T>=64 rows) and 'y_next' "
+                            "(length T)."
+                        )
+                        try:
+                            _ec_resp = self._chat(
+                                sp.system, _entry_user, max_tokens=budget,
+                                **_extra_kwargs,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            _entry_record["error"] = f"{type(exc).__name__}"
+                            logger.warning(
+                                "Stage 10 entry completeness repair call failed "
+                                "for %s: %s", file_name, exc,
+                            )
+                            break
+                        _ec_truncated = bool(
+                            getattr(_ec_resp, "truncated", False)
+                        ) or str(
+                            getattr(_ec_resp, "finish_reason", "") or ""
+                        ) == "length"
+                        _ec_rungs = [int(budget)]
+                        _ec_calls = 1
+                        _ec_trunc_count = 1 if _ec_truncated else 0
+                        if _ec_truncated and budget < 32768:
+                            _ec_rungs.append(32768)
+                            _ec_resp = self._chat(
+                                sp.system, _entry_user, max_tokens=32768,
+                                **_extra_kwargs,
+                            )
+                            _ec_calls += 1
+                            _ec_truncated = bool(
+                                getattr(_ec_resp, "truncated", False)
+                            ) or str(
+                                getattr(_ec_resp, "finish_reason", "") or ""
+                            ) == "length"
+                            if _ec_truncated:
+                                _ec_trunc_count += 1
+                        _ec_budget = int(_ec_rungs[-1])
+                        _entry_record["budget_tokens"] = _ec_budget
+                        _entry_record["truncated"] = bool(_ec_truncated)
+                        _entry_record["response_chars"] = len(
+                            str(getattr(_ec_resp, "content", "") or "")
+                        )
+                        self._codegen_diag.setdefault(
+                            "ladder_history", [],
+                        ).append({
+                            "label": f"{file_name}:entry_completeness_repair",
+                            "role": "repair",
+                            "start": int(budget),
+                            "rungs": _ec_rungs,
+                            "budget": _ec_budget,
+                            "truncated_count": int(_ec_trunc_count),
+                            "calls": int(_ec_calls),
+                            "elapsed_sec": round(time.time() - _entry_t0, 3),
+                        })
+                        if _ec_truncated:
+                            continue
+                        _ec_code = self._extract_single_file_code(
+                            _ec_resp.content, file_name,
+                        )
+                        if not _ec_code:
+                            continue
+                        _ec_code, _ = synthesize_constant_defaults(
+                            blueprint, file_name, _ec_code,
+                            missing_symbols(blueprint, file_name, _ec_code),
+                        )
+                        if (
+                            _syntax_error(_ec_code, file_name) is not None
+                            or file_contract_violations(
+                                blueprint, file_name, _ec_code,
+                            )
+                            or _check_entry_completeness({file_name: _ec_code})
+                        ):
+                            continue
+                        code = _ec_code
+                        resp = _ec_resp
+                        _entry_repaired = True
+                        _entry_record["repaired"] = True
+                        attempt_ledger.record(
+                            self._stage_dir,
+                            round_no=_ec_round,
+                            phase="entry_completeness_repair",
+                            files=(file_name,),
+                            issues=tuple(_entry_issues),
+                            outcome="repaired",
+                        )
+                        self._log_event(
+                            f"  {file_name}: entry completeness restored after "
+                            f"{_ec_round} targeted repair round(s)"
+                        )
+                        break
+                    if not _entry_repaired:
+                        logger.warning(
+                            "Stage 10 entry completeness still unresolved for "
+                            "%s after targeted repair — keeping original module; "
+                            "P-262 entry_contract gate remains authoritative",
+                            file_name,
+                        )
+                        self._log_event(
+                            f"  WARNING: {file_name}: entry completeness not "
+                            "restored; keeping original module for P-262 gate"
+                        )
+
+            # P-388 S-2: lightweight runtime smoke after compile/contract
+            # gates, before the module joins generated_files.
+            try:
+                self._file_smoke_check(
+                    file_name,
+                    code,
+                    generated_files=generated_files,
+                    blueprint=blueprint,
+                )
+            except ModuleExtractionError:
+                self._record_phase2_file_elapsed(file_name, _file_perf_t0)
                 self._record_module_failure(
                     file_name=file_name,
-                    reason="syntax_error",
+                    reason="file_smoke_failed",
                     truncated=False,
                     file_spec_str=file_spec_str,
                     dep_code=dep_code,
                     prompt_version=getattr(sp, "version", ""),
                     model=str(getattr(resp, "model", "") or ""),
                 )
-                self._log_event(f"  ERROR: {message}")
-                logger.error("Stage 10 module generation failed: %s", message)
-                raise ModuleExtractionError(
-                    file_name=file_name, reason="syntax_error",
-                ) from exc
+                raise
 
             generated_files[file_name] = code
             self._record_actual_module_size(file_name, code)
@@ -2326,6 +3354,8 @@ class CodeAgent:
                 file_name, code,
             )
 
+            self._record_phase2_file_elapsed(file_name, _file_perf_t0)
+            self._write_codegen_diag_summary()
             self._log_event(
                 f"  {file_name}: {len(code.split(chr(10)))} lines, "
                 f"{len(code_memory[file_name].get('classes', []))} classes"
@@ -2333,7 +3363,11 @@ class CodeAgent:
 
         # P-238: record what each module actually cost, so D-5's reopen
         # criterion has evidence from real runs.
+        self._codegen_diag.setdefault("phase_timings", {})[
+            "phase2_sec"
+        ] = round(time.perf_counter() - _phase2_t0, 3)
         self._write_blueprint_size(blueprint)
+        self._write_codegen_diag_summary()
 
         # Verify we have main.py
         # B-29: never promote another file to main.py — renaming config.py
@@ -4020,6 +5054,15 @@ class CodeAgent:
                         f"syntax_error: {exc.msg} (line {exc.lineno})"
                     )
                     continue
+                # P-387 (S-5-c): ast.parse accepts a misplaced future import
+                # that compile() rejects; repair replies must satisfy both.
+                compile_err = _syntax_error(code, name)
+                if compile_err is not None:
+                    rejected[name] = (
+                        f"syntax_error: {compile_err.msg} "
+                        f"(line {compile_err.lineno})"
+                    )
+                    continue
             if name == "main.py":
                 issues = entrypoint_issues(code)
                 if issues:
@@ -4539,28 +5582,64 @@ class CodeAgent:
         start: int = DEFAULT_OUTPUT_TOKENS,
         extra_body: dict[str, Any] | None = None,
         label: str = "response",
+        role: str = "generic",
     ) -> tuple[Any, int]:
         """Escalate the output budget only while the reply is truncated (W-2).
 
         Rungs come from the endpoint registry: an unknown endpoint keeps the
         pre-P-240 ``start → 32,768`` ladder, while a model advertising 65,536
         adds the third rung.  Non-``length`` failures never escalate.
+
+        P-388 S-3: records one ``ladder_history`` entry per call and raises
+        the per-role sticky floor after a truncation so later calls of the
+        same role do not probe from the low rung again.
         """
-        steps = output_ladder(self._model_limits(), start=start)
+        started = time.perf_counter()
+        limits = self._model_limits()
+        steps = output_ladder(limits, start=start)
+        cap = max(
+            int(steps[0]),
+            int(getattr(limits, "max_output_tokens", 0) or 0),
+        )
         resp: Any = None
         budget = steps[0]
+        truncated_count = 0
+        calls = 0
         for idx, budget in enumerate(steps):
             kwargs: dict[str, Any] = {"max_tokens": budget}
             if extra_body:
                 kwargs["extra_body"] = extra_body
+            calls += 1
             resp = self._chat(system, user, **kwargs)
             if not getattr(resp, "truncated", False):
                 break
+            truncated_count += 1
             if idx + 1 < len(steps):
+                next_rung = steps[idx + 1]
+                self._ladder_sticky[role] = max(
+                    self._ladder_sticky.get(role, 0),
+                    min(cap, next_rung),
+                )
                 self._log_event(
                     f"  {label} truncated (finish_reason=length) — "
-                    f"retrying with {steps[idx + 1]}"
+                    f"retrying with {next_rung}"
                 )
+            else:
+                self._ladder_sticky[role] = max(
+                    self._ladder_sticky.get(role, 0),
+                    min(cap, budget),
+                )
+        elapsed = round(time.perf_counter() - started, 3)
+        self._codegen_diag.setdefault("ladder_history", []).append({
+            "label": label,
+            "role": role,
+            "start": int(steps[0]),
+            "rungs": [int(rung) for rung in steps],
+            "budget": int(budget),
+            "truncated_count": int(truncated_count),
+            "calls": int(calls),
+            "elapsed_sec": elapsed,
+        })
         return resp, budget
 
     def _chat(
@@ -4606,6 +5685,183 @@ class CodeAgent:
         ]
         return self._llm.chat(
             messages=messages, system=system, max_tokens=max_tokens,
+        )
+
+    def _record_file_smoke_result(
+        self, file_name: str, result: FileSmokeResult,
+    ) -> None:
+        """Append a smoke result to diagnostics and (on fail) failure JSONL.
+
+        Only summary strings and timings are stored — never code body (I-2).
+        """
+        self._codegen_diag.setdefault("file_smoke", []).append({
+            "file": file_name,
+            "status": result.status,
+            "detail": result.detail,
+            "elapsed_sec": result.elapsed_sec,
+        })
+        if result.status != "fail":
+            return
+        try:
+            directory = Path(self._stage_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / "module_failures.jsonl"
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps(
+                        {
+                            "file": file_name,
+                            "reason": "file_smoke_failed",
+                            "detail": result.detail,
+                            "elapsed_sec": result.elapsed_sec,
+                            "failure_class": "file_smoke_failed",
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        except Exception as exc:  # noqa: BLE001 - best effort
+            logger.warning(
+                "could not record file smoke failure for %s: %s",
+                file_name,
+                exc,
+            )
+
+    @staticmethod
+    def _smoke_detail(detail: str) -> str:
+        return str(detail or "")[:200]
+
+    def _file_smoke_check(
+        self,
+        file_name: str,
+        code: str,
+        *,
+        generated_files: dict[str, str],
+        blueprint: dict[str, Any],
+    ) -> FileSmokeResult:
+        """Import one module in a temp sandbox and check declared symbols.
+
+        P-388 S-2: lightweight runtime gate after compile + contract checks.
+        ``observe`` records only; ``enforce`` raises ``ModuleExtractionError``
+        with reason ``file_smoke_failed`` on a real module failure.  Missing
+        external libraries and unrunnable sandboxes degrade to ``deferred``.
+        """
+        started = time.perf_counter()
+        gate = str(FILE_SMOKE_GATE or "observe").strip().lower()
+
+        def _finish(status: str, detail: str = "") -> FileSmokeResult:
+            result = FileSmokeResult(
+                status=status,
+                detail=self._smoke_detail(detail),
+                elapsed_sec=round(time.perf_counter() - started, 3),
+            )
+            self._record_file_smoke_result(file_name, result)
+            if status == "fail" and gate == "enforce":
+                raise ModuleExtractionError(
+                    file_name=file_name, reason="file_smoke_failed",
+                )
+            return result
+
+        if gate == "off":
+            return _finish("skipped")
+
+        spec: dict[str, Any] = {}
+        for candidate in blueprint.get("files", []) or []:
+            if (
+                isinstance(candidate, dict)
+                and str(candidate.get("name") or "") == file_name
+            ):
+                spec = candidate
+                break
+        deps = [
+            dep for dep in (spec.get("dependencies") or [])
+            if isinstance(dep, str)
+        ]
+        if any(
+            dep != file_name and dep not in generated_files for dep in deps
+        ):
+            return _finish("deferred", "dependency_not_generated")
+
+        sandbox_root = Path(self._stage_dir) / "agent_sandbox"
+        try:
+            sandbox_root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return _finish("deferred", "sandbox_unavailable")
+
+        files_to_write: dict[str, str] = dict(generated_files)
+        files_to_write[file_name] = code
+        symbols = declared_symbols(blueprint, file_name)
+        generated_roots = sorted({
+            _module_import_name(name).split(".")[0]
+            for name in (
+                *files_to_write.keys(),
+                *[
+                    str(item.get("name") or "")
+                    for item in (blueprint.get("files", []) or [])
+                    if isinstance(item, dict)
+                ],
+            )
+            if name
+        })
+        payload: dict[str, Any] = {}
+        proc: Any = None
+        try:
+            with tempfile.TemporaryDirectory(
+                dir=str(sandbox_root), prefix="smoke_",
+            ) as tmp:
+                tmp_path = Path(tmp)
+                root_resolved = tmp_path.resolve()
+                for fname, content in files_to_write.items():
+                    fpath = (tmp_path / str(fname)).resolve()
+                    if not fpath.is_relative_to(root_resolved):
+                        continue
+                    fpath.parent.mkdir(parents=True, exist_ok=True)
+                    fpath.write_text(str(content), encoding="utf-8")
+                result_path = tmp_path / ".smoke_result.json"
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        _FILE_SMOKE_SCRIPT,
+                        _module_import_name(file_name),
+                        json.dumps(symbols),
+                        json.dumps(generated_roots),
+                        str(result_path),
+                    ],
+                    cwd=str(tmp_path),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=FILE_SMOKE_TIMEOUT_SEC,
+                )
+                try:
+                    payload = json.loads(
+                        result_path.read_text(encoding="utf-8"),
+                    )
+                except (OSError, json.JSONDecodeError):
+                    payload = {}
+        except subprocess.TimeoutExpired:
+            return _finish("deferred", "timeout")
+        except OSError:
+            return _finish("deferred", "sandbox_unavailable")
+        except Exception as exc:  # noqa: BLE001 - smoke must not crash generation
+            return _finish("deferred", f"sandbox_unavailable: {exc}")
+        status = str(payload.get("status") or "")
+        detail = str(payload.get("detail") or "")
+        if status == "ok":
+            return _finish("pass")
+        if status == "missing_external":
+            return _finish("deferred", detail)
+        if status in ("error", "missing_symbols", "missing_generated"):
+            return _finish("fail", detail or status)
+        fallback = (
+            detail
+            or str(getattr(proc, "stderr", "") or "")
+            or str(getattr(proc, "stdout", "") or "")
+        ).strip()
+        return _finish(
+            "fail",
+            f"smoke_failed(rc={getattr(proc, 'returncode', -1)}): {fallback}",
         )
 
     def _get_or_create_sandbox(self) -> _SandboxLike:

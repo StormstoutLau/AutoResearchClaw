@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_OUTPUT_TOKENS = 8_192
 DEFAULT_MAX_OUTPUT_TOKENS = 32_768
 HARD_MAX_OUTPUT_TOKENS = 65_536
+# P-388 (S-3): known endpoints start the blueprint call at this floor instead
+# of probing up from 8,192; unknown endpoints still use DEFAULT_OUTPUT_TOKENS.
+BLUEPRINT_START_FLOOR = 32_768
 
 # Prompt sizing (W-3).  Code corpora measured on the B-station endpoint average
 # ~2.7 characters per token (P-239 E1); 3.0 is a small safety margin.
@@ -172,6 +175,44 @@ def output_ladder(
         if rung > steps[-1] and rung <= cap:
             steps.append(rung)
     return steps
+
+
+def ladder_start_for_role(
+    role: str,
+    limits: ModelLimits | None,
+    *,
+    est_output_tokens: int = 0,
+    sticky_floor: int = 0,
+) -> int:
+    """Starting ``max_tokens`` for a generation role (P-388 S-3).
+
+    Unknown endpoints (``limits is None`` or source ``default``/``fallback``)
+    keep the pre-P-240 start of 8,192.  Known endpoints pick a role-specific
+    floor / estimate and clamp the result to ``[default, max_output_tokens]``
+    so a request can never exceed the advertised cap.
+    """
+    if limits is None or limits.source in ("default", "fallback"):
+        return DEFAULT_OUTPUT_TOKENS
+    cap = int(limits.max_output_tokens or 0)
+    if cap <= 0:
+        cap = int(UNKNOWN_LIMITS.max_output_tokens)
+    default = int(limits.default_output_tokens or DEFAULT_OUTPUT_TOKENS)
+    default = max(1, min(default, cap))
+    sticky = max(0, int(sticky_floor or 0))
+    role_norm = str(role or "generic").strip().lower()
+    if role_norm == "blueprint":
+        start = max(default, BLUEPRINT_START_FLOOR, sticky)
+    elif role_norm == "codegen":
+        est = max(0, int(est_output_tokens or 0))
+        start = max(default, int(est * 1.2), sticky)
+    elif role_norm == "repair":
+        # Callers pass the failed budget through ``est_output_tokens``;
+        # repair keeps that budget instead of applying a fresh estimate.
+        est = max(0, int(est_output_tokens or 0))
+        start = max(default, est, sticky)
+    else:
+        start = max(default, sticky)
+    return min(cap, max(default, start))
 
 
 def input_budget_tokens(

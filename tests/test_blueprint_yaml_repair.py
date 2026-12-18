@@ -136,7 +136,7 @@ class TestRepairRetry:
         _, blueprint = agent._phase1_blueprint("topic", "plan", "auroc")
         assert blueprint is not None
         steps = [s for s in load_steps(tmp_path) if s["step_id"] == "blueprint"]
-        assert [s["variant"] for s in steps] == ["first", "yaml_repair"]
+        assert [s["variant"] for s in steps] == ["first", "yaml_repair", "final"]
         on_disk = (tmp_path / "architecture_spec.yaml").read_text(encoding="utf-8")
         assert "generation_order" in on_disk
         # P-230 (B-1): the persisted file is canonical re-serialization.

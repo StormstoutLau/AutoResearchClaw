@@ -146,7 +146,12 @@ class TestSegmentedBlueprint:
         assert config["generation_order"] == 1
         assert config["dependencies"] == []
 
-    def test_unparseable_detail_keeps_skeleton(self, tmp_path: Path) -> None:
+    def test_unparseable_detail_keeps_skeleton(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from researchclaw.pipeline import code_agent
+
+        monkeypatch.setattr(code_agent, "BLUEPRINT_DETAIL_GUARD_ENABLED", False)
         agent = _agent(tmp_path)
         calls: list[str] = []
 

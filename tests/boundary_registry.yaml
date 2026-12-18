@@ -673,6 +673,16 @@ subprocess_calls:
     owner: P-106
     expires: null
 
+  - id: S-067
+    relpath: researchclaw/pipeline/code_agent.py
+    qualname: CodeAgent._file_smoke_check
+    ordinal: 1
+    category: A
+    env: inherit
+    reason: "P-389 S-2 (platform boundary owned by P-106) per-file runtime smoke via the host Python interpreter (sys.executable -c import + declared-symbol check) in a temp dir under agent_sandbox; observe by default"
+    owner: P-106
+    expires: null
+
 write_sites:
   - id: W-001
     relpath: researchclaw/experiment/code_agent.py

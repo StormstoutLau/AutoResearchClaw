@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-syntax-recovery-DESIGN
 type: design
-version: 1.1
+version: 1.4
 status: draft
 date: 2026-12-17
 depends: [arc-stage10-syntax-recovery-RESEARCH]
@@ -10,10 +10,10 @@ upstream: arc-stage10-syntax-recovery-RESEARCH
 
 # 设计：Stage 10 生成期语法故障恢复与重试诊断——回灌修复、确定性上移、提示约束、异常重试与诊断补齐
 
-> **Feature**: arc-stage10-syntax-recovery（P-385 立项批，T3 / Layer-0；零代码 / 零门禁）
+> **Feature**: arc-stage10-syntax-recovery（P-385 立项批，T3 / Layer-0；P-386 实施 P-A；P-387 实施 P-B）
 > **创建日期**: 2026-12-17
-> **状态**: draft（机制设计草案；实施留后续 T1 批）
-> **修订**: v1.1（2026-12-17，P-385 异构复审订正：R-2 §3.4/D-3 明示 exit_code 75→65 与 supervisor 不自动重启；R-3 §4 伪代码补 `stage=Stage.CODE_GENERATION`；R-4 §3.2 明示 S-2 不用于修复回复路径）
+> **状态**: draft（P-386 已实施 S-1/S-2/S-3 见 §9；P-387 已实施 S-4/S-5 见 §10；C 站 P-C 待做）
+> **修订**: v1.1（2026-12-17，P-385 异构复审订正：R-2 §3.4/D-3 明示 exit_code 75→65 与 supervisor 不自动重启；R-3 §4 伪代码补 `stage=Stage.CODE_GENERATION`；R-4 §3.2 明示 S-2 不用于修复回复路径）；v1.2（2026-12-17，P-386 实施 P-A：新增 §9 实施记录）；v1.3（2026-12-17，P-386 异构复核修复：R-1 非 future 行比对改按 AST 行号集合、R-2 修复轮数按 `SYNTAX_REPAIR_ROUNDS` 循环计次、R-3 移除不可达递归幂等自检）；v1.4（2026-12-17，P-387 实施 P-B：新增 §10 实施记录，S-4/S-5 落地）
 > **Spec 步骤**: Step 3-4（本批只落设计；实施留后续 T1 批）
 > **基于调研**: [RESEARCH.md](./RESEARCH.md)
 
@@ -228,3 +228,63 @@ except ModuleExtractionError as exc:
 
 - 本批（P-385）零代码、零门禁改动：删除 `spec/arc-stage10-syntax-recovery/` 两个文档与 PROGRESS P-385 行即可完全回退。
 - 后续实施批的每个单元回退点见 §3；S-1..S-5 均可独立关闭/回退（S-2 `SYNTAX_HOIST_ENABLED=False`、S-1 `SYNTAX_REPAIR_ROUNDS=0`、S-3 删规则行、S-4 两处独立块、S-5 三个子项）。
+
+## 9. P-386 实施记录（P-A：S-2 / S-1 / S-3）
+
+> **实施批**：P-386（T1，`feat/p386-syntax-recovery-runtime`）。实施 §3.1 S-1、§3.2 S-2、§3.3 S-3；S-4（异常路径与重试/退出类对齐）与 S-5（诊断补齐）留 P-B。零新增第三方依赖；不改门禁/退出码表/P-268/P-314/P-346/P-375/P-384 语义。
+
+### 9.1 改动清单
+
+| # | 文件 | 改动 |
+|---|---|---|
+| 1 | [code_agent.py](../../researchclaw/pipeline/code_agent.py) | 新增开关 `SYNTAX_HOIST_ENABLED=True` / `SYNTAX_REPAIR_ROUNDS=1`、`_syntax_error(code, file_name)`（compile 包装）、`hoist_late_future_imports(code)`（S-2 纯函数）；Phase 2 模块边界 compile 检查改为「确定性 hoist → 1 轮定向回灌修复 → 仍失败才 `ModuleExtractionError(syntax_error)` fail-fast」 |
+| 2 | [shared.py](../../researchclaw/prompts/shared.py) | `generate_single_file` CRITICAL Rules 追加第 20 条 `FUTURE IMPORTS`（紧跟 module docstring、位于所有其它 import/语句之前，不需要则省略） |
+| 3 | [test_p386_syntax_recovery.py](../../tests/test_p386_syntax_recovery.py)（新） | 新增 23 例（复核修复后 +2）：S-2 正例/多 future 保序/无 docstring 注释前缀/非 future 行保留/幂等/其它语法错/合法代码/多行/分号/`__future__` 普通 import/触发消息/双空格 future 上移（R-1）；S-1 hoist 免修复/repair 成功/截断升 32768/失败 fail-fast/32768 仍截断拒绝/修复丢声明符号拒绝/关闭修复/关闭 hoist 回落修复/轮数常量计次（R-2）；S-3 规则 20 与 P-381 17-19 共存 |
+
+### 9.2 实现口径与偏差
+
+| # | 偏差 / 口径 | 处置 |
+|---|---|---|
+| V-1 | S-2 触发与安全边界收口：helper 自身复核 `compile()` 精确错误消息、`ast.parse` 成功、误位 future 为顶层单行且不含 `;`；仅接受非空 `moved`、改写后 compile 通过、非 future 行序列一致（按 AST future 节点行号集合比对，兼容 `from  __future__` 非常规空格；复核 R-1 修复）且幂等，任一失败返回原文/空列表 | D-2 收口；多行/分号/`import __future__`/其它 SyntaxError 反例及双空格正例有测试 |
+| V-2 | S-1 修复验收：修复按 `SYNTAX_REPAIR_ROUNDS` 循环计次（默认 1；置 0 关闭；复核 R-2 修复），每轮回复须非空、未截断（含 32768 升级后仍截断即拒绝）、经 `synthesize_constant_defaults` 后 `compile()` 与 `file_contract_violations` 均通过；全部轮次失败则保持原 `ModuleExtractionError(syntax_error)` fail-fast | D-1 收口；不放宽 P-268/P-375 |
+| V-3 | 诊断：接受 hoist 时 `_codegen_diag["syntax_hoist"]` 记 `{file, moved_lines, before_digest, after_digest}`；接受修复时记 `_codegen_diag["syntax_repairs"]`（`{file, line, message, repaired: true}`）、`attempt_ledger` 追加 `phase="syntax_repair"`/`outcome="repaired"` 行（`round_no` 为实际成功轮次）、`steps.jsonl` 追加无 outputs 的 `syntax_repair` 进度行；均不落代码正文 | I-2 合规；不改变 `generate_file` resume 语义 |
+| V-4 | S-3 规则编号取 20（承接 P-381 的 17-19）；文案按 §3.3 草案 | D-4 收口 |
+| V-5 | 幂等由结构保证（重写后 `compile()` 通过即不再触发 hoist），移除不可达的递归幂等自检（复核 R-3 修复），由单测 `test_idempotent_on_already_fixed_code` 守住 | 无行为变化；少一次冗余编译 |
+
+### 9.3 未实施与回退
+
+- **未实施**：S-4（异常路径显式 `exit_class` 与重试分类、wrapper 捕获）、S-5（`module_failures.jsonl` syntax_error 明细、attempt 数字排序、`_accept_repair_files` compile 校验）留 P-B；C 站现场验证与 G-3/G-4 读数衔接（P-C）；D-3 仍开放。
+- **回退**：`SYNTAX_HOIST_ENABLED=False` 或 `SYNTAX_REPAIR_ROUNDS=0`；删除两个 helper/常量、Phase 2 恢复旧 compile 块、删除 shared.py 规则 20 与测试文件即完全回退；无配置/schema/门禁变化。
+
+## 10. P-387 实施记录（P-B：S-4 / S-5）
+
+> **实施批**：P-387（T1，`feat/p387-syntax-recovery-retry-diag`，基于 P-386 提交 `38ab257`）。实施 §3.4 S-4 与 §3.5 S-5（含可选 5-d）。零新增第三方依赖；不改 `exit_codes.py` 码表、`RETRYABLE_EXIT_CLASSES`、gate_registry 与门禁清单。
+
+### 10.1 改动清单
+
+| # | 文件 | 改动 |
+|---|---|---|
+| 1 | [executor.py](../../researchclaw/pipeline/executor.py) | 新增 `_exception_exit_class`（显式异常 `exit_class` 优先 → `TimeoutError`/`ConnectionError`/常见客户端瞬态类名 → `"infra"` → 其它 `"hard_contract"`）；`_call_with_retries` 捕获 `call()` 异常并构造失败 `StageResult` 走 `should_retry`；外层 `execute_stage` `except` 同步补 `exit_class=_exception_exit_class(exc)` |
+| 2 | [\_code_generation.py](../../researchclaw/pipeline/stage_impls/_code_generation.py) | `_execute_code_generation` wrapper 捕获 `ModuleExtractionError` → 返回 `StageResult(stage=Stage.CODE_GENERATION, status=StageStatus.FAILED, artifacts=(), error=str(exc), decision="retry", exit_class="hard_contract")`；其它异常继续上抛；`finally` 仍写 protocol profile |
+| 3 | [code_agent.py](../../researchclaw/pipeline/code_agent.py) | `ModuleExtractionError.exit_class = "hard_contract"`；`_record_module_failure` 的 syntax_error 调用传 `details={line,message,repair_attempted,hoisted}` 写 `module_failures.jsonl`；新增 `_write_codegen_diag_summary` 在成功（`_write_blueprint_size` 后）与失败（`_record_module_failure` 内）落盘 `codegen_diag.json`（5-d）；`_accept_repair_files` 在 `ast.parse` 后用 `_syntax_error` 做 `compile()` 校验 |
+| 4 | [stage_verdict.py](../../researchclaw/pipeline/stage_verdict.py) | `_attempts` 用 `re.fullmatch(r"attempt-(\d+)\.json")` 数字取最大（无匹配回退原排序），修复 `attempt-9.json` 字典序压过 `attempt-30.json` 导致 `exit_class` 误报 `ok` |
+| 5 | [test_p387_syntax_recovery_retry_diag.py](../../tests/test_p387_syntax_recovery_retry_diag.py)（新） | 新增 12 例：S-4 异常分类/重试/wrapper/外层路径 8 例，S-5-b 数字排序 1 例，S-5-a/c/d 诊断与 compile 校验 3 例 |
+
+### 10.2 行为变化（D-3 裁决与须知）
+
+- **退出码 75→65**：S-4 落地后，`ModuleExtractionError` 经 wrapper 显式 `exit_class="hard_contract"`，runner `_record_attempt`（`classify_results`）映射为 `DATA`/退出码 **65**；此前走错误文本兜底为 `retryable`/退出码 **75**。G1b supervisor `is_retryable(65)=False`，**不再自动重启该 stage**——符合 P-247「确定性失败不整阶段重跑」的意图，属可见行为变化，已在 CHECKLIST §6 显式标注。
+- **异常重试边界**：`TimeoutError`/`ConnectionError`/常见瞬态客户端异常（按 MRO 类名匹配 `TimeoutException`、`ConnectError`、`APITimeoutError`、`APIConnectionError`、`RateLimitError` 等）归 `"infra"` 并按 `max_retries` 重试；带 `exit_class` 属性的异常用其值；其它未知/确定性异常归 `"hard_contract"` 不重试。其它阶段正常返回 `StageResult` 的重试路径不变；`should_retry(None)` 历史兼容语义不变。
+- **诊断落盘**：`codegen_diag.json` 成功与失败均写，内容只含 `syntax_hoist`/`syntax_repairs`/`module_failures` 摘要（行号、消息、digest），不落代码正文；`module_failures.jsonl` 的 syntax_error 行含 `line`/`message`/`repair_attempted`/`hoisted`。
+
+### 10.3 偏差与收口
+
+| # | 口径 | 处置 |
+|---|---|---|
+| V-6 | S-4 外层 `execute_stage` except 同步设置 `exit_class=_exception_exit_class(exc)`（避免非 `_invoke` 异常落回 `None`） | 比 §3.4 两处块多覆盖一处，保守方向；属独立可回退行 |
+| V-7 | 瞬态异常按标准库类型 + 客户端类名集合匹配，无新增依赖；若未来接入新客户端类型名需补集合 | 已知边界，列入检查单风险项 |
+| V-8 | 5-d 采用独立 `codegen_diag.json`（schema_version=1）而非并入 `blueprint_size.json` | 语义独立且不改既有 telemetry 结构 |
+
+### 10.4 未实施与回退
+
+- **未做（P-C）**：C 站部署 `~/arc-p387-src` 重跑 Stage 10 取现场读数与 G-3/G-4 数据。
+- **回退**：移除 wrapper `except ModuleExtractionError` 块、`executor._call_with_retries` 异常捕获与 `_exception_exit_class`（含外层 except 的 exit_class 行）、`stage_verdict._attempts` 数字排序、`_accept_repair_files` 的 `_syntax_error` 校验、`_write_codegen_diag_summary` 与 syntax_error `details` 传参、测试文件；无配置/schema/门禁变化。

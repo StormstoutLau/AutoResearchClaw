@@ -220,7 +220,7 @@ class TestF4UnfencedRepair:
         assert blueprint is not None
         assert len(blueprint["files"]) == 2
         steps = [s for s in load_steps(tmp_path) if s["step_id"] == "blueprint"]
-        assert [s["variant"] for s in steps] == ["first", "yaml_repair"]
+        assert [s["variant"] for s in steps] == ["first", "yaml_repair", "final"]
         assert "Sure, I fixed" not in arch
 
     def test_fenced_repair_is_unchanged(self, tmp_path: Path) -> None:
