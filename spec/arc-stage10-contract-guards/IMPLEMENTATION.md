@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-contract-guards-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-18
 depends: [arc-stage10-contract-guards-DESIGN, arc-stage10-contract-guards-RESEARCH]
@@ -12,10 +12,11 @@ upstream: arc-stage10-contract-guards-DESIGN
 
 > **Feature**: arc-stage10-contract-guards（P-392 立项设计 → P-393 T1 小范围实施）
 > **创建日期**: 2026-12-18
-> **状态**: verified（P-393 实施完成，见 §9）
+> **状态**: verified（P-393 实施完成，见 §9；C 站现场复验登记见 §10）
 > **Spec 步骤**: Step 5-6（实施文档与评审）；Step 9（TDD 实现）
 > **基于设计**: [DESIGN.md](./DESIGN.md) §3-§4、§6
 > **基于调研**: [RESEARCH.md](./RESEARCH.md) §3-§4、§6
+> **修订**: v1.1（2026-12-18，新增 §10 C 站现场复验记录：后续批 C-17 首轮读数、S-1..S-3 现场核对与后续失败链登记）
 
 ---
 
@@ -164,3 +165,15 @@ upstream: arc-stage10-contract-guards-DESIGN
 - 定向回归：`tests/test_p393_contract_guards.py` + P-315 + data_entry + integration_probe + P-311 + P-375 + P-384 + P-391 = **108 passed**。
 - 全量：`5499 passed, 6 failed, 111 skipped`（285.06 s）；6 failed 全部是既有环境性失败（`test_hitl_advanced.py::TestHookRegistry::test_shell_hooks`、`test_memory_system.py` Keras/tf-keras ×4、`test_rc_sentinel.py::TestSentinelScript::test_sentinel_script_is_valid_bash`），与本批无关。
 - 门禁与回填见 [CHECKLIST.md](./CHECKLIST.md) §6-§8。
+
+## 10. C 站现场复验记录（2026-12-18，后续批 C-17）
+
+> 详细读数、S-1..S-3 现场核对与后续失败链见 [CHECKLIST.md](./CHECKLIST.md) §9。环境：C 站 `<C-STATION-HOST>`；部署树 `~/arc-p393-src`（commit `738d7a0` 的 `git archive` 包，无 `.git`）；run `~/arc-runs/p393-onsite-stage10`；`~/arc-venv/bin/python3`；日志 `p393-stage10.log`（2026-12-18 21:37:08–23:16:58 CST，5989.8 s / 50.81M tokens）。本次只读核对 C 站产物，未改 C 站原 run 目录。
+
+- **终局读数**：`stage_verdict.json` `status=failed, exit_class=hard_contract, elapsed_sec=5989.846`；根因 `generated entry incomplete: [data.py] data entry 'get_dataset' has no return statement — the file is likely truncated; get_dataset(...) must return a mapping with 'X' (2-D, T>=64 rows) and 'y_next' (length T)`；gates `alignment=pass / metric_scan=pass / smoke=pass / entry_contract=fail`；`alignment_report` `verdict=aligned, hard_codes=[]`；无 `probe_report.json`，探针未运行。
+- **S-1 现场生效**：22:06:44 segmented detail 批次失败 5/5（YAML 未引号类型注解），`detail_retries=3`；S-1 fail-closed 日志 `Segmented blueprint details incomplete`；`blueprint_segmentation_detail={"adopted":false,"files":5,"detail_retries":3,"detail_failures":[5 文件],"missing_files":[5 文件]}`；未采纳缺细节骨架，回退到此前 65536 令牌解析成功的完整蓝图（50,476 chars，5 文件均有细节：`data.py` 声明 `get_dataset`，`monitors.py` 9 类/16 函数）。
+- **S-2 现场未触发**：蓝图 `data.py` 已声明 canonical `get_dataset`，生成 `data.py` 也定义了 `get_dataset`，无 ensure 注入日志；探针未运行，canonical 候选选择未现场执行。
+- **S-3 现场未触发**：`entry_contract` 硬门禁在探针前失败，`repair_trace.jsonl` 无 `probe_candidate_rejected`/`probe_candidate_preflight` 行；仍仅单测覆盖。
+- **新失败链（后续批分析与立项输入）**：22:10:21 `data.py` 首次生成 9000 token 截断后升 32768 重试；22:17:24 第二次响应未被标记 `truncated`（`finish_reason` 非 `length`）但内容在 `get_dataset` 函数体注释处终止（最终落盘 3,818 chars / 133 行、无末尾换行；AST `get_dataset` L101-L131 无 `return`；日志/diag 记 203 行），语法合法、符号契约与 `file_smoke` 均通过；23:06:54 deep quality 才由 P-262 `check_entry_completeness` 检出（7 critical 含 models `_Dummy` 与 monitors 5 对 copy-paste）；项目级 repair 一次请求 5 文件（prompt 71,304 chars），首次响应截断后续写仍截断（29,646 chars），P-375 整回复拒绝（`repair_trace.jsonl` `project_repair` `reason=truncated, accepted=[], rejected=5 文件`），循环 `if not repaired: break` 放弃第 2 轮且无单文件定向兜底；23:16:58 `entry_contract` 硬失败。
+
+**现场暴露的后续输入**：`data.py` 语义截断未被生成期 P-262 判据拦截（检查只在 CodeAgent 结束后的 deep quality/终局门）；deep repair 项目级多文件回复截断后缺少按致命优先级的单文件定向降级。根因与机制更新立项见 P-394 `spec/arc-stage10-entry-completion-repair/`；本记录不改动 P-393 代码与 S-1..S-3 原验收结论。

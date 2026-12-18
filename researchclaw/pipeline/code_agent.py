@@ -121,6 +121,13 @@ class ModuleExtractionError(RuntimeError):
 SYNTAX_HOIST_ENABLED = True
 SYNTAX_REPAIR_ROUNDS = 1
 
+# P-395 (P-394 DESIGN S-1): check P-262 data-entry completeness right after
+# each file compiles/contracts and before file_smoke/write; one bounded
+# single-file targeted repair.  False restores the P-388 baseline (no extra
+# check, no extra call, no diag key).
+ENTRY_COMPLETENESS_GUARD_ENABLED = True
+ENTRY_COMPLETENESS_REPAIR_ROUNDS = 1
+
 # P-388 / P-389 (S-1): reuse a journalled canonical blueprint on re-entry.
 BLUEPRINT_RESUME_ENABLED = True
 # P-388 / P-389 (S-2): per-file runtime smoke gate ("off" | "observe" |
@@ -157,6 +164,7 @@ CODEGEN_DIAG_KEYS = (
     "resume",
     "file_sizes",
     "file_smoke",
+    "entry_completeness",
 )
 
 _FILE_SMOKE_SCRIPT = r"""
@@ -2130,6 +2138,7 @@ class CodeAgent:
             "module_failures",
             "file_smoke",
             "blueprint_segmentation_detail",
+            "entry_completeness",
         ):
             if diag.get(key):
                 payload[key] = diag[key]
@@ -3148,6 +3157,157 @@ class CodeAgent:
                     raise ModuleExtractionError(
                         file_name=file_name, reason="syntax_error",
                     ) from _syntax_err
+
+            # P-395 (P-394 DESIGN S-1): a syntactically valid response can
+            # still stop inside a data-entry function body (C-17: data.py
+            # ended in a comment inside get_dataset with no return).  P-262
+            # only ran after CodeAgent finished; check this file NOW, before
+            # file_smoke/write, and spend at most one bounded single-file
+            # repair.  Failure keeps the original code and leaves the P-262
+            # terminal entry_contract gate authoritative (no new exit class).
+            if ENTRY_COMPLETENESS_GUARD_ENABLED:
+                from researchclaw.pipeline.integration_probe import (
+                    check_entry_completeness as _check_entry_completeness,
+                )
+
+                _entry_issues = _check_entry_completeness({file_name: code})
+                if _entry_issues:
+                    _entry_record: dict[str, Any] = {
+                        "file": file_name,
+                        "detected": list(_entry_issues),
+                        "repair_attempted": False,
+                        "repaired": False,
+                        "budget_tokens": int(budget),
+                        "truncated": False,
+                        "response_chars": 0,
+                    }
+                    self._codegen_diag.setdefault(
+                        "entry_completeness", [],
+                    ).append(_entry_record)
+                    self._log_event(
+                        f"  WARNING: {file_name}: entry completeness issue "
+                        f"({_entry_issues[0][:120]}) — targeted single-file repair"
+                    )
+                    _entry_repaired = False
+                    for _ec_round in range(
+                        1, max(0, int(ENTRY_COMPLETENESS_REPAIR_ROUNDS)) + 1,
+                    ):
+                        _entry_record["repair_attempted"] = True
+                        _entry_t0 = time.time()
+                        _entry_issue_lines = "\n".join(
+                            f"- {issue}" for issue in _entry_issues
+                        )
+                        _entry_user = sp.user + (
+                            "\n\nINCOMPLETE ENTRY: The previous response for "
+                            f"\"{file_name}\" is missing a return statement:\n"
+                            f"{_entry_issue_lines}\n"
+                            f"Re-emit the COMPLETE file \"{file_name}\" fixing "
+                            "only this incompleteness. Keep every function, "
+                            "class, constant and behavior intact. If this file "
+                            "defines a data entry such as `get_dataset`, it "
+                            "MUST execute a `return` statement returning a "
+                            "mapping with 'X' (2-D, T>=64 rows) and 'y_next' "
+                            "(length T)."
+                        )
+                        try:
+                            _ec_resp = self._chat(
+                                sp.system, _entry_user, max_tokens=budget,
+                                **_extra_kwargs,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            _entry_record["error"] = f"{type(exc).__name__}"
+                            logger.warning(
+                                "Stage 10 entry completeness repair call failed "
+                                "for %s: %s", file_name, exc,
+                            )
+                            break
+                        _ec_truncated = bool(
+                            getattr(_ec_resp, "truncated", False)
+                        ) or str(
+                            getattr(_ec_resp, "finish_reason", "") or ""
+                        ) == "length"
+                        _ec_rungs = [int(budget)]
+                        _ec_calls = 1
+                        _ec_trunc_count = 1 if _ec_truncated else 0
+                        if _ec_truncated and budget < 32768:
+                            _ec_rungs.append(32768)
+                            _ec_resp = self._chat(
+                                sp.system, _entry_user, max_tokens=32768,
+                                **_extra_kwargs,
+                            )
+                            _ec_calls += 1
+                            _ec_truncated = bool(
+                                getattr(_ec_resp, "truncated", False)
+                            ) or str(
+                                getattr(_ec_resp, "finish_reason", "") or ""
+                            ) == "length"
+                            if _ec_truncated:
+                                _ec_trunc_count += 1
+                        _ec_budget = int(_ec_rungs[-1])
+                        _entry_record["budget_tokens"] = _ec_budget
+                        _entry_record["truncated"] = bool(_ec_truncated)
+                        _entry_record["response_chars"] = len(
+                            str(getattr(_ec_resp, "content", "") or "")
+                        )
+                        self._codegen_diag.setdefault(
+                            "ladder_history", [],
+                        ).append({
+                            "label": f"{file_name}:entry_completeness_repair",
+                            "role": "repair",
+                            "start": int(budget),
+                            "rungs": _ec_rungs,
+                            "budget": _ec_budget,
+                            "truncated_count": int(_ec_trunc_count),
+                            "calls": int(_ec_calls),
+                            "elapsed_sec": round(time.time() - _entry_t0, 3),
+                        })
+                        if _ec_truncated:
+                            continue
+                        _ec_code = self._extract_single_file_code(
+                            _ec_resp.content, file_name,
+                        )
+                        if not _ec_code:
+                            continue
+                        _ec_code, _ = synthesize_constant_defaults(
+                            blueprint, file_name, _ec_code,
+                            missing_symbols(blueprint, file_name, _ec_code),
+                        )
+                        if (
+                            _syntax_error(_ec_code, file_name) is not None
+                            or file_contract_violations(
+                                blueprint, file_name, _ec_code,
+                            )
+                            or _check_entry_completeness({file_name: _ec_code})
+                        ):
+                            continue
+                        code = _ec_code
+                        resp = _ec_resp
+                        _entry_repaired = True
+                        _entry_record["repaired"] = True
+                        attempt_ledger.record(
+                            self._stage_dir,
+                            round_no=_ec_round,
+                            phase="entry_completeness_repair",
+                            files=(file_name,),
+                            issues=tuple(_entry_issues),
+                            outcome="repaired",
+                        )
+                        self._log_event(
+                            f"  {file_name}: entry completeness restored after "
+                            f"{_ec_round} targeted repair round(s)"
+                        )
+                        break
+                    if not _entry_repaired:
+                        logger.warning(
+                            "Stage 10 entry completeness still unresolved for "
+                            "%s after targeted repair — keeping original module; "
+                            "P-262 entry_contract gate remains authoritative",
+                            file_name,
+                        )
+                        self._log_event(
+                            f"  WARNING: {file_name}: entry completeness not "
+                            "restored; keeping original module for P-262 gate"
+                        )
 
             # P-388 S-2: lightweight runtime smoke after compile/contract
             # gates, before the module joins generated_files.
