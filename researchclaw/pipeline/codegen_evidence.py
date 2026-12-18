@@ -660,6 +660,113 @@ def ensure_train_entry_contract(blueprint: dict[str, Any]) -> bool:
     return True
 
 
+MONITOR_HOOK_CALIBRATION_NAMES: tuple[str, ...] = ("fit_calibration", "fit")
+
+
+def _method_names(methods: Any) -> set[str]:
+    names: set[str] = set()
+    if isinstance(methods, (list, tuple)):
+        for item in methods:
+            if isinstance(item, Mapping):
+                name = _as_text(item.get("name"))
+            else:
+                name = _as_text(item)
+            if name:
+                names.add(name)
+    return names
+
+
+def ensure_monitor_entry_contract(blueprint: dict[str, Any]) -> bool:
+    """P-391 (S-1): inject the runtime monitor contract into the blueprint.
+
+    The integration probe requires every blueprint-declared concrete monitor
+    class (name ending ``Monitor``, excluding abstract ``Base*`` classes) to
+    expose ``score()`` plus ``fit_calibration()``/``fit()`` and the module to
+    declare ``build_monitor_inputs(dataset, config=None)``.  p389 generated a
+    378-line ``monitors.py`` with seven classes that only implemented
+    ``update()``/``detect()`` because the blueprint never asked for hooks.
+
+    The function is pure and idempotent: it only appends missing method/function
+    declarations (never removes existing ``update()``/``detect()`` entries) and
+    returns ``True`` when something was injected.
+    """
+    if not isinstance(blueprint, Mapping):
+        return False
+    files = _blueprint_file_entries(blueprint)
+    if not files:
+        return False
+
+    targets: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for entry in files:
+        classes = entry.get("classes")
+        if not isinstance(classes, list):
+            continue
+        for cls in classes:
+            if not isinstance(cls, dict):
+                continue
+            name = str(cls.get("name") or "")
+            if name.endswith("Monitor") and not name.startswith("Base"):
+                targets.append((entry, cls))
+    if not targets:
+        return False
+
+    changed = False
+    for _, cls in targets:
+        methods = cls.get("methods")
+        if not isinstance(methods, list):
+            methods = []
+            cls["methods"] = methods
+        names = _method_names(methods)
+        if "score" not in names:
+            methods.append({
+                "name": "score",
+                "signature": "(self, model, dataset) -> ndarray",
+                "pseudocode": (
+                    "Compute one finite float score per test step from the "
+                    "test split (use the keys returned by "
+                    "build_monitor_inputs); return a non-empty, non-constant "
+                    "1-D numpy float array. Keep update()/detect()/reset()."
+                ),
+            })
+            changed = True
+        if not any(name in names for name in MONITOR_HOOK_CALIBRATION_NAMES):
+            methods.append({
+                "name": "fit_calibration",
+                "signature": "(self, model, dataset) -> None",
+                "pseudocode": (
+                    "Calibrate thresholds/parameters on the calibration split "
+                    "before score() is called; accept (model, dataset) or a "
+                    "compatible subset (fit() is accepted as an alias) and "
+                    "store fitted state on self."
+                ),
+            })
+            changed = True
+
+    has_builder = any(
+        "build_monitor_inputs" in _method_names(entry.get("functions"))
+        for entry in files
+    )
+    if not has_builder:
+        target_file = targets[0][0]
+        functions = target_file.get("functions")
+        if not isinstance(functions, list):
+            functions = []
+            target_file["functions"] = functions
+        functions.append({
+            "name": "build_monitor_inputs",
+            "signature": "(dataset, config=None) -> dict",
+            "pseudocode": (
+                "Build the keyword-argument mapping passed to every monitor "
+                "fit/score hook. Include every key the hooks read; derive "
+                "missing keys such as controls/masks from dataset['X'] "
+                "instead of filling them with zeros. Define this helper in "
+                "exactly one module."
+            ),
+        })
+        changed = True
+    return changed
+
+
 def _defined_names(code: str) -> set[str]:
     """Top-level and nested class/function names defined by one module.
 

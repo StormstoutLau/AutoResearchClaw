@@ -30,6 +30,7 @@ from researchclaw.pipeline._helpers import (
     _safe_json_loads,
 )
 from researchclaw.pipeline.codegen_evidence import declared_symbols
+from researchclaw.pipeline.integration_probe import monitor_contract_status
 
 RUBRIC_VERSION = "alignment-rubric-v1"
 
@@ -38,6 +39,38 @@ TRAIN_NAMES = ("train_model", "fit_model", "train")
 MONITOR_HOOKS = ("fit_calibration", "score")
 MONITOR_ALT = ("evaluate_monitor",)
 CORE_NAMES = DATA_NAMES + TRAIN_NAMES + MONITOR_HOOKS + MONITOR_ALT
+
+
+def _declared_monitor_names(blueprint: Any) -> list[str]:
+    """P-391 (S-2): concrete monitor classes declared by the blueprint."""
+    names: list[str] = []
+    files = blueprint.get("files") if isinstance(blueprint, dict) else None
+    if not isinstance(files, list):
+        return names
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        classes = entry.get("classes")
+        if isinstance(classes, list):
+            for cls in classes:
+                if not isinstance(cls, dict):
+                    continue
+                name = str(cls.get("name") or "")
+                if name.endswith("Monitor") and not name.startswith("Base"):
+                    if name not in names:
+                        names.append(name)
+        symbols = entry.get("symbols")
+        if isinstance(symbols, list):
+            for sym in symbols:
+                name = str(sym)
+                if (
+                    name.endswith("Monitor")
+                    and not name.startswith("Base")
+                    and name not in names
+                ):
+                    names.append(name)
+    return names
+
 
 MAX_MAIN_CHARS = 12000
 MAX_EVIDENCE_CHARS = 24000
@@ -258,16 +291,36 @@ def hard_checks(
         or "monitor" in " ".join(str(code) for code in files.values()).lower()
     )
     if monitor_expected:
-        has_hooks = (
-            _contains_name(files, "fit_calibration")
-            and _contains_name(files, "score")
+        # P-391 (S-2): align with the probe contract (score + fit/fit_calibration
+        # may be inherited).  When the blueprint declares concrete monitor
+        # classes they are checked individually, so a legacy
+        # ``evaluate_monitor`` helper cannot mask a declared class that lacks
+        # hooks.  With no declared classes the legacy ``evaluate_monitor``
+        # alternative is kept for the P-254 calibration fixtures.
+        expected_monitors = _declared_monitor_names(blueprint)
+        statuses = monitor_contract_status(
+            {str(k): str(v) for k, v in (files or {}).items()},
+            expected_monitors or None,
         )
+        unmet = [item for item in statuses if item.get("reason") != "ok"]
         has_alt = any(_contains_name(files, name) for name in MONITOR_ALT)
-        if not (has_hooks or has_alt):
+        if expected_monitors:
+            missing = bool(unmet)
+        else:
+            missing = (not statuses or bool(unmet)) and not has_alt
+        if missing:
+            if unmet:
+                detail = "monitor expected but contract unmet: " + ", ".join(
+                    f"{item['name']}({item['reason']})" for item in unmet[:6]
+                )
+            else:
+                detail = (
+                    "monitor expected but no fit_calibration/score or "
+                    "evaluate_monitor found"
+                )
             failures.append({
                 "code": "core_monitor_missing",
-                "detail": "monitor expected but no fit_calibration/score or "
-                "evaluate_monitor found",
+                "detail": detail,
             })
 
     return failures

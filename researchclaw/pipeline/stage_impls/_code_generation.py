@@ -75,6 +75,7 @@ from researchclaw.pipeline.entrypoint_contract import (
 from researchclaw.pipeline.integration_probe import (
     check_entry_completeness,
     dataset_truth as _probe_dataset_truth,
+    monitor_contract_issue_text as _monitor_contract_issue_text,
     repair_issues_for_target as _probe_repair_issues_for_target,
     run_probe,
     write_probe_diagnostics,
@@ -206,6 +207,23 @@ def _probe_issues_with_alignment(issues: str, hard_codes: list[str]) -> str:
     if not codes:
         return issues
     return f"{issues}\nAlignment hard failures: " + ", ".join(codes[:6])
+
+
+def _alignment_contract_guidance(alignment_report: Any) -> str:
+    """P-391 (S-3): targeted monitor contract guidance for alignment regen.
+
+    p389 spent ~25 minutes on a generic regen prompted only by
+    ``core_monitor_missing``; the regenerated files still had no monitor
+    hooks.  Append the concrete contract checklist when the hard failure is
+    monitor-related; other hard failures keep the previous prompt unchanged.
+    """
+    failures = getattr(alignment_report, "hard_failures", None) or []
+    for item in failures:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("code") or "") == "core_monitor_missing":
+            return _monitor_contract_issue_text()
+    return ""
 
 
 def _preflight_probe_candidate(
@@ -4510,12 +4528,18 @@ def _execute_code_generation_impl(
                            or "(no declared symbols)")
                         for name in sorted(_bp_names)
                     ) or "- (blueprint unavailable)"
+                    _monitor_guidance = _alignment_contract_guidance(alignment_report)
+                    _monitor_block = (
+                        f"MONITOR CONTRACT GUIDANCE:\n{_monitor_guidance}\n\n"
+                        if _monitor_guidance else ""
+                    )
                     regen_prompt = (
                         f"The experiment code you previously generated does NOT align "
                         f"with the research topic.\n\n"
                         f"TOPIC: {config.research.topic}\n"
                         f"MISALIGNMENT: {alignment_note}\n"
                         f"SUGGESTIONS: {suggestions}\n\n"
+                        f"{_monitor_block}"
                         f"REGENERATE the experiment code to DIRECTLY test the stated "
                         f"topic. The code MUST implement the core technique described "
                         f"in the topic, not a generic proxy.\n\n"

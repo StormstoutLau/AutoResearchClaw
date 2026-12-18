@@ -60,6 +60,7 @@ from researchclaw.pipeline.codegen_evidence import (
     declared_symbols,
     ensure_data_entry_contract,
     ensure_metric_declaration,
+    ensure_monitor_entry_contract,
     ensure_train_entry_contract,
     file_contract_violations,
     file_generation_contract_block,
@@ -1838,6 +1839,7 @@ class CodeAgent:
         ensure_metric_declaration(blueprint, getattr(self, "_metric", ""))
         ensure_data_entry_contract(blueprint)
         ensure_train_entry_contract(blueprint)
+        ensure_monitor_entry_contract(blueprint)
         self._blueprint_source = "resumed"
         self._journal_steps = steps
         self._codegen_diag.setdefault("resume", {})["blueprint"] = {
@@ -1951,6 +1953,10 @@ class CodeAgent:
         if ensure_train_entry_contract(blueprint):
             self._log_event(
                 "  Probe train contract injected: module-level train_model(config, dataset)"
+            )
+        if ensure_monitor_entry_contract(blueprint):
+            self._log_event(
+                "  Probe monitor contract injected: score() + fit_calibration()/fit()"
             )
         try:
             import yaml
