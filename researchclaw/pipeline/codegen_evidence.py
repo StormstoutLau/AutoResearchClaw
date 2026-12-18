@@ -30,10 +30,12 @@ from researchclaw.pipeline.metric_contract import (
     validate_metrics,
 )
 from researchclaw.pipeline.contract_registry import (
+    CANONICAL_DATA_ENTRY_NAME as _CANONICAL_DATA_ENTRY_NAME,
     CONFIG_PARAM_NAMES as _CONFIG_PARAM_NAMES,
     DATASET_PARAM_NAMES as _DATASET_PARAM_NAMES,
     TRAIN_ENTRY_NAMES as _TRAIN_ENTRY_NAMES,
     build_contract_registry,
+    declaration_mentions_loader as _declaration_mentions_loader,
     is_data_entry_name as _is_data_entry_name,
     param_role as _param_role,
     parse_signature,
@@ -452,6 +454,29 @@ _DATA_FILE_STEMS = frozenset({
     "pipeline", "data_pipeline",
 })
 _DATA_PURPOSE_HINTS = ("data", "dataset", "preprocess", "feature")
+# P-393 (S-2): rollback switch for canonical data entry detection.  False
+# restores the P-261 name-only whitelist check.
+DATA_ENTRY_CANONICAL_GUARD_ENABLED = True
+
+
+def _data_entry_declarations(
+    blueprint: Mapping[str, Any],
+) -> list[Any]:
+    """Declarations whose names look like a data entry (P-393 S-2)."""
+    out: list[Any] = []
+    for entry in _blueprint_file_entries(blueprint):
+        for key in ("functions", "symbols", "required_symbols", "classes"):
+            items = entry.get(key)
+            if not isinstance(items, (list, tuple)):
+                continue
+            for item in items:
+                if isinstance(item, Mapping):
+                    name = str(item.get("name") or "")
+                else:
+                    name = str(item or "")
+                if _is_data_entry_name(name):
+                    out.append(item)
+    return out
 
 
 def ensure_data_entry_contract(blueprint: dict[str, Any]) -> bool:
@@ -483,11 +508,24 @@ def ensure_data_entry_contract(blueprint: dict[str, Any]) -> bool:
     if not files:
         return False
 
+    declared_pairs = _declared_symbols(blueprint)
     if any(
-        _is_data_entry_name(symbol)
-        for _, symbol in _declared_symbols(blueprint)
+        symbol == _CANONICAL_DATA_ENTRY_NAME
+        for _, symbol in declared_pairs
     ):
         return False
+    data_declarations = _data_entry_declarations(blueprint)
+    if data_declarations:
+        if not DATA_ENTRY_CANONICAL_GUARD_ENABLED:
+            if any(_is_data_entry_name(symbol) for _, symbol in declared_pairs):
+                return False
+        elif not any(
+            _declaration_mentions_loader(item) for item in data_declarations
+        ):
+            return False
+        # P-393 (S-2): an explicit DataLoader mapping declaration (e.g.
+        # load_dataset(cfg) -> dict[str, DataLoader]) does not satisfy the
+        # probe dataset contract; fall through and inject canonical get_dataset.
 
     def _stem(entry: Mapping[str, Any]) -> str:
         return _basename(str(entry.get("name") or "")).rsplit(".", 1)[0].lower()

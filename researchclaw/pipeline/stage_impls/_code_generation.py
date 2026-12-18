@@ -38,6 +38,7 @@ from researchclaw.pipeline.codegen_evidence import (
     write_evidence_report,
 )
 from researchclaw.pipeline.metric_contract import plan_metric
+from researchclaw.pipeline.contract_registry import is_data_entry_name
 from researchclaw.pipeline.repair_trace import (
     digest as _repair_digest,
     record as _record_repair_trace,
@@ -199,6 +200,66 @@ PROBE_REPAIR_ROUNDS = 3
 # direct-write probe repair path (DESIGN §3.3 rollback switch).
 PROBE_CANDIDATE_PREFLIGHT = True
 PROBE_CANDIDATE_TIMEOUT_SEC = 180
+# P-393 (S-3): rollback switch for probe-repair continuation/compile rejection
+# trace + in-budget retry and data-entry symbol targeting.
+PROBE_REPAIR_RESILIENCE_ENABLED = True
+
+
+def _probe_repair_reject_trace(
+    stage_dir: Path,
+    *,
+    target: str,
+    round_no: int,
+    reason: str,
+    error: str,
+    continuation_used: bool = False,
+) -> None:
+    """P-393 (S-3): record a candidate rejected before preflight."""
+    _record_repair_trace(
+        stage_dir,
+        phase="probe_candidate_rejected",
+        file=target,
+        attempt=round_no,
+        max_attempts=PROBE_REPAIR_ROUNDS,
+        reason=reason,
+        error_summary=str(error),
+        rejected=[target],
+        extra={
+            "round": round_no,
+            "target": target,
+            "continuation_used": bool(continuation_used),
+        },
+    )
+
+
+def _probe_should_retry_after_rejections(
+    repaired: int,
+    retryable_rejections: int,
+    rounds_done: int,
+    max_rounds: int = PROBE_REPAIR_ROUNDS,
+) -> bool:
+    """P-393 (S-3): only preflight-unreachable invalid candidates are retried."""
+    if repaired:
+        return True
+    if not PROBE_REPAIR_RESILIENCE_ENABLED:
+        return False
+    return retryable_rejections > 0 and rounds_done < max_rounds
+
+
+def _probe_data_entry_symbols(source: str) -> list[str]:
+    """P-393 (S-3): top-level data entry functions for symbol-level repair."""
+    try:
+        tree = ast.parse(str(source or ""))
+    except SyntaxError:
+        return []
+    names: list[str] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if is_data_entry_name(node.name) and node.name not in names:
+                names.append(node.name)
+    if "get_dataset" in names:
+        return ["get_dataset"] + [name for name in names if name != "get_dataset"]
+    return names
 
 
 def _probe_issues_with_alignment(issues: str, hard_codes: list[str]) -> str:
@@ -890,7 +951,9 @@ def _probe_block_edit_repair(
     return result.text
 
 
-def _probe_symbols_for_target(probe: Any, target: str) -> list[str]:
+def _probe_symbols_for_target(
+    probe: Any, target: str, sources: dict[str, str] | None = None,
+) -> list[str]:
     """P-311: the symbol a probe failure names inside *target*, if any."""
     files = [str(name) for name in (getattr(probe, "files", None) or [])]
     if target not in files:
@@ -901,7 +964,16 @@ def _probe_symbols_for_target(probe: Any, target: str) -> list[str]:
     code = str(getattr(probe, "code", "") or "")
     _prefix, _, symbol = code.partition(":")
     symbol = symbol.strip()
-    return [symbol] if symbol.isidentifier() else []
+    if symbol.isidentifier():
+        return [symbol]
+    # P-393 (S-3): data entry steps have no ":" symbol; use the top-level data
+    # entry definitions so a small symbol-level repair can run instead of
+    # rewriting the whole module.
+    if PROBE_REPAIR_RESILIENCE_ENABLED and code in (
+        "dataset_shape", "dataset_none", "data_entry",
+    ):
+        return _probe_data_entry_symbols(str((sources or {}).get(target) or ""))
+    return []
 
 
 def _class_surface(code: str, symbol: str) -> dict[str, Any] | None:
@@ -1712,6 +1784,7 @@ def _continue_truncated(
         total_tokens=int(getattr(resp, "total_tokens", 0) or 0)
         + int(getattr(cont, "total_tokens", 0) or 0),
     )
+    merged.continuation_used = True
     return merged, still
 
 
@@ -5071,6 +5144,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     _probe_hard = getattr(_probe, "layer", "hard_fail") == "hard_fail"
     _probe_alignment_hard = _alignment_hard_codes(alignment_report)
     _probe_rounds = 0
+    _probe_invalid_hint = ""
     if _probe_hard:
         # P-293 (D-293-2): a repair can expose the next contract failure
         # (2026-12-05: data_entry broadcast fixed, dataset_shape mapping
@@ -5130,6 +5204,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
             )
             # P-300: one round repairs every failing file the probe reported.
             _probe_repaired = 0
+            _probe_retryable_rejections = 0
             for _probe_target in _probe_targets:
                 # P-243 (H-1): the train contract guidance is only added for a
                 # missing entry; a runtime exception keeps its own error text.
@@ -5139,7 +5214,10 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 _probe_issues = _probe_issues_with_alignment(
                     _probe_issues, _probe_alignment_hard,
                 )
+                if _probe_invalid_hint:
+                    _probe_issues = _probe_issues + "\n" + _probe_invalid_hint
                 _probe_source = _probe_sources.get(_probe_target, "")
+                _probe_cont = False
                 _probe_fixed = ""
                 if _is_large_file(_probe_source):
                     # P-300 (S3): a large file is patched, never rewritten.
@@ -5150,7 +5228,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                     # P-311: a single failing definition fits one reply even
                     # when the file itself does not.
                     for _probe_symbol in _probe_symbols_for_target(
-                        _probe, _probe_target,
+                        _probe, _probe_target, _probe_sources,
                     ):
                         _probe_fixed = _probe_symbol_repair(
                             llm, _pm, _probe_target, _probe_source,
@@ -5179,6 +5257,9 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         llm, _probe_prompt.system, _probe_prompt.user,
                         max_tokens=_code_max_tokens,
                     )
+                    _probe_cont = bool(
+                        getattr(_probe_resp, "continuation_used", False)
+                    )
                     # P-243 (H-4): never fall back to an arbitrary first fence —
                     # an ambiguous reply skips this file rather than corrupting
                     # it.
@@ -5190,6 +5271,27 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         "Stage 10: probe repair produced no usable change for "
                         "%s — skipping this file", _probe_target,
                     )
+                    if PROBE_REPAIR_RESILIENCE_ENABLED and _probe_cont:
+                        _probe_cont_reason = "continuation_invalid"
+                        _probe_cont_error = (
+                            "response produced no usable file block after "
+                            "continuation"
+                        )
+                        _probe_repair_reject_trace(
+                            stage_dir,
+                            target=_probe_target,
+                            round_no=_probe_rounds,
+                            reason=_probe_cont_reason,
+                            error=_probe_cont_error,
+                            continuation_used=True,
+                        )
+                        _probe_retryable_rejections += 1
+                        _probe_invalid_hint = (
+                            f"Previous repair for {_probe_target} produced "
+                            f"invalid output after truncation: "
+                            f"{_probe_cont_error}; return a complete "
+                            "syntactically valid file."
+                        )
                     continue
                 try:
                     compile(_probe_fixed, _probe_target, "exec")
@@ -5198,6 +5300,25 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                         "Stage 10: probe repair for %s did not compile: %s",
                         _probe_target, _probe_exc,
                     )
+                    if PROBE_REPAIR_RESILIENCE_ENABLED:
+                        _probe_compile_reason = (
+                            "continuation_invalid" if _probe_cont
+                            else "compile_error"
+                        )
+                        _probe_repair_reject_trace(
+                            stage_dir,
+                            target=_probe_target,
+                            round_no=_probe_rounds,
+                            reason=_probe_compile_reason,
+                            error=str(_probe_exc),
+                            continuation_used=_probe_cont,
+                        )
+                        _probe_retryable_rejections += 1
+                        _probe_invalid_hint = (
+                            f"Previous repair for {_probe_target} produced "
+                            f"invalid Python: {_probe_exc}; return a complete "
+                            "syntactically valid file."
+                        )
                     continue
                 # P-299: a probe repair must not introduce a contract
                 # regression (p296: the repaired data.py went back to returning
@@ -5249,7 +5370,17 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 _probe_path.write_text(_probe_fixed, encoding="utf-8")
                 _probe_repaired += 1
             if not _probe_repaired:
+                if _probe_should_retry_after_rejections(
+                    0, _probe_retryable_rejections, _probe_rounds,
+                ):
+                    logger.info(
+                        "Stage 10: probe repair candidate rejected before "
+                        "preflight; retrying within budget (round %d/%d)",
+                        _probe_rounds, PROBE_REPAIR_ROUNDS,
+                    )
+                    continue
                 break
+            _probe_invalid_hint = ""
             _probe = run_probe(
                 exp_dir,
                 timeout_sec=180,

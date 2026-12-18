@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-monitor-contract-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-18
 depends: [arc-stage10-monitor-contract-DESIGN, arc-stage10-monitor-contract-RESEARCH]
@@ -12,10 +12,11 @@ upstream: arc-stage10-monitor-contract-DESIGN
 
 > **Feature**: arc-stage10-monitor-contract（P-390 设计 → P-391 T1 实施）
 > **创建日期**: 2026-12-18
-> **状态**: verified（P-391 实施完成，见 §9）
+> **状态**: verified（P-391 实施完成，见 §9；C 站现场复验登记见 §10）
 > **Spec 步骤**: Step 5-6（实施文档与评审）；Step 9（TDD 实现）
 > **基于设计**: [DESIGN.md](./DESIGN.md) §3-§4
 > **基于调研**: [RESEARCH.md](./RESEARCH.md) §3-§4、§6
+> **修订**: v1.1（2026-12-18，新增 §10 C 站现场复验记录：首轮读数、S-1..S-4 现场核对与缺口登记）
 
 ---
 
@@ -195,3 +196,17 @@ upstream: arc-stage10-monitor-contract-DESIGN
 - `tests/test_p391_monitor_contract.py`（新增）：23 用例。
 
 **Step 9 结论**：S-1..S-4 实现完成，红→绿闭环，零新增依赖，零门禁/退出码改动，既有语义回归通过（除环境性失败）。Step 10 ADD 与门禁读数见 [CHECKLIST.md](./CHECKLIST.md) §7-§8。
+
+## 10. C 站现场复验记录（2026-12-18，后续批 C-20）
+
+> 详细读数与与 p389 基线对比见 [CHECKLIST.md](./CHECKLIST.md) §9。环境：C 站 `<C-STATION-HOST>`；部署树 `~/arc-p391-src`（commit `0c110c5` 的 `git archive` 包）；run `~/arc-runs/p391-onsite-stage10`（复制自 p387 基线 run 并清空 `stage-10`/`attempts/stage-10`）；日志 `p391-stage10.log`（17:31:57–19:35:05 CST，7387.4 s / 50.77M tokens）。
+
+**首轮结果**：Stage 10 `status=failed` / `exit_class=probe_contract`，根因 `dataset_shape: AssertionError: dataset has no 'X' key`；`probe_report.json` 步骤 `import_modules=True`、`data:load_dataset=True`、`dataset_shape=False`。
+
+**逐单元现场核对**：
+
+- **S-1（提示词部分生效，确定性注入未触发）**：生成 `monitors.py` 573 行/9 类，`BaseDriftMonitor` 实现 `fit_calibration()`/`score()`，具体 monitor 子类继承；模块级存在 `build_monitor_inputs(dataset=None, config=None)`。但最终蓝图走 segmented 路径且 2 次 detail 调用 YAML 解析失败被跳过，最终 `architecture_spec.yaml` 的 `monitors.py` 条目仅含 `name/generation_order/dependencies/purpose/max_lines`，`expected_monitors=[]`，无 `Probe monitor contract injected` 日志 → `ensure_monitor_entry_contract` 因无 `classes` 未触发。
+- **S-2（alignment 生效；原 run 探针未到达 monitors）**：`alignment_report.json` 硬失败仅 `blueprint_symbol_missing`（config/data 常量），无 `core_monitor_missing`；`monitor_contract_status` 对生成文件 5 个声明 monitor 类全 `ok`。隔离 `/tmp` 副本以最小合法 data/models 驱动 `run_probe` 得到 `ok=True`，`monitor_inputs:*`/`monitor:*` 对 7 个具体 monitor 类通过、`entrypoint` 通过。
+- **S-3/S-4（现场未触发）**：失败步为 `dataset_shape` 非 `monitors`；`repair_trace.jsonl` 仅 `probe_repair_round` 行，无 `probe_candidate_preflight` 行；data.py 修复 round 1/3 续写损坏编译失败后循环 break，未进入 preflight/第 2-3 轮。
+
+**现场暴露的后续输入**：`data.py` 生成 `load_dataset`（蓝图声明返回 `dict[str, torch.utils.data.DataLoader]`，定义早于合法 `get_dataset`）被 `_call_dataset` 首匹配选中且无 `'X'`；`ensure_data_entry_contract` 因 `load_dataset` 名称匹配短路未注入 `get_dataset`；segmented blueprint detail 失败静默跳过；probe 修复续写/编译失败即放弃剩余轮次。根因与机制更新/补丁决策见后续批分析。

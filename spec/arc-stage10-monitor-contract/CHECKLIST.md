@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-monitor-contract-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-18
 depends: [arc-stage10-monitor-contract-IMPLEMENTATION]
@@ -12,10 +12,11 @@ upstream: arc-stage10-monitor-contract-IMPLEMENTATION
 
 > **Feature**: arc-stage10-monitor-contract（P-390 设计 → P-391 T1 实施）
 > **创建日期**: 2026-12-18
-> **状态**: accepted（P-391 实施完成；Step 10 验收与门禁读数见 §7-§8）
+> **状态**: accepted（P-391 实施完成；Step 10 验收与门禁读数见 §7-§8；后续批 C-20 C 站现场复验登记见 §9）
 > **Spec 步骤**: Step 7（验收清单）→ Step 8（一致性 Review）→ Step 9（TDD）→ Step 10（审查验收）
 > **基于设计**: [DESIGN.md](./DESIGN.md) §3-§6
 > **基于实施**: [IMPLEMENTATION.md](./IMPLEMENTATION.md) §4-§7
+> **修订**: v1.1（2026-12-18，C 站现场复验登记：新增 C-20、§4 现场结论、§8 现场行、§9 首轮读数与 p389 对比及 S-1..S-4 现场核对）
 
 > **状态约定**：本版在编码前建立，不预填 ✅；DoR/DoD 均可机械核验；P-391 完成 Step 9/10 后回填状态、证据与偏差。
 
@@ -83,6 +84,12 @@ upstream: arc-stage10-monitor-contract-IMPLEMENTATION
   - DoR：`_preflight_probe_candidate` 通过 `verdict.as_dict()` 记录 trace。
   - DoD：`repair_trace.jsonl` 的 `probe_candidate_preflight` 行含 `progressed` 数组；accepted 候选由循环写入 `exp_dir` 并触发下一轮探针（源码路径断言 + 既有 preflight 测试不回归）。
 
+### 1.5 后续批 C 站现场复验登记
+
+- [x] **C-20 C 站现场复验登记（后续批）**
+  - DoR：P-391 已合并推送（commit `0c110c5`），C 站可部署源码树并重跑 Stage 10。
+  - DoD：在 `<C-STATION-HOST>` 部署 `~/arc-p391-src` 并运行 `p391-onsite-stage10`；记录 `stage_verdict.json`/`codegen_diag.json`/`probe_report.json`/`alignment_report.json`/`repair_trace.jsonl`/生成 `monitors.py` 与 `data.py` 读数及 p389 基线对比（§9）；如实登记未通过项与未触发项（不宣称 S-3/S-4 现场通过）。
+
 ## 2. 约束、回退与过程验收
 
 - [x] **C-17 零新增第三方依赖 / 不改门禁与退出码**
@@ -99,7 +106,7 @@ upstream: arc-stage10-monitor-contract-IMPLEMENTATION
 ## 4. 未覆盖与风险（实施后更新）
 
 - S-1 注入只保证蓝图声明契约方法，生成代码仍可能写成 stub/错误实现（由探针与修复兜底；DESIGN §6.5 诚实边界）。
-- 未在本批重跑 C 站 Stage 10（设计允许后续现场复验）；本批以单测 + 既有回归 + fixture 验证。
+- C 站现场复验已执行（2026-12-18，后续批 C-20，见 §9）：现场验证了 S-1 提示词契约（Rule 12 生成 hooks）与 S-2 alignment 口径（无 `core_monitor_missing`）；但最终蓝图走 segmented 路径且 detail 调用两次 YAML 解析失败，导致 `models/monitors/main` 无声明、`expected_monitors=[]` 且 `ensure_monitor_entry_contract` 未触发；生成 `data.py` 的 `load_dataset`（返回 DataLoader 映射）定义早于合法 `get_dataset`，探针首匹配选中前者导致 `dataset_shape` 失败；probe 修复 round 1/3 续写损坏、编译失败后循环提前 break；S-3/S-4 现场未触发。问题根因与机制更新/补丁决策留后续批。
 
 ## 5. 回退确认
 
@@ -140,5 +147,42 @@ upstream: arc-stage10-monitor-contract-IMPLEMENTATION
 | C-18 | 17 相关文件 189 passed + 全量 5487 passed（6 环境性失败） | pass |
 | C-19 | `stage10_probe_transaction.MONITOR_PREFLIGHT_PROGRESS_ENABLED` 存在且测试验证关闭；`integration_probe` 模板含 `MONITOR_DISCOVERY_STRICT = True` | pass |
 | 代码盲区扫描 | 探针脚本与主进程静态判据共用 `MONITOR_CALIBRATION_HOOKS` 常量；`PROBE_SCRIPT` 保持独立无 researchclaw import；`ensure_monitor_entry_contract` 对 malformed/`Base*`/无 monitor 安全返回 False；回退分支均有单测或源码常量 | pass（0 P1） |
+| C-20 C 站现场复验登记（后续批） | commit `0c110c5` 部署 `~/arc-p391-src`；run `~/arc-runs/p391-onsite-stage10`（7387.4 s，exit_class=`probe_contract` 失败于 `dataset_shape`）；读数与 p389 对比、S-1..S-4 现场核对及未触发项见 §9 | pass（登记完成；现场 Stage 10 未通过，如实记录） |
 
-**Step 10 结论**：C-1..C-19 全部通过（D-1 已登记）；无 P1 缺陷；声明语义与 DESIGN 一致（除 D-1 兼容限定）；零新增依赖、门禁与退出码未改。可收口 P-391 并安排后续 C 站现场复验批。
+**Step 10 结论**：C-1..C-19 全部通过（D-1 已登记）；无 P1 缺陷；声明语义与 DESIGN 一致（除 D-1 兼容限定）；零新增依赖、门禁与退出码未改。后续批 C-20 现场复验已完成登记（§9）：S-1 提示词与 S-2 alignment 现场生效，现场 Stage 10 仍以 `probe_contract` 失败于 `data.py` 的 `dataset_shape`（入口选择歧义），`monitors` 探针未到达、S-3/S-4 未触发；根因与机制更新/补丁决策移交后续批。
+
+## 9. C 站现场复验记录（2026-12-18，后续批 C-20）
+
+> 环境：C 站 `<C-STATION-HOST>`；部署树 `~/arc-p391-src`（commit `0c110c5` 的 `git archive` 包，无 `.git`）；run `~/arc-runs/p391-onsite-stage10`（复制自 p387 基线 run 并清空 `stage-10`/`attempts/stage-10`，stage-01..09 同源）；`~/arc-venv/bin/python3`；日志 `p391-stage10.log`（17:31:57–19:35:05 CST）。本次复验只读核对 C 站产物，未改 C 站原 run 目录。
+
+### 9.1 首轮现场读数（`stage-10/codegen_diag.json` schema v2）
+
+| 指标 | P-389 现场（`p389-onsite-stage10`） | P-391 现场（`p391-onsite-stage10`） | 变化 / 结论 |
+|---|---|---|---|
+| Stage 10 总耗时 | 5462.2 s | **7387.4 s**（50.77M tokens） | +35.2% |
+| `exit_class` / 根因 | `probe_contract`：`monitors: monitor contract unmet ...` | `probe_contract`：`dataset_shape: AssertionError: dataset has no 'X' key` | 失败点前移到 data 入口；非 monitor 契约 |
+| Phase 1（blueprint） | 1331.7 s；compact 采纳 5 文件 | **1818.3 s**；32768→65536 截断→compact 失败→segmented 采纳 5 文件；2 次 detail 调用 YAML ParserError（未引号类型注解），detail 被静默跳过；blueprint final 摘要==磁盘 canonical | segmented 细节丢失使 `models/monitors/main` 仅剩骨架字段 |
+| Phase 2（逐文件生成） | 1233.8 s；5 文件 | **2848.4 s**；per_file：config 398.9 / data 421.9 / models 458.6 / monitors **1103.9** / main 465.1 s；monitors 32768→65536 截断重试 1 次 | monitors 输出变大（573 行/9 类） |
+| `file_smoke`（observe） | 5/5 pass | **5/5 pass**（0.04–0.10 s） | 仅 import/符号，不检查 data 返回形状 |
+| 生成 `monitors.py` | 378 行/7 类；无 `score`/`fit_calibration`/`build_monitor_inputs` | **573 行/9 类**；`BaseDriftMonitor` 含 `fit_calibration()`/`score()`（子类继承），模块级 `build_monitor_inputs(dataset=None, config=None)` | **S-1 提示词 Rule 12 生效** |
+| 蓝图 `monitors.py` 声明 | 7 类（无 hooks） | 无 `classes`/`functions`（仅骨架）；`expected_monitors=[]`；无 `Probe monitor contract injected` 日志 | segmented detail 失败导致 S-1 确定性注入未触发 |
+| alignment | `core_monitor_missing`（触发 25 min 无定向 regen） | 硬失败仅 `blueprint_symbol_missing`（config/data 常量）；**无 `core_monitor_missing`**；`monitor_contract_status` 对 5 个生成类全 `ok` | **S-2 口径生效** |
+| probe / 修复 | `monitors` 失败；预验判 `no_progress` 拒绝候选，仅用 1/3 轮 | `failed_step=dataset_shape`；`data.py` 修复 round 1/3：response truncated 续写→`unindent does not match ... line 142` 编译失败；`_probe_repaired=0` 触发循环 break；`repair_trace.jsonl` 无 `probe_candidate_preflight` 行 | 修复链阻断，S-3/S-4 未触发 |
+
+### 9.2 S-1..S-4 现场核对
+
+| 单元 | 现场观察 | 判定 / 说明 |
+|---|---|---|
+| S-1 提示词 | 生成 `monitors.py` 含 `score`/`fit_calibration`/`build_monitor_inputs`，具体子类继承 hook | 生效（单文件 Rule 12 命中） |
+| S-1 确定性注入 | 最终蓝图 `monitors.py` 条目无 `classes`（segmented detail 失败被跳过），`ensure_monitor_entry_contract` 无目标、未注入 | 现场未覆盖（依赖蓝图保留类声明） |
+| S-2 alignment | `hard_failures` 无 `core_monitor_missing`；静态 `monitor_contract_status(files, 5 声明名)` 全 `ok` | 生效 |
+| S-2 探针 | 原 run 在 `dataset_shape` 提前返回，未到 `monitors`；隔离 `/tmp` 副本以最小合法 data/models 驱动 `run_probe`：`ok=True`，`monitor_inputs:*`/`monitor:*` 对 7 个具体 monitor 类通过、`entrypoint` 通过 | 原 run 未触发；隔离诊断确认生成 monitor 实现可通过勾子契约 |
+| S-3 修复指引 | 无 `monitors` 失败步；repair trace 无 monitors 分支调用 | 现场未触发（单测覆盖） |
+| S-4 预验进展 | 修复候选未过 compile 门即被丢弃，未进入 preflight，无 `progressed` 记录 | 现场未触发（单测覆盖） |
+
+### 9.3 结论与后续登记
+
+- **通过项**：S-1 提示词契约与 S-2 alignment 口径在现场真实产物上生效；生成 monitor 实现（继承 hook + builder）经静态判据与隔离探针复核可通过契约。
+- **未通过项**：现场 Stage 10 以 `probe_contract` 失败于 `dataset_shape`，根因是生成 `data.py` 的 `load_dataset`（蓝图声明返回 `dict[str, DataLoader]`，定义早于合法 `get_dataset`）被探针 `_call_dataset` 首匹配选中且返回无 `'X'`；`ensure_data_entry_contract` 因 `load_dataset` 名称匹配而短路，未注入 `get_dataset`。
+- **现场暴露的机制缺口**：(1) segmented blueprint detail 调用 YAML 解析失败被静默跳过，`ensure_*` 与 `expected_monitors` 均失明（`_is_valid_blueprint` 不检查每文件细节完整性）；(2) 数据入口契约只有名称前缀相似性，蓝图签名/返回语义与探针候选选择无单一真值源；(3) probe 修复续写拼接无语法校验、编译失败即 break 放弃剩 2 轮，且修复失败无 preflight trace。
+- 后续：上述根因与「机制更新 vs 补丁」决策移交后续批登记与分析；本记录不改动 P-391 代码与 S-1..S-4 原验收结论。

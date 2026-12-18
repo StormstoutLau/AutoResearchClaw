@@ -489,6 +489,20 @@ _BLUEPRINT_DETAIL_SUFFIX = (
 )
 
 BLUEPRINT_DETAIL_BATCH = 2
+# P-393 (S-1): rollback switch + retry budget for segmented detail calls.
+BLUEPRINT_DETAIL_GUARD_ENABLED = True
+BLUEPRINT_DETAIL_RETRIES = 1
+_BLUEPRINT_DETAIL_KEYS = ("classes", "functions", "required_symbols", "symbols")
+_BLUEPRINT_DETAIL_RETRY_SUFFIX = (
+    "\n\n---\n"
+    "Your previous detail answer could not be parsed as YAML. Re-emit the "
+    "SAME per-file contracts as valid YAML only.\n"
+    "Rules:\n"
+    "- Output exactly one ```yaml fenced block and nothing else.\n"
+    "- Quote every signature, type and pseudocode string safely; never put "
+    "raw double quotes inside unquoted YAML scalars.\n"
+    "- Do not omit any file listed above.\n"
+)
 
 # P-316: when no critical row names a file, the repair used to rewrite every
 # module.  A scoped defect must never spend the whole project's output budget.
@@ -1263,20 +1277,68 @@ class CodeAgent:
         ]
         if not files:
             return None, ""
+        detail_failures: list[str] = []
+        detail_retries = 0
         for start in range(0, len(files), BLUEPRINT_DETAIL_BATCH):
             batch = files[start:start + BLUEPRINT_DETAIL_BATCH]
-            detail = self._blueprint_contract_call(
-                system,
-                self._blueprint_detail_prompt(batch) + _BLUEPRINT_DETAIL_SUFFIX,
-                max_tokens=8192,
+            detail_prompt = (
+                self._blueprint_detail_prompt(batch) + _BLUEPRINT_DETAIL_SUFFIX
             )
+            detail = self._blueprint_contract_call(
+                system, detail_prompt, max_tokens=8192,
+            )
+            if detail is None and BLUEPRINT_DETAIL_GUARD_ENABLED:
+                for _ in range(max(0, BLUEPRINT_DETAIL_RETRIES)):
+                    detail_retries += 1
+                    detail = self._blueprint_contract_call(
+                        system,
+                        detail_prompt + _BLUEPRINT_DETAIL_RETRY_SUFFIX,
+                        max_tokens=8192,
+                    )
+                    if detail is not None:
+                        break
             if detail is not None:
                 self._merge_blueprint_details(skeleton, detail)
+            else:
+                detail_failures.extend(
+                    str(entry.get("name") or "") for entry in batch
+                )
+        missing_details = self._blueprint_missing_details(skeleton)
+        detail_problem = bool(detail_failures or missing_details)
+        if detail_problem:
+            logger.warning(
+                "Segmented blueprint details incomplete: failures=%s missing=%s",
+                sorted(set(detail_failures)), missing_details,
+            )
+        fail_closed = detail_problem and BLUEPRINT_DETAIL_GUARD_ENABLED
+        self._codegen_diag["blueprint_segmentation_detail"] = {
+            "adopted": not fail_closed,
+            "files": len(files),
+            "detail_retries": detail_retries,
+            "detail_failures": sorted(set(detail_failures)),
+            "missing_files": missing_details,
+        }
+        if fail_closed:
+            return None, ""
         if not self._is_valid_blueprint(skeleton):
             return None, ""
         import yaml
 
         return skeleton, yaml.safe_dump(skeleton, sort_keys=False, allow_unicode=True)
+
+    @staticmethod
+    def _blueprint_missing_details(blueprint: dict[str, Any]) -> list[str]:
+        """P-393 (S-1): files with no per-file contract after segmented merge."""
+        missing: list[str] = []
+        for entry in blueprint.get("files") or []:
+            if not isinstance(entry, dict):
+                continue
+            if not any(
+                isinstance(entry.get(key), list) and entry.get(key)
+                for key in _BLUEPRINT_DETAIL_KEYS
+            ):
+                missing.append(str(entry.get("name") or ""))
+        return missing
 
     def _blueprint_contract_call(
         self, system: str, user: str, *, max_tokens: int,
@@ -2067,6 +2129,7 @@ class CodeAgent:
             "syntax_repairs",
             "module_failures",
             "file_smoke",
+            "blueprint_segmentation_detail",
         ):
             if diag.get(key):
                 payload[key] = diag[key]

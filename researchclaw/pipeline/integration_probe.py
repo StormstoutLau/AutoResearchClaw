@@ -843,7 +843,23 @@ def _call_dataset(modules, config):
     for module in modules.values():
         if isinstance(module, Exception):
             continue
-        for attr, fn in vars(module).items():
+        module_vars = vars(module)
+        # P-393 (S-2): the canonical get_dataset is preferred when present;
+        # a broken canonical entry is reported as the failure instead of being
+        # silently masked by a legacy load_dataset returning a loader mapping.
+        canonical = module_vars.get("get_dataset")
+        if callable(canonical):
+            canonical_count, canonical_varargs = _positional_count(canonical)
+            try:
+                if canonical_count >= 1 or canonical_varargs:
+                    return "get_dataset", canonical(config), canonical, None
+                return "get_dataset", canonical(), canonical, None
+            except Exception as exc:
+                return (
+                    None, None, canonical,
+                    f"get_dataset: {type(exc).__name__}: {exc}",
+                )
+        for attr, fn in module_vars.items():
             if not callable(fn):
                 continue
             if not (attr.startswith(DATA_PREFIXES) and attr.endswith(DATA_SUFFIX)):
