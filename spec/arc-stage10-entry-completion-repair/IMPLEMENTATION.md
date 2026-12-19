@@ -152,4 +152,13 @@ upstream: arc-stage10-entry-completion-repair-DESIGN
 ## 10. 后续事项
 
 - 按 P-394 DESIGN §7 建议，P-395 完成后可安排下一批 C 站现场复验，验证：Phase 2 是否在生成 `data.py` 时即识别并修复 `get_dataset` 无 return；若项目级 deep repair 仍被截断，是否进入单文件定向降级并越过 `entry_contract` 进入 probe 路径。
-- C 站现场复验记录待后续批次实际执行后再登记，本批不预填现场结论。
+- C-18 现场复验已于 2026-12-19 执行（见 §11）；S-2 现场生效，S-1 未触发，新失败链移交 P-396。
+
+## 11. C-18 现场复验记录（2026-12-19）
+
+- **部署与运行**：C 站 `<C-STATION-HOST>`，部署 `~/arc-p395-src`（`origin/main` commit `acf9000`，含 P-395），复制 `p393-onsite-stage10` 的 stage-01..09 基线并清理 stage-10 后启动 `p395-onsite-stage10`；耗时 `7657.4 s`，tokens `51,859,701`，`exit_class=probe_contract`，最终错误 `integration probe failed: data_entry: get_dataset: AttributeError: '_ProbeConfig' object has no attribute 'seed'`。
+- **S-1 现场表现**：生成 `data.py` 含 `return`，`check_entry_completeness` 未命中，`codegen_diag.json` 无 `entry_completeness` 键；属于未触发而非失效。
+- **S-2 现场表现**：deep quality 触发项目级 `project_repair`，响应 `finish_reason=length`/`truncated=true` 被 P-375 整回复拒绝；`repair_trace.jsonl` 记录 `phase="deep_repair_targeted"`, `round=1`, `max_attempts=2`, `reason="project_repair_truncated"`, `accepted=["models.py"]`，日志 `targeted single-file repair accepted models.py` 与 `project reply unusable; targeted fallback accepted 1 file(s): models.py`；P-395 S-2 与 P-384 事务/P-375 截断拒绝按设计工作。
+- **新失败链**：`agent_runs/attempt_001/data.py`（7089B，使用 `getattr(config, "T", 512)` 等，与 blueprint/`ExperimentConfig` 兼容）在 Review 第 1 轮后被改为 4985B 错误版本（`config.n_points`/`config.cal_fraction`/`config.changepoint_tolerance`，blueprint 与 `ExperimentConfig` 均未定义）；`late_rewrite_guard.json` 仅拒绝 `main.py`/`models.py`/后续 `data.py` 二次改写，未拦截首次错误 `data.py` 改写；Review 后 revalidation sandbox 在 `data.py:35` 报 `AttributeError: 'ExperimentConfig' object has no attribute 'n_points'`，exec-fix 候选连续因语法/符号回退被拒，循环耗尽后 `CodeAgent.generate()` 仍记录 `score=1.00`。
+- **探针与修复**：`integration_probe.py` 的 `_find_config()` 只查找 `Config`，而 `config.py` 定义类名为 `ExperimentConfig`，返回 `None`；`_ProbeConfig(None)` 只带 `REDUCED` 属性，缺 `seed`，掩盖真实 `n_points` 字段缺失。probe repair round 1/3 通过 `_probe_symbol_repair` 仅替换 `get_dataset`，候选在预验中 `import_modules=true`、`data:get_dataset=true`，但 `dataset_shape` 失败 `AssertionError: X must be 2-D, got shape ()`，以 `no_progress` 拒绝回滚；随后以原 `probe_contract` 失败。
+- **后续**：根因/机制缺口与三单元设计（探针配置发现、配置属性跨文件契约守卫、Review 后 exec-fix 失败回滚/score 收敛）见 P-396 `spec/arc-stage10-config-contract-and-probe-config/`；P-395 代码与测试无需回退。

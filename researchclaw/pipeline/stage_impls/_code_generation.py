@@ -25,6 +25,7 @@ from researchclaw.pipeline.codegen_evidence import (
     blueprint_metric,
     call_site_issues,
     check_symbol_contract,
+    config_contract_delta_problems,
     contract_delta_problems,
     declared_symbols,
     entrypoint_contract_issues,
@@ -1531,6 +1532,13 @@ def _new_contract_issues(
     per file so a partial improvement is never reported as a regression.
     """
     problems: list[str] = contract_delta_problems(before, after, blueprint, metric)
+    # P-396 (S-2): reject a candidate that introduces config attribute reads
+    # the project's statically enumerable config class does not declare.
+    for _owner, _issues in sorted(
+        config_contract_delta_problems(before, after).items()
+    ):
+        for _issue in _issues:
+            problems.append(f"[config_contract] {_issue}")
     # P-297: reject a candidate write that introduces a stale local import.
     for issue in _introduced_import_issues(before, after):
         problems.append(f"[imports] {issue}")

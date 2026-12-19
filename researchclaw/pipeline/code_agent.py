@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import difflib
+import hashlib
 import json
 import logging
 import re
@@ -56,6 +57,7 @@ from researchclaw.pipeline import attempt_ledger
 from researchclaw.pipeline.codegen_evidence import (
     blueprint_metric,
     call_site_issues,
+    config_contract_delta_problems,
     contract_delta_problems,
     declared_symbols,
     ensure_data_entry_contract,
@@ -128,6 +130,23 @@ SYNTAX_REPAIR_ROUNDS = 1
 ENTRY_COMPLETENESS_GUARD_ENABLED = True
 ENTRY_COMPLETENESS_REPAIR_ROUNDS = 1
 
+# P-396 (S-3): if Review rewrote files and post-review exec-fix still fails
+# while a pre-review sandbox-valid snapshot exists, restore that snapshot.
+# False restores the C-18 baseline (keep broken review output and legacy score).
+REVIEW_ROLLBACK_ON_EXEC_FAIL_ENABLED = True
+
+
+def _files_digest(files: dict[str, str]) -> str:
+    """Stable LF-normalised digest for a generated file mapping."""
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        digest.update(str(name).encode("utf-8"))
+        digest.update(b"\0")
+        code = str(files[name]).replace("\r\n", "\n")
+        digest.update(code.encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
 # P-388 / P-389 (S-1): reuse a journalled canonical blueprint on re-entry.
 BLUEPRINT_RESUME_ENABLED = True
 # P-388 / P-389 (S-2): per-file runtime smoke gate ("off" | "observe" |
@@ -165,6 +184,8 @@ CODEGEN_DIAG_KEYS = (
     "file_sizes",
     "file_smoke",
     "entry_completeness",
+    "exec_fix",
+    "review_rollback",
 )
 
 _FILE_SMOKE_SCRIPT = r"""
@@ -879,6 +900,17 @@ class CodeAgent:
         self._journal_version = ""
         self._resume_brief = ""
         self._context_budget_log: list[dict[str, Any]] = []
+        # P-396 (S-3): latest sandbox/exec-fix outcome and known-good snapshot.
+        self._last_exec_fix: dict[str, Any] = {
+            "ran": False,
+            "ok": True,
+            "returncode": None,
+            "iterations": 0,
+            "phase": "initial",
+            "snapshot": None,
+            "digest": "",
+        }
+        self._exec_fix_phase = "initial"
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -933,8 +965,26 @@ class CodeAgent:
                 )
             # Exec-fix loop
             files = self._exec_fix_loop(files)
+            _exec_ok = (
+                self._exec_fix_ok_or_legacy()
+                if REVIEW_ROLLBACK_ON_EXEC_FAIL_ENABLED
+                else True
+            )
+            if (
+                REVIEW_ROLLBACK_ON_EXEC_FAIL_ENABLED
+                and self._last_exec_fix.get("ran")
+            ):
+                self._codegen_diag["exec_fix"] = {
+                    "ran": bool(self._last_exec_fix.get("ran")),
+                    "ok": bool(self._last_exec_fix.get("ok")),
+                    "returncode": self._last_exec_fix.get("returncode"),
+                    "iterations": int(self._last_exec_fix.get("iterations") or 0),
+                    "phase": self._last_exec_fix.get("phase") or "initial",
+                }
             best = SolutionNode(
-                node_id="sequential", files=files, runs_ok=True, score=1.0,
+                node_id="sequential", files=files,
+                runs_ok=_exec_ok,
+                score=1.0 if files and _exec_ok else 0.0,
             )
         else:
             # Fallback: single-shot generation
@@ -1014,6 +1064,11 @@ class CodeAgent:
         review_rounds = 0
         if self._cfg.review_max_rounds > 0 and best.files:
             before_review = dict(best.files)
+            # P-396 (S-3): only a pre-review snapshot already validated by the
+            # sandbox is eligible for rollback.
+            pre_review_ok = bool(
+                self._last_exec_fix.get("ran") and self._last_exec_fix.get("ok")
+            )
             best.files, review_rounds = self._phase4_review(
                 best.files, topic, exp_plan, metric,
             )
@@ -1024,9 +1079,56 @@ class CodeAgent:
                     best.files = self._hard_validate_and_repair(
                         best.files, topic, exp_plan, metric, pkg_hint, arch_spec,
                     )
-                best.files = self._exec_fix_loop(best.files)
-                best.score = 1.0 if best.files else 0.0
+                reviewed_files = dict(best.files)
+                self._exec_fix_phase = "post_review"
+                try:
+                    best.files = self._exec_fix_loop(best.files)
+                finally:
+                    self._exec_fix_phase = "initial"
+                post = dict(self._last_exec_fix)
+                if (
+                    REVIEW_ROLLBACK_ON_EXEC_FAIL_ENABLED
+                    and best.files != before_review
+                    and pre_review_ok
+                    and post.get("ran")
+                    and not post.get("ok")
+                ):
+                    self._codegen_diag["review_rollback"] = {
+                        "restored": True,
+                        "reason": "exec_fix_failed_after_review",
+                        "restored_digest": _files_digest(before_review),
+                        "failed_digest": _files_digest(reviewed_files),
+                        "exec_fix_iterations": int(
+                            post.get("iterations") or 0
+                        ),
+                        "sandbox_returncode": post.get("returncode"),
+                    }
+                    best.files = dict(before_review)
+                    best.runs_ok = True
+                    best.score = 1.0
+                    self._log_event(
+                        "  Review rollback: exec-fix failed after review — "
+                        "restored pre-review snapshot "
+                        f"({len(before_review)} files)"
+                    )
+                elif REVIEW_ROLLBACK_ON_EXEC_FAIL_ENABLED:
+                    exec_ok = self._exec_fix_ok_or_legacy()
+                    best.runs_ok = exec_ok
+                    best.score = 1.0 if best.files and exec_ok else 0.0
+                else:
+                    # Rollback/score switch off: preserve the legacy score
+                    # computation exactly (C-18 baseline).
+                    best.score = 1.0 if best.files else 0.0
+                if REVIEW_ROLLBACK_ON_EXEC_FAIL_ENABLED and post.get("ran"):
+                    self._codegen_diag["exec_fix"] = {
+                        "ran": bool(post.get("ran")),
+                        "ok": bool(post.get("ok")),
+                        "returncode": post.get("returncode"),
+                        "iterations": int(post.get("iterations") or 0),
+                        "phase": post.get("phase") or "post_review",
+                    }
 
+        self._write_codegen_diag_summary()
         elapsed = time.time() - t0
         self._log_event(
             f"CodeAgent.generate() done in {elapsed:.1f}s — "
@@ -2139,6 +2241,8 @@ class CodeAgent:
             "file_smoke",
             "blueprint_segmentation_detail",
             "entry_completeness",
+            "exec_fix",
+            "review_rollback",
         ):
             if diag.get(key):
                 payload[key] = diag[key]
@@ -3838,6 +3942,18 @@ class CodeAgent:
 
         protected = dict(after)
         rejected: dict[str, list[str]] = {}
+        changed = {
+            name for name in after if before.get(name) != after.get(name)
+        }
+        config_problems: dict[str, list[str]] = {}
+        if changed:
+            try:
+                config_problems = config_contract_delta_problems(
+                    before, after, changed,
+                )
+            except Exception:  # noqa: BLE001 - guard is best-effort
+                logger.debug("config contract delta failed", exc_info=True)
+                config_problems = {}
         for name, new_code in after.items():
             old_code = before.get(name)
             if old_code is None or new_code == old_code:
@@ -3854,6 +3970,8 @@ class CodeAgent:
                 )
                 if not old_violations and new_violations:
                     reasons.append("symbol_regression")
+            for item in config_problems.get(name, [])[:4]:
+                reasons.append(f"config_contract_regression: {item}")
             if reasons:
                 protected[name] = old_code
                 rejected[name] = reasons
@@ -3990,6 +4108,11 @@ class CodeAgent:
                 problems = contract_delta_problems(
                     merged, candidate, blueprint, self._metric,
                 )
+                config_problems = list(
+                    config_contract_delta_problems(
+                        merged, candidate, {name},
+                    ).get(name, [])
+                )
             except Exception as exc:  # noqa: BLE001 - fail safe: keep old file
                 self._record_late_write(
                     phase=phase,
@@ -4001,17 +4124,23 @@ class CodeAgent:
                 )
                 self._log_event(f"  {phase}: judge error for {name} — keeping old")
                 continue
-            if problems:
+            all_problems = list(problems) + list(config_problems)
+            if all_problems:
                 self._record_late_write(
                     phase=phase,
                     file=name,
-                    problems=problems,
+                    problems=all_problems,
                     before_bytes=len(str(merged.get(name, ""))),
                     after_bytes=len(str(code or "")),
+                    reason=(
+                        "config_contract_regression"
+                        if config_problems
+                        else "contract_regression"
+                    ),
                 )
                 self._log_event(
                     f"  {phase}: rejected {name} "
-                    f"({'; '.join(problems[:2])})"
+                    f"({'; '.join(all_problems[:2])})"
                 )
                 continue
             merged = candidate
@@ -5130,23 +5259,72 @@ class CodeAgent:
 
         return self._exec_fix_loop(files)
 
-    def _exec_fix_loop(self, files: dict[str, str]) -> dict[str, str]:
+    def _exec_fix_ok_or_legacy(self) -> bool:
+        """Latest sandbox outcome; no sandbox run keeps the legacy success."""
+        info = getattr(self, "_last_exec_fix", None)
+        if not isinstance(info, dict) or not info.get("ran"):
+            return True
+        return bool(info.get("ok"))
+
+    def _exec_fix_loop(
+        self, files: dict[str, str], *, phase: str | None = None,
+    ) -> dict[str, str]:
         """Run exec-fix loop if sandbox is available."""
+        phase_name = str(
+            phase or getattr(self, "_exec_fix_phase", "initial") or "initial"
+        )
         if not self._sandbox_factory or self._cfg.exec_fix_max_iterations <= 0:
+            self._last_exec_fix = {
+                "ran": False,
+                "ok": True,
+                "returncode": None,
+                "iterations": 0,
+                "phase": phase_name,
+                "snapshot": self._last_exec_fix.get("snapshot"),
+                "digest": self._last_exec_fix.get("digest", ""),
+            }
             return files
 
+        ran = False
+        ok = False
+        returncode: int | None = None
+        iterations = 0
         for i in range(self._cfg.exec_fix_max_iterations):
+            iterations = i + 1
             result = self._run_in_sandbox(files)
-            if result.returncode == 0:
+            returncode = getattr(result, "returncode", 1)
+            ran = True
+            if returncode == 0:
+                ok = True
                 self._log_event(f"  Exec-fix iter {i}: code runs OK")
+                snapshot = dict(files)
+                self._last_exec_fix = {
+                    "ran": True,
+                    "ok": True,
+                    "returncode": returncode,
+                    "iterations": iterations,
+                    "phase": phase_name,
+                    "snapshot": snapshot,
+                    "digest": _files_digest(snapshot),
+                }
                 break
 
             self._log_event(
-                f"  Exec-fix iter {i}: crashed (rc={result.returncode}), "
+                f"  Exec-fix iter {i}: crashed (rc={returncode}), "
                 f"stderr={len(result.stderr or '')} chars"
             )
             files = self._fix_runtime_error(files, result)
 
+        if not ok:
+            self._last_exec_fix = {
+                "ran": ran,
+                "ok": False if ran else True,
+                "returncode": returncode,
+                "iterations": iterations,
+                "phase": phase_name,
+                "snapshot": self._last_exec_fix.get("snapshot"),
+                "digest": self._last_exec_fix.get("digest", ""),
+            }
         return files
 
     def _generate_code(
