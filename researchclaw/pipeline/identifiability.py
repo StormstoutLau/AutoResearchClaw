@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import ast
 import json
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +34,12 @@ import yaml
 from researchclaw.utils.paths import safe_join
 
 REPORT_NAME = "identifiability_report.json"
+
+# P-397 (S-1/S-2): condition-key normalization and explicit plan_ref mapping.
+# Both are independent rollback switches; False restores pre-P-397 exact matching.
+IDENTIFIABILITY_CONDITION_KEY_NORMALIZATION_ENABLED = True
+IDENTIFIABILITY_PLAN_REF_MAPPING_ENABLED = True
+_NON_WORD_RUN = re.compile(r"[\W_]+", re.UNICODE)
 
 CONTROL_MISSING = "identifiability_control_missing"
 CONTROL_NOT_IN_PLAN = "identifiability_control_not_in_plan"
@@ -364,6 +372,106 @@ def _refs(value: Any) -> list[str]:
         if ref:
             refs.append(ref)
     return refs
+
+
+def canonical_condition_key(value: Any) -> str:
+    """P-397 (S-1): deterministic condition-key normalization.
+
+    NFKC -> strip -> tau/Τ -> "tau" -> casefold -> non-word runs to "_" ->
+    collapse/strip "_".  No stop-word removal, fuzzy matching or transliteration
+    beyond Greek tau.
+    """
+    text = unicodedata.normalize("NFKC", str(value or "")).strip()
+    if not text:
+        return ""
+    text = text.replace("τ", "tau").replace("Τ", "tau")
+    text = text.casefold()
+    text = _NON_WORD_RUN.sub("_", text)
+    return text.strip("_")
+
+
+def blueprint_condition_aliases(
+    blueprint: Mapping[str, Any] | None,
+) -> dict[str, str]:
+    """P-397 (S-2): extract {condition name/id: plan_ref} from blueprint.
+
+    ``plan_ref`` is the exact plan condition name copied by the blueprint
+    generator.  Malformed entries are ignored; the first mapping for a
+    duplicate condition name wins.
+    """
+    if not isinstance(blueprint, Mapping):
+        return {}
+    entries = blueprint.get("conditions")
+    if isinstance(entries, Mapping):
+        entries = list(entries.values())
+    if not isinstance(entries, (list, tuple)):
+        return {}
+    aliases: dict[str, str] = {}
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        name = str(entry.get("name") or entry.get("id") or "").strip()
+        plan_ref = str(entry.get("plan_ref") or "").strip()
+        if not name or not plan_ref or name in aliases:
+            continue
+        aliases[name] = plan_ref
+    return aliases
+
+
+def _condition_ref_resolver(
+    plan_conditions: Iterable[str],
+    condition_aliases: Mapping[str, str] | None = None,
+) -> Any:
+    """Resolve a condition reference against plan names under P-397 switches."""
+    raw = {str(item).strip() for item in plan_conditions if str(item).strip()}
+    normalized: set[str] = set()
+    if IDENTIFIABILITY_CONDITION_KEY_NORMALIZATION_ENABLED:
+        normalized = {
+            key for key in (canonical_condition_key(item) for item in raw) if key
+        }
+    alias_lookup: dict[str, str] = {}
+    if (
+        IDENTIFIABILITY_PLAN_REF_MAPPING_ENABLED
+        and isinstance(condition_aliases, Mapping)
+    ):
+        for key, value in condition_aliases.items():
+            key_text = str(key or "").strip()
+            value_text = str(value or "").strip()
+            if not key_text or not value_text:
+                continue
+            alias_lookup.setdefault(key_text, value_text)
+            if IDENTIFIABILITY_CONDITION_KEY_NORMALIZATION_ENABLED:
+                key_norm = canonical_condition_key(key_text)
+                if key_norm:
+                    alias_lookup.setdefault(key_norm, value_text)
+
+    def resolve(ref: Any) -> bool:
+        text = str(ref or "").strip()
+        if not text:
+            return False
+        if text in raw:
+            return True
+        ref_key = (
+            canonical_condition_key(text)
+            if IDENTIFIABILITY_CONDITION_KEY_NORMALIZATION_ENABLED
+            else ""
+        )
+        if ref_key and ref_key in normalized:
+            return True
+        if alias_lookup:
+            target = alias_lookup.get(text)
+            if target is None and ref_key:
+                target = alias_lookup.get(ref_key)
+            if target is not None:
+                if target in raw:
+                    return True
+                if IDENTIFIABILITY_CONDITION_KEY_NORMALIZATION_ENABLED:
+                    target_key = canonical_condition_key(target)
+                    if target_key and target_key in normalized:
+                        return True
+        return False
+
+    return resolve
 
 
 def plan_conditions(exp_plan: str) -> list[str]:
@@ -840,6 +948,7 @@ def identifiability_issues(
     sources: Mapping[str, str] | None = None,
     changepoints: Iterable[Any] = (),
     evaluation_range: tuple[int, int] | None = None,
+    condition_aliases: Mapping[str, str] | None = None,
 ) -> list[IdentifiabilityIssue]:
     """对一份（设计声明, 实现声明, 计划条件集）出缺口清单。
 
@@ -848,7 +957,11 @@ def identifiability_issues(
     """
     design_map = _as_mapping(design)
     implementation_map = _as_mapping(implementation)
-    conditions = {str(item).strip() for item in plan_conditions if str(item).strip()}
+    raw_conditions = [
+        str(item).strip() for item in plan_conditions if str(item).strip()
+    ]
+    conditions = set(raw_conditions)
+    condition_matches = _condition_ref_resolver(raw_conditions, condition_aliases)
     issues: list[IdentifiabilityIssue] = []
 
     metric = _as_mapping(design_map.get("metric_definition"))
@@ -895,7 +1008,7 @@ def identifiability_issues(
 
     if conditions:
         for slot, ref in _control_refs(controls):
-            if ref not in conditions:
+            if not condition_matches(ref):
                 issues.append(IdentifiabilityIssue(
                     CONTROL_NOT_IN_PLAN,
                     f"controls.{slot} references {ref!r}, which is not one of the "
@@ -903,7 +1016,7 @@ def identifiability_issues(
                     f"controls.{slot}",
                 ))
         for ref in _refs(baselines):
-            if ref not in conditions:
+            if not condition_matches(ref):
                 issues.append(IdentifiabilityIssue(
                     BASELINE_NOT_IN_PLAN,
                     f"baseline {ref!r} is not one of the planned conditions",
@@ -968,6 +1081,11 @@ def evaluate_blueprint(
             "detail": "blueprint has no identifiability block",
         }
     implementation = _as_mapping(design.get("implementation"))
+    condition_aliases = (
+        blueprint_condition_aliases(blueprint_map)
+        if IDENTIFIABILITY_PLAN_REF_MAPPING_ENABLED
+        else None
+    )
     issues = identifiability_issues(
         design,
         implementation,
@@ -976,6 +1094,7 @@ def evaluate_blueprint(
         sources=sources,
         changepoints=changepoints,
         evaluation_range=evaluation_range,
+        condition_aliases=condition_aliases,
     )
     warnings: list[IdentifiabilityIssue] = []
     scenario_warning = evaluation_scenario_warning(design)

@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-config-contract-and-probe-config-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-19
 depends: [arc-stage10-config-contract-and-probe-config-DESIGN, arc-stage10-config-contract-and-probe-config-RESEARCH]
@@ -109,8 +109,26 @@ upstream: arc-stage10-config-contract-and-probe-config-DESIGN
 | `roadmap_coverage_check` | accept=106 suite=70 declared=37 missing=0 |
 | `git diff --cached --check` | pass |
 
-## 7. 遗留与后续
+## 7. C-19 现场复验记录（2026-12-20）
 
-- P-396 本批为代码 + 文档 + 测试；C 站现场复验（验证 S-1/S-2/S-3 在真实 C-18 场景的联合表现）留待后续执行并登记为 C-19，不在本批预填现场结论。
+> 现场：`<C-STATION-HOST>`，`~/arc-p396-src`（commit `06bcc16`），run `~/arc-runs/p396-onsite-stage10`（2026-12-19 23:11:19–2026-12-20 00:06:04 CST，3286.6 s / 52,242,731 tokens）。只读产物：`stage_verdict.json`、`identifiability_report.json`、`architecture_spec.yaml`、`integration_probe.json`、`codegen_diag.json`、`late_rewrite_guard.json`、`repair_trace.jsonl`、生成 `experiment/{main,config,data}.py`、`experiment/results.json`、`stage-09/exp_plan.yaml`。
+
+| 项 | 读数 |
+|---|---|
+| 结果 | `status=failed`, `exit_class=unidentifiable`, `decision=proceed` |
+| 最终错误 | `identifiability gate failed: identifiability_baseline_not_in_plan; identifiability_control_not_in_plan` |
+| Gates | alignment/metric_scan/smoke/probe/entrypoint/evidence **pass**；identifiability **fail**（唯一失败门禁） |
+| 部署自检 | `S1_ENABLED True` / `S2_ENABLED True` / `S3_ENABLED True` / `P396_SOURCE_OK` |
+| S-1 现场 | 生成 `config.py` 类名旧名 `Config`，`data.py` 读 `config.seed`；probe `ok=true`；`ExperimentConfig` 发现分支未触发（旧 `_ProbeConfig` 缺 `seed` 未复现） |
+| S-2 现场 | `late_rewrite_guard.json` 仅记录既有语法/符号拒绝；无 `config_contract_regression`，S-2 分支未触发 |
+| S-3 现场 | `codegen_diag.json`：`exec_fix.ran=true, ok=true, iterations=1, phase=initial`；无 `review_rollback`，S-3 分支未触发 |
+| Repair | `repair_trace.jsonl`：accepted `main.py/models.py/monitors.py`，rejected `config.py/data.py`，`last_reason=truncated`，`rounds=4`；ablation repair `truncated=true` |
+| Identifiability | `identifiability_report.json`：`status=fail`, `issue_count=4`, codes `identifiability_baseline_not_in_plan; identifiability_control_not_in_plan`；4 条 subject 为 `controls.positive`、`controls.negative`、`cusum`、`ewma` |
+
+**根因与新失败链**：`exp_plan.yaml` 原始条件名（`CUSUM`/`EWMA`/`tau-KL coarse screening`/`remove tau-KL coarse screening` 等）与蓝图及代码 snake_case 条件 ID 精确匹配失败；`main.py` `REGISTRY` 与 `results.json` 显示 6 个条件全部实现并执行；`probe` 通过。这是独立的 `identifiability` 条件标识符规范化机制缺口，不是 P-396 回归。现场读数详见 [CHECKLIST.md §7](./CHECKLIST.md#7-c-19-现场复验记录2026-12-20)，根因调研见 P-397 [RESEARCH.md](../arc-stage10-identifiability-condition-keys/RESEARCH.md) §3-§4。
+
+## 8. 遗留与后续
+
+- P-396 本批为代码 + 文档 + 测试；C-19 现场复验已登记见 §7；新失败链 `identifiability` 条件标识符规范化已移交 P-397 根因调研。
 - probe repair 预验 `no_progress` 后是否反馈重试、probe repair 候选摘要持久化，均按 DESIGN §1.3/§5 留作后续观察，不改 P-384 既有语义。
 - 未执行 commit/push；工作区既有未跟踪 `researchclaw/data/code_search_cache/` 未触碰。

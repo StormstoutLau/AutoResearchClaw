@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-config-contract-and-probe-config-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-19
 depends: [arc-stage10-config-contract-and-probe-config-IMPLEMENTATION]
@@ -113,7 +113,7 @@ upstream: arc-stage10-config-contract-and-probe-config-IMPLEMENTATION
 
 ## 4. 未覆盖 / 后续
 
-- C 站现场复验（验证 S-1/S-2/S-3 在 C-18 同类场景的联合表现）留待后续批次按流程执行并登记为 C-19；本批不预填现场结论。
+- C 站现场复验已执行并登记为 C-19（见 §7）；P-396 本轮 `probe` 通过，但暴露新失败链 `identifiability` 条件标识符命名规范化问题，已移交 P-397 根因调研。
 - probe repair 预验 `no_progress` 后重试策略与 probe repair 候选摘要持久化不在本批（DESIGN §1.3/§5 后续观察）。
 - 未执行 commit/push。
 
@@ -131,4 +131,24 @@ upstream: arc-stage10-config-contract-and-probe-config-IMPLEMENTATION
 
 ## 6. 结论
 
-S-1/S-2/S-3 三单元已经 TDD 落地并通过新测试（21 passed）、定向回归（307 passed）与全量基线对比（5533 passed / 6 既有环境性失败 / 111 skipped，无新增失败）；三个独立回退开关与偏差 D-1..D-5 已记录，所有门禁通过。本批 P-396 完成，后续安排 C-19 现场复验。
+S-1/S-2/S-3 三单元已经 TDD 落地并通过新测试（21 passed）、定向回归（307 passed）与全量基线对比（5533 passed / 6 既有环境性失败 / 111 skipped，无新增失败）；三个独立回退开关与偏差 D-1..D-5 已记录，所有门禁通过。本批 P-396 完成，C-19 现场复验已登记见 §7。
+
+## 7. C-19 现场复验记录（2026-12-20）
+
+> 现场：`<C-STATION-HOST>`，部署树 `~/arc-p396-src`（`origin/main` commit `06bcc16`，无 `.git` 的 `git archive` 包），run `~/arc-runs/p396-onsite-stage10`，日志 `p396-stage10.log`（2026-12-19 23:11:19–2026-12-20 00:06:04 CST，3286.6 s / 52,242,731 tokens）。只读取证，不修改原 run。基线来源：`p395-onsite-stage10`（Stage 01–09 复制，清理 stage-10/attempts/stage-10；复制历史 `run_mandate.json` 属 `g7-baseline-p346` 已知告警，不影响 Stage 10 判定）。
+
+| 项 | 现场读数 |
+|---|---|
+| Stage 10 结果 | `status=failed`, `exit_class=unidentifiable`, `elapsed_sec=3286.6`, `tokens=52,242,731`, `decision=proceed` |
+| 最终错误 | `identifiability gate failed: identifiability_baseline_not_in_plan; identifiability_control_not_in_plan` |
+| Gates | `alignment=pass`, `metric_scan=pass`, `smoke=pass`, `probe=pass`, `entrypoint=pass`, `evidence=pass`, `identifiability=fail`（唯一失败门禁） |
+| Probe | `integration_probe.json` `ok=true`；`import_modules`、`data:get_dataset`、`dataset_shape`、`train:train_model` 及全部 monitor 步骤通过 |
+| 部署自检 | P-396 源码校验 `S1_ENABLED True`、`S2_ENABLED True`、`S3_ENABLED True`、`P396_SOURCE_OK` |
+| P-396 S-1 | 生成 `config.py` 使用旧名 `class Config`，`data.py` 读取 `config.seed`；probe 通过；`ExperimentConfig` 发现分支未触发（旧 `_ProbeConfig` 缺 `seed` 未复现） |
+| P-396 S-2 | `late_rewrite_guard.json`：Review 第 1/2 轮由既有 `syntax_regression`/`symbol_regression` 拒绝 `data.py`/`main.py`；无 `config_contract_regression`，S-2 分支未触发 |
+| P-396 S-3 | `codegen_diag.json`：`exec_fix.ran=true, ok=true, iterations=1, phase=initial`；无 `review_rollback`（无 Review 改动通过后的 revalidation 失败场景），S-3 未触发 |
+| Repair | `repair_trace.jsonl`：`accepted=[main.py, models.py, monitors.py]`, `rejected=[config.py, data.py]`, `last_reason=truncated`, `rounds=4`；ablation repair `truncated=true` |
+| Identifiability | `identifiability_report.json`：`status=fail`, `issue_count=4`, `codes=[identifiability_baseline_not_in_plan, identifiability_control_not_in_plan]`；4 条分别为 `controls.positive`、`controls.negative`、`cusum`、`ewma` |
+| 根因（只读） | Stage 09 `exp_plan.yaml` 原始条件名（`CUSUM`、`EWMA`、`tau-KL coarse screening`、`remove tau-KL coarse screening` 等）与 Stage 10 蓝图/代码 snake_case 条件 ID 精确匹配失败；`main.py` REGISTRY 与 `results.json` 显示全部 6 个条件已实现并执行；详见 P-397 [RESEARCH.md](../arc-stage10-identifiability-condition-keys/RESEARCH.md) §3-§4 |
+
+**结论**：P-396 三单元部署启用且无回归；本轮 `probe` 已通过，越过 C-18 的 `probe_contract`；新失败链 `identifiability` 条件标识符规范化缺失已登记并移交 P-397 根因调研。
