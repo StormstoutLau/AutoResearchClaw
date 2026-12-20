@@ -59,6 +59,21 @@ _METRIC_DEF_MARK = "METRIC_DEF:"
 _METRIC_DEF_RE = re.compile(r"METRIC_DEF:\s*([^|\n;]+)")
 _METRIC_KEYS = ("primary_metric", "metric", "metric_name")
 _DATA_SOURCE_KEYS = ("data_source", "dataset_source")
+
+# P-396 (S-2): reject late rewrites that introduce ``config.<attr>`` reads
+# missing from the statically enumerable config class.  False restores the
+# pre-P-396 behaviour (no extra analysis, no extra rejection/trace).
+CONFIG_CONTRACT_GUARD_ENABLED = True
+_CONFIG_MODULE_STEMS = frozenset({"config", "configs", "settings", "configuration"})
+_CONFIG_ALIASES = frozenset({"config", "cfg", "settings", "conf", "configuration"})
+
+
+@dataclass
+class _ConfigSchema:
+    found: bool = False
+    class_name: str = ""
+    fields: frozenset[str] = frozenset()
+    dynamic: bool = False
 _SOURCE_KEYS = ("source", "sources", "provider")
 _FILE_NAME_KEYS = ("name", "path", "filename", "file")
 _CONFIG_SUFFIXES = ("Config", "Settings", "Params")
@@ -1389,6 +1404,188 @@ def _parses_source(code: str) -> bool:
     except (SyntaxError, ValueError):
         return False
     return True
+
+
+def _config_class_fields(node: ast.ClassDef) -> tuple[set[str], bool]:
+    """Return (allowed attribute names, dynamic flag) for a config class."""
+    fields: set[str] = set()
+    dynamic = False
+    for item in node.body:
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+            fields.add(item.target.id)
+        elif isinstance(item, ast.Assign):
+            for target in item.targets:
+                if isinstance(target, ast.Name):
+                    fields.add(target.id)
+        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fields.add(item.name)
+            if item.name in ("__getattr__", "__getattribute__"):
+                dynamic = True
+            if item.name == "__init__" and item.args.kwarg is not None:
+                dynamic = True
+            for sub in ast.walk(item):
+                if (
+                    isinstance(sub, ast.Attribute)
+                    and isinstance(sub.ctx, ast.Store)
+                    and isinstance(sub.value, ast.Name)
+                    and sub.value.id == "self"
+                ):
+                    fields.add(sub.attr)
+    return fields, dynamic
+
+
+def _extract_config_schema(files: Mapping[str, str]) -> _ConfigSchema:
+    """Best-effort static field set of the project's config class(es)."""
+    class_names: list[str] = []
+    fields: set[str] = set()
+    dynamic = False
+    found = False
+    for name, code in sorted(files.items()):
+        if not name.endswith(".py"):
+            continue
+        if Path(name).stem not in _CONFIG_MODULE_STEMS:
+            continue
+        try:
+            tree = ast.parse(str(code or ""))
+        except (SyntaxError, ValueError):
+            continue
+        classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+        candidates = [c for c in classes if c.name == "Config"]
+        candidates.extend(
+            sorted(
+                (c for c in classes if c.name != "Config" and c.name.endswith("Config")),
+                key=lambda c: c.name,
+            )
+        )
+        if not candidates:
+            continue
+        found = True
+        class_map = {c.name: c for c in classes}
+        visited: set[str] = set()
+
+        def collect(node: ast.ClassDef) -> None:
+            nonlocal dynamic
+            if node.name in visited:
+                return
+            visited.add(node.name)
+            class_names.append(node.name)
+            for base in node.bases:
+                if isinstance(base, ast.Name):
+                    if base.id in class_map:
+                        collect(class_map[base.id])
+                    elif base.id not in ("object",):
+                        # Unknown/inherited base fields cannot be enumerated
+                        # safely; skip the guard rather than risk false positives.
+                        dynamic = True
+                elif not (
+                    isinstance(base, ast.Attribute)
+                    and base.attr == "object"
+                ):
+                    dynamic = True
+            local_fields, local_dynamic = _config_class_fields(node)
+            fields.update(local_fields)
+            dynamic = dynamic or local_dynamic
+
+        for candidate in candidates:
+            collect(candidate)
+    unique_names = list(dict.fromkeys(class_names))
+    class_name = (
+        unique_names[0]
+        if len(unique_names) == 1
+        else " / ".join(unique_names)
+    )
+    return _ConfigSchema(
+        found=found,
+        class_name=class_name,
+        fields=frozenset(fields),
+        dynamic=dynamic,
+    )
+
+
+def _config_attr_references(files: Mapping[str, str]) -> dict[str, set[str]]:
+    refs: dict[str, set[str]] = {}
+    for name, code in files.items():
+        if not name.endswith(".py"):
+            continue
+        if Path(name).stem in _CONFIG_MODULE_STEMS:
+            continue
+        try:
+            tree = ast.parse(str(code or ""))
+        except (SyntaxError, ValueError):
+            continue
+        attrs: set[str] = set()
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.ctx, ast.Load)
+                and isinstance(node.value, ast.Name)
+                and node.value.id.lower() in _CONFIG_ALIASES
+                and not node.attr.startswith("_")
+            ):
+                attrs.add(node.attr)
+        if attrs:
+            refs[name] = attrs
+    return refs
+
+
+def config_contract_delta_problems(
+    before: Mapping[str, str],
+    after: Mapping[str, str],
+    changed: Iterable[str] | None = None,
+) -> dict[str, list[str]]:
+    """P-396 (S-2): new ``config.<attr>`` reads not declared by config class.
+
+    Returns ``{responsible_file: [message, ...]}``.  Only new regressions are
+    reported; dynamic config classes and projects without a statically
+    enumerable config class are ignored to avoid false positives.
+    """
+    if not CONFIG_CONTRACT_GUARD_ENABLED:
+        return {}
+    schema_before = _extract_config_schema(before)
+    schema_after = _extract_config_schema(after)
+    if schema_before.dynamic or schema_after.dynamic:
+        return {}
+    if not schema_before.found and not schema_after.found:
+        return {}
+    if not schema_after.fields and not schema_after.found:
+        # The config module/class disappeared in the candidate; only treat
+        # refs as new when there used to be a schema to violate.
+        if not schema_before.found:
+            return {}
+    allowed_before = schema_before.fields
+    allowed_after = schema_after.fields
+    class_name = (
+        schema_after.class_name
+        or schema_before.class_name
+        or "config class"
+    )
+    refs_before = _config_attr_references(before)
+    refs_after = _config_attr_references(after)
+    changed_set = set(changed) if changed is not None else None
+    config_changed = sorted(
+        name
+        for name in (changed_set or set())
+        if name.endswith(".py") and Path(name).stem in _CONFIG_MODULE_STEMS
+    )
+    problems: dict[str, list[str]] = {}
+    for fname in sorted(set(refs_before) | set(refs_after)):
+        unknown_before = refs_before.get(fname, set()) - allowed_before
+        unknown_after = refs_after.get(fname, set()) - allowed_after
+        new_attrs = sorted(unknown_after - unknown_before)
+        if not new_attrs:
+            continue
+        if changed_set is None or fname in changed_set:
+            owner = fname
+        elif config_changed:
+            owner = config_changed[0]
+        else:
+            continue
+        for attr in new_attrs:
+            problems.setdefault(owner, []).append(
+                f"config contract: {fname} reads config.{attr} "
+                f"not declared by {class_name}"
+            )
+    return problems
 
 
 def contract_delta_problems(

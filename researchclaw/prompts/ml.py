@@ -870,6 +870,7 @@ _DEFAULT_STAGES: dict[str, dict[str, Any]] = {
             "Experiment plan:\n{exp_plan}"
         ),
         "json_mode": True,
+        "max_tokens": 8192,
     },
     # ── Phase F: Analysis & Decision ─────────────────────────────────────
     "result_analysis": {

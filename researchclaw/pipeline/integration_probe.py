@@ -654,6 +654,11 @@ def monitor_contract_status(
     return rows
 
 
+# P-396 (S-1): discover config classes declared with blueprint names such as
+# ``ExperimentConfig`` instead of only ``Config``.  False restores the exact
+# pre-P-396 lookup (``Config`` only) with no extra instantiation attempts.
+PROBE_CONFIG_DISCOVERY_ENABLED = True
+
 _PROBE_CONTRACT_HEADER = (
     "# P-284: generated from researchclaw.pipeline.contract_registry\n"
     f"DATA_PREFIXES = {tuple(DATA_ENTRY_PREFIXES)!r}\n"
@@ -661,6 +666,7 @@ _PROBE_CONTRACT_HEADER = (
     f"TRAIN_NAMES = {tuple(TRAIN_ENTRY_NAMES)!r}\n"
     f"MONITOR_HOOKS = {MONITOR_CALIBRATION_HOOKS!r}\n"
     "MONITOR_DISCOVERY_STRICT = True\n"
+    f"PROBE_CONFIG_DISCOVERY_ENABLED = {PROBE_CONFIG_DISCOVERY_ENABLED!r}\n"
 )
 
 PROBE_SCRIPT = _PROBE_CONTRACT_HEADER + r'''import argparse
@@ -808,16 +814,58 @@ def _load_modules(project):
     return modules
 
 
+_CONFIG_MODULE_STEMS = ("config", "configs", "settings", "configuration")
+
+
+def _try_instantiate_config(cls):
+    if not isinstance(cls, type):
+        return None
+    if issubclass(cls, BaseException) or inspect.isabstract(cls):
+        return None
+    try:
+        return cls()
+    except Exception:
+        return None
+
+
 def _find_config(modules):
-    for module in modules.values():
+    if not PROBE_CONFIG_DISCOVERY_ENABLED:
+        for module in modules.values():
+            if isinstance(module, Exception):
+                continue
+            cls = getattr(module, "Config", None)
+            if isinstance(cls, type):
+                try:
+                    return cls()
+                except Exception:
+                    continue
+        return None
+
+    ordered = sorted(
+        modules.items(),
+        key=lambda item: (
+            0 if Path(item[0]).stem in _CONFIG_MODULE_STEMS else 1,
+            item[0],
+        ),
+    )
+    # Preserve the legacy priority: any class literally named ``Config`` wins.
+    for _name, module in ordered:
         if isinstance(module, Exception):
             continue
         cls = getattr(module, "Config", None)
-        if isinstance(cls, type):
-            try:
-                return cls()
-            except Exception:
+        instance = _try_instantiate_config(cls)
+        if instance is not None:
+            return instance
+    # P-396: blueprint-declared names such as ``ExperimentConfig``.
+    for _name, module in ordered:
+        if isinstance(module, Exception):
+            continue
+        for attr_name in sorted(vars(module)):
+            if attr_name == "Config" or not attr_name.endswith("Config"):
                 continue
+            instance = _try_instantiate_config(getattr(module, attr_name, None))
+            if instance is not None:
+                return instance
     return None
 
 

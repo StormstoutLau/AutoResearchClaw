@@ -153,6 +153,12 @@ class TestPromptManagerDefaults:
         assert pm.max_tokens("paper_draft") == 16384
         assert pm.max_tokens("topic_init") is None
 
+    def test_resource_planning_has_explicit_max_tokens(self) -> None:
+        for domain in ("ml", "hep_ph"):
+            pm = PromptManager(domain=domain)
+            assert pm.max_tokens("resource_planning") == 8192
+            assert pm.json_mode("resource_planning") is True
+
     def test_block_topic_constraint(self) -> None:
         pm = PromptManager()
         block = pm.block("topic_constraint", topic="Neural Architecture Search")

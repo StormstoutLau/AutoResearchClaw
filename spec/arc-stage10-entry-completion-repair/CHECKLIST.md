@@ -132,4 +132,17 @@ upstream: arc-stage10-entry-completion-repair-IMPLEMENTATION
 
 ## 7. 最终结论
 
-**Step 10 结论**：C-1..C-13 全部通过。S-1 生成期入口完整性早检 + 单文件定向修复、S-2 deep repair 项目级回复截断后定向单文件降级均已落盘并带独立回退常量；定向回归 126 passed，全量 5512 passed / 6 failed（既有环境性失败不增）/ 111 skipped；零新依赖、不改退出码/门禁/CI 与既有语义。C 站现场复验待后续批次安排。
+**Step 10 结论**：C-1..C-13 全部通过。S-1 生成期入口完整性早检 + 单文件定向修复、S-2 deep repair 项目级回复截断后定向单文件降级均已落盘并带独立回退常量；定向回归 126 passed，全量 5512 passed / 6 failed（既有环境性失败不增）/ 111 skipped；零新依赖、不改退出码/门禁/CI 与既有语义。C 站现场复验见 §8（C-18：S-2 生效、S-1 未触发，新失败链移交 P-396）。
+
+## 8. C-18 现场复验记录（2026-12-19）
+
+> 现场 `<C-STATION-HOST>`，部署树 `~/arc-p395-src`（`origin/main` commit `acf9000`，含 P-395），run `~/arc-runs/p395-onsite-stage10`，日志 `p395-stage10.log`；只读检查，未修改原 run 目录。
+
+| 项 | 读数 | 判定 |
+|---|---|---|
+| Run 读数 | 2026-12-19 14:33:15–16:40:52 CST，耗时 `7657.4 s`，tokens `51,859,701`，`exit_class=probe_contract` | Stage 10 失败（新失败链，非 P-395 回归） |
+| 最终失败 | `data_entry: get_dataset: AttributeError: '_ProbeConfig' object has no attribute 'seed'`；`probe_report.json`/`gate_report.json`/`stage_verdict.json` 均记录 probe `data_entry` 失败 | 探针配置发现缺口，移交 P-396 |
+| S-1 入口完整性早检 | 生成 `data.py` 有 `return`；`codegen_diag.json` 无 `entry_completeness` 条目 | 未触发（不在 S-1 判据范围，非失效） |
+| S-2 深修截断定向降级 | 项目级 `project_repair` 被 P-375 判截断（`response_chars=61159, truncated=true, finish_reason=length`）；随后 `repair_trace.jsonl` 记 `phase="deep_repair_targeted"`, `round=1`, `max_attempts=2`, `reason="project_repair_truncated"`, `accepted=["models.py"]`；日志 `Stage 10 deep repair: targeted single-file repair accepted models.py` / `project reply unusable; targeted fallback accepted 1 file(s): models.py` | **现场生效**，`models.py` 单文件定向修复接受 |
+| 新失败链 | Review 第 1 轮接受 `data.py` 改写（`agent_runs/attempt_001` 7089B 兼容版 → `attempt_002` 起 4985B 错误版，引入 `config.n_points`/`config.cal_fraction`/`config.changepoint_tolerance`，`ExperimentConfig` 未定义）；revalidation sandbox 报 `AttributeError: 'ExperimentConfig' object has no attribute 'n_points'`，exec-fix 候选连续语法/符号回退耗尽后 `score=1.00`；探针 `_find_config` 只识别 `Config` 找不到 `ExperimentConfig` → `_ProbeConfig(None)` 仅含 `REDUCED` 属性缺 `seed`；probe repair 仅替换 `get_dataset` 候选被预验 `dataset_shape`（`AssertionError: X must be 2-D, got shape ()`）以 `no_progress` 拒绝并回滚；16:40:52 终局 `probe_contract` | 三个机制缺口叠加：Review 静态守卫盲区 + exec-fix 失败未回滚/score 误报 + probe 配置发现/假配置缺口；根因分析与立项见 P-396 |
+| 关键产物 | `stage-10/stage_verdict.json`、`integration_probe.json`、`probe_report.json`、`repair_trace.jsonl`、`late_write_guard.json`、`late_rewrite_guard.json`、`agent_runs/attempt_001..004`、`architecture_spec.yaml` | E1 证据闭合，供 P-396 RESEARCH 引用 |
