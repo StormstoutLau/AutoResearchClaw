@@ -1,7 +1,7 @@
 ---
 id: arc-stage11-resource-planning-degradation-RESEARCH
 type: design
-version: 1.3
+version: 1.4
 status: verified
 date: 2026-12-20
 depends: [arc-stage10-identifiability-condition-keys-RESEARCH, arc-stage10-identifiability-condition-keys-DESIGN, arc-stage10-identifiability-condition-keys-IMPLEMENTATION, arc-stage10-identifiability-condition-keys-CHECKLIST, arc-metric-contract-resolution-RESEARCH]
@@ -418,3 +418,13 @@ baselines ∪ proposed_methods ∪ ablations:
 3. **社区/框架案例结论**：S-1/S-2/S-3/S-4/S-5/S-6 一致表明思考模型下 `finish_reason=length`/空 `content` 是已知失败模式，必须先检查截断信号并留足预算；S-7/S-8/S-9/S-10/S-12 支持有界验证重试、把约束落到 schema/代码校验、避免静默默认值；S-11 的 partial JSON 修复不能恢复空 `content` 且需新依赖，拒绝作为主方案。
 4. **修复方案输入**：[DESIGN.md](./DESIGN.md) 推荐 S-1（提示词预算 8192）+ S-2（截断检测 + 有界升级重试）+ S-3（显式降级标记/日志，fail-closed 留 U-1）+ S-4（指标期望当前 schema 适配，保留旧键兼容，方向不猜测，U-2 后续契约）。T3 调研/设计批未修改生产代码；同批 T1 已按设计落地 S-1..S-4 与 15 个新测试/断言（见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) §4、[CHECKLIST.md](./CHECKLIST.md) §1 与 §7 C 站复验），**未 commit/push**。
 5. **U-1..U-4 决策锚点补充（P-399）**：在 T1 C 站复验事实（Stage 11 8192 截断→16384 成功、Stage 12 pass；metric_expectation precision/8/null）与仓内审计（三域各 9 阶段缺 `max_tokens`、helper 双实现、`extra_body` 能力面）之上，新增 20 条外部/社区锚点 S-13..S-32（T1 官方 10 + T2 社区/工程 10；含证据复核补强 S-30..S-32；StackExchange MCP 返回 total=0/quota=-1 记降级未取证），形成 U-1..U-4 建议：U-1 默认可见降级 + 预留严格开关；U-2 主指标/方向由 Stage 09 `metric_definition` 单一 owner 显式声明；U-3 提示词预算另立批全表治理、condition helper 暂保留本地+等价测试；U-4 保留 8192→16384（provider 上限 32768，不引入 continuation/json_repair/默认关思考）。详版与触发条件见 §6.3 与 [DESIGN.md](./DESIGN.md) §10；本批仍不替 owner 裁决、零代码/零门禁。
+
+
+### 6.3.5 P-400 实施期代码核验（U-2，2026-12-20）
+
+在 owner 签核 D-399-2/A2/A6 后，对 Stage 09/10/11/12 传播链做实现期复核（内部 E1）：
+
+- **现状根因**：Stage 09 三域 `experiment_design` 提示词与 strict retry 未要求 `metric_definition` 的主指标/方向；`plan_metric()` 仅取 `metrics` 首项；`parse_metric_expectation()` 原实现用全局 `walk()`，会捕获任意嵌套键且不支持 `metric_definition.primary_metric` 权威语义；`_plan_direction()` 不读 `metric_definition`；Stage 12 `resolve_contract_metric()` 依赖 `metric_source > plan_metric > expectation > config` 四档。
+- **实现结论（本批 P-400）**：Stage 09 三域与 strict retry 明确要求 `primary_metric`（必须与 `metrics` 精确匹配）+ `direction`（`maximize|minimize`）+ 可选 `baseline`/`canary`；新增 `validate_metric_definition()` 硬校验非法/矛盾声明并让 Stage 09 PAUSED（`E_METRIC_CONTRACT_INVALID`），缺失字段保持 legacy 兼容；`plan_metric()` 优先权威 `primary_metric` 且非法不回退；Stage 11 parser 改用限定 scope 并支持 `metric_definition.baseline/canary/direction` 显式覆盖；`_plan_direction()` 优先读 `metric_definition`；Stage 12 四档顺序保持不变但通过更新后的 `plan_metric()`/`_plan_direction()` 自动消费新声明。
+- **未实施边界**：U-1 严格模式 C、U-3 9 阶段预算批、U-4 32768/thinking 配置仍按触发条件/后续批次；condition helper 等价测试在本批随代码合入，暂不抽中性模块。
+- **待现场项**：本轮完成本地单元/回归与门禁验证；C 站 Stage 11/12 现场复验未在本批自动触发（作为可选的下一轮现场验证项，验证重点：`metric_expectation.json` 方向不再为 null、Stage 12 `metric_declaration.json` 不再 `config_fallback`/`direction_declaration_missing=warn`、`metric_condition_count` 对比分支不误报）。

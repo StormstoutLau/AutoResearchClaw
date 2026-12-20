@@ -1,7 +1,7 @@
 ---
 id: arc-stage11-resource-planning-degradation-DESIGN
 type: design
-version: 1.3
+version: 1.4
 status: draft
 date: 2026-12-20
 depends: [arc-stage11-resource-planning-degradation-RESEARCH, arc-stage10-identifiability-condition-keys-CHECKLIST, arc-metric-contract-resolution-RESEARCH]
@@ -12,7 +12,7 @@ upstream: arc-stage11-resource-planning-degradation-RESEARCH
 
 > **Feature**: arc-stage11-resource-planning-degradation（P-398 根因立项调研 + 机制设计 + 同批 T1 小范围实施；T1/T3 / Layer-0；S2 机制型；零门禁 / 零新依赖）
 > **创建日期**: 2026-12-20
-> **状态**: draft（Step 2 方案设计完成；同批 T1 实施见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) / [CHECKLIST.md](./CHECKLIST.md)；P-399 补充 U-1..U-4 外部/社区决策锚点与建议、完成证据充分性复核（RESEARCH §6.3.4，S-13..S-32）及异构独立审查/复核（§10.5/§10.6，A1–A6 裁决前修订已落档）见 §8.2 / §10，仍待 owner 裁决）
+> **状态**: draft（Step 2 方案设计完成；同批 T1 实施见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) / [CHECKLIST.md](./CHECKLIST.md)；P-399 补充 U-1..U-4 外部/社区决策锚点与建议、完成证据充分性复核（RESEARCH §6.3.4，S-13..S-32）及异构独立审查/复核（§10.5/§10.6，A1–A6 裁决前修订已落档）；P-400 已完成 owner 裁决签核（§10.7）与 U-2 实施（§11））
 > **上游**: [RESEARCH.md](./RESEARCH.md)（根因现场 E1、代码缺口 G-1..G-8、外部锚点 S-1..S-12；P-399 新增 S-13..S-32 见 RESEARCH §6.3）
 > **下游**: [IMPLEMENTATION.md](./IMPLEMENTATION.md)、[CHECKLIST.md](./CHECKLIST.md)（S-1..S-4 已落地；C 站 Stage 11/12 复验见 CHECKLIST §7；U-1..U-4 决策锚点与证据复核见 §10，异构审查与复核见 §10.5/§10.6）
 
@@ -481,3 +481,53 @@ METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED = True
 | **A6** | **部分确认 + 修正** | 方向读取成立（`parse_metric_expectation` L399-L411 已读 `metric_definition.direction`）；但 `resolve_contract_metric()` L553-L597 优先级为 `metric_source > exp_plan plan_metric() > expectation > config`，且 `plan_metric()` L71-L107 仅读 `metrics`，`_plan_direction()` L642-L665 仅读顶层与 `metrics` 项、不读 `metric_definition`。因此若只改 Stage 09 增加 `metric_definition.primary_metric`/方向，而不同步 `plan_metric()`、Stage 10 `metric_source` 写入与 `_plan_direction`，Stage 12 仍会优先取旧 `metrics[0]`/旧方向来源。A6 的实施要求已按此修正 |
 
 **复核结论**：审查报告 6 项修订均有效且与仓内事实一致；其中 A1 补充“`schedule.json` 全模式读取但仅 simulated 消费”、A2 补充“全局 walk 需限定 scope”、A6 修正“仅改 Stage 09 schema 不能自动传播到 Stage 12，需更新共享 `plan_metric()`/`metric_source`/`_plan_direction`/resolver 传播链”。无新增 A7 项；上述补充已并入 A1/A2/A6 落档表，D-399-1..4 仍待 owner 裁决。
+
+
+### 10.7 Owner 裁决与 A1–A6 签核（2026-12-20，P-400 承接）
+
+- **D-399-1..4**：owner 已签核接受 P-399 建议（D-399-1 A 默认+C 预留；D-399-2 Stage 09 `metric_definition` 单一 owner；D-399-3 预算批独立 + helper 等价测试；D-399-4 保持 8192→16384 触发式策略）。
+- **A1**：严格模式 C 失败语义定为 **FAILED（终态失败）**，`llm_unavailable` 视为失败；`degraded` 仅表示「LLM 已被调用且成功」，不表示模板产物为真实模型输出。
+- **A2**：规范字段定为 `metric_definition.primary_metric`（必须与 `metrics` 中一项精确匹配）+ 单一 `direction` 枚举（`maximize|minimize`）；`higher_is_better`/`metric_direction` 仅作旧 plan 兼容读取；冲突/非法声明校验失败，不静默回退 `metrics[0]`；解析 scope 限定 top-level + legacy `experiment` + `metric_definition` + top-level `metrics` 项，不递归任意嵌套映射。
+- **A3**：接受白名单理由、thinking 总预算与等价测试归一化要求；condition helper 等价测试随 P-400 落地，暂不抽中性模块。
+- **A4**：接受；U-4 保持触发式，32768 升档需同步 attempts/梯子与测试，`reasoning_tokens` provider 字段归一化后再入 `_meta`。
+- **A5**：U-2 与 U-3 分 PR 合入；condition helper 等价测试随 U-2（P-400）合入；跨 run fallback 聚合列为 U-1 可选验收项。
+- **A6**：接受修正；U-2 同步共享 `plan_metric()`、Stage 10 `metric_source` 写入、`_plan_direction()` 与 Stage 12 解析链，不只改 Stage 09 schema。
+
+## 11. U-2 实施设计（P-400：主指标与方向声明契约）
+
+### 11.1 目标与范围
+
+在 Stage 09 `metric_definition` 建立主指标与方向的单一事实源，Stage 10 经共享 `plan_metric()` 继承、Stage 11 写入 `metric_expectation`、Stage 12 经 `resolve_contract_metric()`/`resolve_contract_direction()` 消费；不改变 Stage 12 四档优先级（`metric_source > plan > expectation > config`），不引入新依赖，不触碰 U-1/U-4 默认行为。
+
+### 11.2 规范 schema（Stage 09 提示词三域 + strict retry 同步要求）
+
+```yaml
+metric_definition:
+  name: descriptive F1          # 仅描述名，不再充当主指标回退
+  primary_metric: f1            # 必须与 metrics 中一项精确匹配
+  direction: maximize           # maximize | minimize（唯一规范方向字段）
+  baseline: 0.42                # 可选，显式覆盖旧键/派生值
+  canary: 0.91                  # 可选，显式覆盖旧键/派生值
+  tolerance: 0.03
+```
+
+- 旧 plan 兼容：无 `metric_definition` 或字段缺失时保留旧行为（`plan_metric()` 取首个非占位 `metrics` 项；`parse_metric_expectation()` 保留 top-level / legacy `experiment` 读取与 `metric_definition.name` 回退）。
+- 提示词要求只用 `direction`，不要求 legacy `higher_is_better`/`metric_direction` 别名；解析器仍接受别名读取以兼容历史 plan。
+
+### 11.3 校验与硬失败（Stage 09）
+
+- 新增 `validate_metric_definition(plan)`（`metric_contract.py`）：仅对显式非法/矛盾声明报错——`primary_metric` 为空/占位/不在 `metrics`、`direction` 非法、`higher_is_better` 非布尔、方向别名互相矛盾、`baseline`/`canary` 非数值；缺失字段不报错（legacy 兼容）。
+- `_execute_experiment_design` 在既有可识别性门内先执行该校验；有错即 **PAUSED**：`plan_meta.json` 写 `outcome="metric_contract_invalid"` + `metric_contract_errors`，error `E_METRIC_CONTRACT_INVALID: ...`，`decision="metric_contract_invalid"`；受 `experiment.identifiability_gate` 开关控制；不静默回退 `metrics[0]`。
+- `plan_metric()`：若 `metric_definition.primary_metric` 存在，则权威优先且必须属于 `metrics`；非法返回空串。若不存在则保持历史逐项取首个非占位 metric；Stage 10 `_metric_source` 经该共享函数自动继承。
+
+### 11.4 Stage 11/12 传播与 scope 约束
+
+- `parse_metric_expectation()` 不再全局递归整个 plan：仅扫描顶层直接键、legacy `experiment` 子树、顶层 `metrics` 项，以及 `metric_definition` 规范块；无关嵌套映射中的 `primary_metric`/`direction`/`baseline` 不会误抓。
+- `metric_definition.primary_metric` 合法则权威覆盖；非法则 metric 置空并 WARNING，不回退 `metrics[0]`；`metric_definition.baseline`/`canary` 显式覆盖 legacy 值；`metric_definition.direction`（含兼容别名）经规范化写入 expectation 并覆盖旧顶层冲突。
+- `_plan_direction()` 优先读取 `metric_definition` 的 `direction`/`higher_is_better`/`metric_direction`，再读顶层与 `metrics` 项；Stage 12 `resolve_contract_metric()` 通过更新后的 `plan_metric()` 在 `exp_plan` 档得到声明主指标，`metric_source` 由 Stage 10 写入；只有各档均缺失才回退 config。
+- P-398 S-4 开关 `METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED` 保持；关闭时恢复 S-4 前行为（legacy 读取仍可用，ONSTIE 当前 schema 全 null）。
+
+### 11.5 验收边界
+
+- 新增 `tests/test_p400_metric_definition_contract.py` 覆盖：`plan_metric` 优先级/非法不回退/占位拒绝/字典 metrics；`validate_metric_definition` 合法/缺失兼容/非成员/占位/方向非法/别名冲突/数值校验；Stage 11 解析优先级、无效不回退、无关嵌套隔离、legacy 覆盖；Stage 12 解析主指标与方向来源；condition helper 等价；Stage 09 PAUSED 集成；三域提示词断言。
+- U-1（严格模式 C）、U-3（9 阶段预算批量治理）、U-4（32768/thinking 触发式）不在本批实施；condition helper 等价测试随本批合入，暂不抽公共模块。
