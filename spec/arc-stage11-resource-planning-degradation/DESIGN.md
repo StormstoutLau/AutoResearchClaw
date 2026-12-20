@@ -1,7 +1,7 @@
 ---
 id: arc-stage11-resource-planning-degradation-DESIGN
 type: design
-version: 1.2
+version: 1.3
 status: draft
 date: 2026-12-20
 depends: [arc-stage11-resource-planning-degradation-RESEARCH, arc-stage10-identifiability-condition-keys-CHECKLIST, arc-metric-contract-resolution-RESEARCH]
@@ -12,9 +12,9 @@ upstream: arc-stage11-resource-planning-degradation-RESEARCH
 
 > **Feature**: arc-stage11-resource-planning-degradation（P-398 根因立项调研 + 机制设计 + 同批 T1 小范围实施；T1/T3 / Layer-0；S2 机制型；零门禁 / 零新依赖）
 > **创建日期**: 2026-12-20
-> **状态**: draft（Step 2 方案设计完成；同批 T1 实施见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) / [CHECKLIST.md](./CHECKLIST.md)；P-399 补充 U-1..U-4 外部/社区决策锚点与建议并完成证据充分性复核（RESEARCH §6.3.4，S-13..S-32）见 §8.2 / §10，仍待 owner 裁决）
+> **状态**: draft（Step 2 方案设计完成；同批 T1 实施见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) / [CHECKLIST.md](./CHECKLIST.md)；P-399 补充 U-1..U-4 外部/社区决策锚点与建议、完成证据充分性复核（RESEARCH §6.3.4，S-13..S-32）及异构独立审查/复核（§10.5/§10.6，A1–A6 裁决前修订已落档）见 §8.2 / §10，仍待 owner 裁决）
 > **上游**: [RESEARCH.md](./RESEARCH.md)（根因现场 E1、代码缺口 G-1..G-8、外部锚点 S-1..S-12；P-399 新增 S-13..S-32 见 RESEARCH §6.3）
-> **下游**: [IMPLEMENTATION.md](./IMPLEMENTATION.md)、[CHECKLIST.md](./CHECKLIST.md)（S-1..S-4 已落地；C 站 Stage 11/12 复验见 CHECKLIST §7；U-1..U-4 决策锚点与证据复核见 §10）
+> **下游**: [IMPLEMENTATION.md](./IMPLEMENTATION.md)、[CHECKLIST.md](./CHECKLIST.md)（S-1..S-4 已落地；C 站 Stage 11/12 复验见 CHECKLIST §7；U-1..U-4 决策锚点与证据复核见 §10，异构审查与复核见 §10.5/§10.6）
 
 ---
 
@@ -451,3 +451,33 @@ METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED = True
   3. **continuation 仅当出现非空 partial JSON 截断**（content 有部分可续写内容）时再论证；当前失败形态是 content 空/被思考耗尽，没有可续写片段。
   4. **观测增强可选**：provider usage 若返回 `reasoning_tokens`/`completion_tokens_details` 可纳入 `_meta`/日志（当前仅记录 `completion_tokens`），便于区分思考消耗与答案输出。
 - **边界与触发**：本批零代码；升档/thinking 配置属后续批次，不预先增加第三方依赖或全局模型特判。
+
+### 10.5 异构独立审查结论与裁决前修订（A1–A6，2026-12-20 落档）
+
+- **审查设置**：4 个异构视角独立审查 D-399-1..4 建议方案：**R1 可靠性/SRE**（D-399-1）、**R2 契约/schema 演进**（D-399-2）、**R3 ML 平台/成本**（D-399-3/D-399-4）、**R4 魔鬼代言人**（全局/证据链红队）。审查基础为 DESIGN §10、RESEARCH §6.3.2/§6.3.4（S-13..S-32）及仓内代码核验。
+- **总体结论**：**D-399-1..4 四项建议全部通过；证据链成立、结论与证据无跳跃、方向正确；无推翻性发现**。唯一记录在案的少数意见（R1 建议提前实现严格模式 C）被多数意见驳回，理由：无现场事故、严格模式触发条件已定义、S-30 反对把回退当默认主路径的预防性工程。
+- **裁决前修订项（A1–A6）**：以下修订不改变 D-399-1..4 的建议方向，只收窄实现时的自由度；随 owner 裁决一并签核，未签核前 U-1..U-4 仍保持 draft。
+
+| ID | 归属 | 修订内容 | 实现/验收要求 |
+|---|---|---|---|
+| **A1** | D-399-1（U-1） | 定义严格模式 C 的失败语义（FAILED / pause / 跳过 Stage 12 三选一）；严格模式下 `llm=None`（`fallback_reason="llm_unavailable"`）显式视为失败；澄清 `_meta.degraded=False` 仅表示「LLM 已被调用且成功」，不表示「产物为真实模型输出」 | 严格模式批次实现前先裁决失败语义；写测试覆盖 `llm_unavailable` 与严格模式；文档/日志明确 `degraded`/`fallback_reason` 组合语义 |
+| **A2** | D-399-2（U-2） | 固定单一方向规范字段（建议 `direction` 枚举或 `higher_is_better` 布尔二选一），双声明矛盾=校验失败；非法 `primary_metric`（不存在于 `metrics`）在 Stage 09 校验硬失败，不静默回退 `metrics[0]`；`metric_definition.baseline/canary` 显式声明覆盖 `controls.*` 派生；解析 scope 限定为 `metric_definition`（避免全局递归 walk 误抓其他嵌套键） | Stage 09/10 契约批实现 & 测试：冲突拒绝、成员校验、scope 约束、旧 plan 兼容；保留 `expected_conditions` 并集逻辑 |
+| **A3** | D-399-3（U-3） | 预算白名单豁免须记录理由；思考型阶段 `max_tokens` 按 S-26/S-31 口径覆盖「thinking+可见答案」总量，与 D-399-4 一致；condition helper 等价测试先定义归一化规则（`plan_conditions` 有序集合 vs `_condition_identity` 去重集合映射），再做集合相等+计数断言 | 预算批：三域全表参数化契约测试 + 白名单理由；helper 测试放 U-2 批或独立小批，不预先抽公共抽象 |
+| **A4** | D-399-4（U-4） | 升档 32768 需同步改 `RESOURCE_PLANNING_MAX_CALL_ATTEMPTS`/重试梯子语义与测试（当前 2 次封顶，16384 再截断即降级）；`reasoning_tokens` 入 `_meta` 前做 provider 字段归一化（`completion_tokens_details`/`reasoning_tokens` 名称差异） | 仅触发后实施；升档/能力开关带 A/B 质量评估与回归测试；观测字段向后兼容 |
+| **A5** | 全局 | 统一 U-2 与预算批口径：允许同 PR 但分测试段、各自 owner 签核（或拆两个 PR）；将「跨 run 聚合 fallback 计数」列为 U-1 严格模式批的可选验收项（当前仅单 run `_meta` + WARNING/ERROR 日志，无跨 run 汇总） | 裁决时确认批次边界与 owner 签核；聚合观测作为 U-1 可选增强，不阻塞 U-2/U-3 |
+| **A6** | D-399-2（正面发现修正） | 原报告称「Stage 11 无需改动即可消费 `metric_definition.direction`」方向成立，但复核补充：**仅改 Stage 09 schema 不足以让 Stage 12 主指标生效**；U-2 需同步更新共享 `plan_metric()` 优先/校验 `primary_metric`、Stage 10 `metric_source` 写入、`_plan_direction` 与 `resolve_contract_metric` 优先级（详见 §10.6） | U-2 实现清单加入上述传播链与测试（`primary_metric != metrics[0]` 场景、方向仅声明于 `metric_definition` 时的 source 标签） |
+
+### 10.6 审查报告复核（2026-12-20）
+
+对上一轮异构独立审查报告逐项对照代码/文档复核，结论：**报告总体成立，A1–A5 确认（含细节补充），A6 需修正/补强传播链要求**。
+
+| 项 | 复核判定 | 代码/文档依据与补充 |
+|---|---|---|
+| **A1** | 确认 + 细化 | `_execution.py` L246-L256 确认 `llm is None` 时 `degraded=False` 且 `fallback_reason="llm_unavailable"`，模板回退但标未降级；L124-L181/L257-L290 确认 2 次调用封顶、`degraded=True` 与 `_meta`/ERROR；L623 在所有模式读取 `schedule.json`，但仅 L996-L1015 `mode=="simulated"` 解析消费（R1 的“真实路径不消费”表述成立，补充“读取无条件”）；`contracts.py` L110-L116 确认 Stage 11 契约无 gate |
+| **A2** | 确认 + 补充 scope 约束 | `metric_contract.py` L399-L411 确认 S-4 读取 `metric_definition.direction/higher_is_better/metric_direction`；L349-L358 `walk()` 与 L311-L336 `_take` 确认当前对嵌套 `primary_metric`/`metric`/`direction` 无 scope 限制（任意嵌套键可被捕获，先到先得）；`plan_metric()` L71-L107 只看 `metrics`，不识别 `metric_definition.primary_metric`，也不校验 membership；故 A2 的冲突拒绝/成员校验/scope 限定均必要 |
+| **A3** | 确认 | `identifiability.py` L477-L494 `plan_conditions` 与 `metric_contract.py` L277-L286 `_condition_identity` 为两个本地实现；`eval_quality.py` L328-L341 `_duplicate_helper_groups` 仅同名分组；三域各 9/20 阶段缺 `max_tokens` 见 RESEARCH §6.3.1；白名单理由/thinking 总预算/归一化断言三条补充成立 |
+| **A4** | 确认 | `_execution.py` L70-L74 `MAX_CALL_ATTEMPTS=2`，L124-L134 二次仅在 `max_tokens < 16384` 时升档，L180-L181 `schedule is None` 即降级；升档 32768 必须同步 attempts/梯子语义；L257-L266 `_meta` 目前只记录 `completion_tokens`，无 `reasoning_tokens`/`completion_tokens_details` 归一化；A4 成立 |
+| **A5** | 确认 | DESIGN §10.2 原文“另立批次”与 §10.3 原文“可与 U-2 契约批合并但需分测试段”口径不一致；代码侧 `_meta` 仅单 run、日志为 WARNING/ERROR，无跨 run 聚合 fallback 计数；A5 成立 |
+| **A6** | **部分确认 + 修正** | 方向读取成立（`parse_metric_expectation` L399-L411 已读 `metric_definition.direction`）；但 `resolve_contract_metric()` L553-L597 优先级为 `metric_source > exp_plan plan_metric() > expectation > config`，且 `plan_metric()` L71-L107 仅读 `metrics`，`_plan_direction()` L642-L665 仅读顶层与 `metrics` 项、不读 `metric_definition`。因此若只改 Stage 09 增加 `metric_definition.primary_metric`/方向，而不同步 `plan_metric()`、Stage 10 `metric_source` 写入与 `_plan_direction`，Stage 12 仍会优先取旧 `metrics[0]`/旧方向来源。A6 的实施要求已按此修正 |
+
+**复核结论**：审查报告 6 项修订均有效且与仓内事实一致；其中 A1 补充“`schedule.json` 全模式读取但仅 simulated 消费”、A2 补充“全局 walk 需限定 scope”、A6 修正“仅改 Stage 09 schema 不能自动传播到 Stage 12，需更新共享 `plan_metric()`/`metric_source`/`_plan_direction`/resolver 传播链”。无新增 A7 项；上述补充已并入 A1/A2/A6 落档表，D-399-1..4 仍待 owner 裁决。
