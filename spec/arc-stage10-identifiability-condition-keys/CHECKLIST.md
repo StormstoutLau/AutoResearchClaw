@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-identifiability-condition-keys-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-20
 depends: [arc-stage10-identifiability-condition-keys-IMPLEMENTATION]
@@ -12,7 +12,7 @@ upstream: arc-stage10-identifiability-condition-keys-IMPLEMENTATION
 
 > **Feature**: arc-stage10-identifiability-condition-keys（P-397 根因调研 + 机制设计 + 同批 T1 小范围实施）
 > **创建日期**: 2026-12-20
-> **状态**: accepted（S-1/S-2 已实施；Step 10 验收与门禁读数见 §5-§6）
+> **状态**: accepted（S-1/S-2 已实施；Step 10 验收与门禁读数见 §5-§6；C-20 现场复验见 §7）
 > **Spec 步骤**: Step 7-8（验收清单/一致性）→ Step 9（TDD）→ Step 10（审查验收）
 > **基于设计**: [DESIGN.md](./DESIGN.md) §3-§8
 > **基于实施**: [IMPLEMENTATION.md](./IMPLEMENTATION.md) §3-§6
@@ -89,9 +89,9 @@ upstream: arc-stage10-identifiability-condition-keys-IMPLEMENTATION
 
 ## 4. 未覆盖 / 后续
 
-- C 站现场复验（验证 `identifiability` 命名漂移在真实随机生成下通过）留待后续批次按流程执行并登记为 C-20；本批不预填现场结论。
+- C 站现场复验（验证 `identifiability` 命名漂移在真实随机生成下通过）已执行并登记为 C-20（见 §7）；Stage 10 全 8 门禁 pass。
 - 若后续出现其他条件引用位置（如 future evaluation_scenario 条件）或需统一 alignment 条件计数口径，另立批次处理（D-3/U-4）。
-- 未执行 commit/push。
+- 本地 commit `a759b84`（P-397 代码/测试/文档），未 push；C-20 文档登记改动未提交。
 
 ## 5. 测试与门禁读数
 
@@ -107,4 +107,22 @@ upstream: arc-stage10-identifiability-condition-keys-IMPLEMENTATION
 
 ## 6. 结论
 
-S-1 确定性条件键归一化与 S-2 显式 `plan_ref` 映射/提示词契约已按 DESIGN 落地，14 个新测试、190 个定向回归与全量基线对比通过（5547 passed / 6 既有环境性失败 / 111 skipped，无新增失败），两个独立回退开关与偏差 D-1..D-3 已记录，所有门禁通过。本批 P-397 完成，后续安排 C-20 现场复验。
+S-1 确定性条件键归一化与 S-2 显式 `plan_ref` 映射/提示词契约已按 DESIGN 落地，14 个新测试、190 个定向回归与全量基线对比通过（5547 passed / 6 既有环境性失败 / 111 skipped，无新增失败），两个独立回退开关与偏差 D-1..D-3 已记录，所有门禁通过。C-20 现场复验（`p397-onsite-stage10`）Stage 10 全 8 门禁 pass、`identifiability` 0 issue，见 §7。本批 P-397 完成。
+
+## 7. C-20 现场复验记录（2026-12-20）
+
+> 现场：`<C-STATION-HOST>`，部署树 `~/arc-p397-src`（commit `a759b84` 的 `git archive` 包，无 `.git`），run `~/arc-runs/p397-onsite-stage10`，日志 `p397-stage10.log`（2026-12-20 01:45:16–02:36:23 CST，3066.7 s / 52,629,645 tokens，cost $0.0）。只读取证，不修改原 run。基线来源：`p396-onsite-stage10`（Stage 01–09 复制，清理 stage-10/attempts/stage-10 与旧 manifest；复制历史 `run_mandate.json` 属 `g7-baseline-p346` 已知告警，不影响 Stage 10 判定）。
+
+| 项 | 现场读数 |
+|---|---|
+| Stage 10 结果 | `status=done`, `verdict=pass`, `exit_class=ok`, `decision=proceed`, `elapsed_sec=3066.677`, `tokens=52,629,645` |
+| Gates | `alignment=pass`, `metric_scan=pass`, `smoke=pass`, `probe=pass`, `entrypoint=pass`, `evidence=pass`, `identifiability=pass`, `grant=pass`（8/8 pass） |
+| Probe | `integration_probe.json` `ok=true` |
+| 部署自检 | P-397 源码开关 `IDENTIFIABILITY_CONDITION_KEY_NORMALIZATION_ENABLED=True`、`IDENTIFIABILITY_PLAN_REF_MAPPING_ENABLED=True`（`identifiability.py` L40-41）；`shared.py` 含 `plan_ref` 逐字复制要求（L976）与 `ExactPlanConditionName` 示例（L1154） |
+| S-2 提示词契约 | 现场 `architecture_spec.yaml` 顶层 `conditions` 共 8 条，每条 `name` 与 `plan_ref` 均为 Stage 09 `exp_plan.yaml` 原始条件名的逐字复制：`tau-KL coarse screening`、`Frechet adjoint state changepoint detector`、`hierarchical drift monitor`（proposed 3）；`CUSUM`、`EWMA`（baselines 2）；`remove tau-KL coarse screening`、`remove Frechet adjoint state detector`、`use Euclidean embedding instead of Frechet`（ablations 3） |
+| Identifiability | `identifiability_report.json`：`status=pass`, `issue_count=0`, `codes=[]`, `tolerance_ratio_threshold=0.2`；旧 C-19 的 4 条 `not_in_plan` 清零 |
+| 匹配路径说明 | 蓝图 `conditions[].name` 与 `plan_ref` 逐字等于 plan 原始名，resolver exact 分支即全部命中；S-1 归一化与 S-2 alias 作为兜底开启但本轮无需触发 |
+| CodeAgent / Repair | `CodeAgent.generate()` 9 LLM calls、1 sandbox run、score 1.00；`repair_trace.jsonl` accepted `monitors.py`/`main.py`，rejected `config.py`/`data.py`/`models.py`，`last_reason=truncated`，`rounds=9`；入口契约初检命中 `main.py` silent_except_pass 并标注修复 |
+| 实验执行 | `experiment/results.json` `conditions` 含全部 8 个条件 × 3 seeds（`precision` 汇总；`use Euclidean...` seed 1 为 0.5，其余 0.0） |
+
+**结论**：P-397 部署启用且 Stage 10 在真实随机生成下通过全部 8 个门禁；C-19 的 `identifiability` 4 条 `not_in_plan` 不再复现，`probe` 继续通过。

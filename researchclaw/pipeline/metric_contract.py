@@ -24,6 +24,8 @@ ALLOWED_SOURCES = frozenset(
     {"provider", "structured", "stdout_parsed", "estimate", "fallback", "unknown"}
 )
 EXPECTATION_NAME = "metric_expectation.json"
+# P-398 S-4: adapt parse_metric_expectation to the current Stage 09 schema.
+METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED = True
 # B-38 M2-A: the config default is a legal token but not a scientific metric.
 # Stage 9 must replace it with a real endpoint before code generation.
 PLACEHOLDER_METRIC = "primary_metric"
@@ -261,6 +263,29 @@ def _as_float(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _normalize_expectation_direction(value: Any) -> str | None:
+    """Explicit direction declaration only; never inferred from metric names."""
+    if isinstance(value, bool):
+        return "higher" if value else "lower"
+    if isinstance(value, str):
+        direction = value.strip().lower()
+        if direction in ("higher", "maximize", "max", "lower", "minimize", "min"):
+            return direction
+    return None
+
+
+def _condition_identity(item: Any) -> str | None:
+    if isinstance(item, str):
+        name = item.strip()
+        return name or None
+    if isinstance(item, Mapping):
+        for key in ("condition_ref", "name", "id"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
 def parse_metric_expectation(exp_plan: str) -> dict:
     """Independently read metric/baseline/canary/conditions from the plan.
 
@@ -334,6 +359,64 @@ def parse_metric_expectation(exp_plan: str) -> dict:
     names = {name for name in conditions if name}
     if names:
         expectation["expected_conditions"] = len(names)
+    if METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED:
+        if expectation["metric"] is None:
+            plan_metric_name = ""
+            try:
+                plan_metric_name = str(plan_metric(exp_plan) or "").strip()
+            except Exception:  # noqa: BLE001 - plan parser must not break Stage 11
+                plan_metric_name = ""
+            if plan_metric_name and not is_placeholder_metric(plan_metric_name):
+                expectation["metric"] = plan_metric_name
+            elif isinstance(data, dict):
+                definition = data.get("metric_definition")
+                if isinstance(definition, Mapping):
+                    candidate = definition.get("name")
+                    if (
+                        isinstance(candidate, str)
+                        and candidate.strip()
+                        and not is_placeholder_metric(candidate)
+                    ):
+                        expectation["metric"] = candidate.strip()
+        if expectation["expected_conditions"] is None and isinstance(data, dict):
+            schema_conditions: set[str] = set()
+            for list_key in ("baselines", "proposed_methods", "ablations"):
+                raw = data.get(list_key)
+                if isinstance(raw, list):
+                    for item in raw:
+                        name = _condition_identity(item)
+                        if name:
+                            schema_conditions.add(name)
+            if not schema_conditions:
+                controls = data.get("controls")
+                if isinstance(controls, Mapping):
+                    for side in ("positive", "negative"):
+                        name = _condition_identity(controls.get(side))
+                        if name:
+                            schema_conditions.add(name)
+            if schema_conditions:
+                expectation["expected_conditions"] = len(schema_conditions)
+        if expectation["direction"] is None and isinstance(data, dict):
+            scopes: list[Mapping] = [data]
+            definition = data.get("metric_definition")
+            if isinstance(definition, Mapping):
+                scopes.append(definition)
+            for scope in scopes:
+                for key in ("higher_is_better", "direction", "metric_direction"):
+                    direction = _normalize_expectation_direction(scope.get(key))
+                    if direction is not None:
+                        expectation["direction"] = direction
+                        break
+                if expectation["direction"] is not None:
+                    break
+        if isinstance(data, dict) and data and all(
+            expectation[key] is None
+            for key in ("metric", "direction", "baseline", "canary", "expected_conditions")
+        ):
+            logger.warning(
+                "Stage 11: metric_expectation is entirely null for non-empty "
+                "exp_plan; parser may be out of date with Stage 09 schema"
+            )
     return expectation
 
 

@@ -66,6 +66,34 @@ _STAGE13_CLI_BOUNDARY = (
     "Only fix bugs, improve robustness, and tune existing parameters."
 )
 
+# P-398: Stage 11 output-budget + truncation recovery + degradation visibility.
+RESOURCE_PLANNING_TRUNCATION_RECOVERY_ENABLED = True
+RESOURCE_PLANNING_DEFAULT_MAX_TOKENS = 8192
+RESOURCE_PLANNING_RECOVERY_MAX_TOKENS = 16384
+RESOURCE_PLANNING_MAX_CALL_ATTEMPTS = 2
+RESOURCE_PLANNING_DEGRADED_MARKER_ENABLED = True
+
+
+def _resource_planning_response_fields(resp: Any) -> tuple[str, bool, int]:
+    finish_reason = str(getattr(resp, "finish_reason", "") or "")
+    truncated = bool(getattr(resp, "truncated", False))
+    raw_completion = getattr(resp, "completion_tokens", 0)
+    try:
+        completion_tokens = int(raw_completion or 0)
+    except (TypeError, ValueError):
+        completion_tokens = 0
+    return finish_reason, truncated, completion_tokens
+
+
+def _classify_resource_planning_failure(
+    parsed: Any, truncated: bool, finish_reason: str,
+) -> str:
+    if truncated or finish_reason == "length":
+        return "truncated"
+    if not isinstance(parsed, dict) or not parsed:
+        return "invalid_json"
+    return "missing_tasks"
+
 
 def _execute_resource_planning(
     stage_dir: Path,
@@ -82,31 +110,113 @@ def _execute_resource_planning(
     write_metric_expectation(stage_dir, exp_plan)
     schedule: dict[str, Any] | None = None
     schedule_source = "template"
+    degraded = False
+    fallback_reason = ""
+    attempt_records: list[dict[str, Any]] = []
+    last_finish_reason = ""
+    last_truncated = False
+    last_completion_tokens = 0
     if llm is not None:
         _pm = prompts or PromptManager()
         _overlay = _get_evolution_overlay(run_dir, "resource_planning")
         sp = _pm.for_stage("resource_planning", evolution_overlay=_overlay, exp_plan=exp_plan)
-        resp = _chat_with_prompt(
-            llm,
-            sp.system,
-            sp.user,
-            json_mode=sp.json_mode,
-            max_tokens=sp.max_tokens,
-        )
-        parsed = _safe_json_loads(resp.content, {})
-        if (
-            isinstance(parsed, dict)
-            and isinstance(parsed.get("tasks"), list)
-            and parsed["tasks"]
-        ):
-            schedule = parsed
-            schedule_source = "model"
-        elif isinstance(parsed, dict):
-            logger.warning(
-                "Stage 11: model response missing/empty 'tasks' list "
-                "(received keys: %s); falling back to template",
-                sorted(parsed.keys()),
+        if RESOURCE_PLANNING_TRUNCATION_RECOVERY_ENABLED:
+            max_attempts = max(1, int(RESOURCE_PLANNING_MAX_CALL_ATTEMPTS))
+            for attempt_index in range(max_attempts):
+                if attempt_index == 0:
+                    max_tokens_try = max(
+                        int(sp.max_tokens or 0),
+                        RESOURCE_PLANNING_DEFAULT_MAX_TOKENS,
+                    )
+                else:
+                    if attempt_records[-1]["max_tokens"] >= RESOURCE_PLANNING_RECOVERY_MAX_TOKENS:
+                        break
+                    max_tokens_try = RESOURCE_PLANNING_RECOVERY_MAX_TOKENS
+                resp = _chat_with_prompt(
+                    llm,
+                    sp.system,
+                    sp.user,
+                    json_mode=sp.json_mode,
+                    max_tokens=max_tokens_try,
+                )
+                finish_reason, truncated_flag, completion_tokens = (
+                    _resource_planning_response_fields(resp)
+                )
+                parsed = _safe_json_loads(resp.content, {})
+                tasks = parsed.get("tasks") if isinstance(parsed, dict) else None
+                tasks_ok = isinstance(tasks, list) and len(tasks) > 0
+                is_truncated = truncated_flag or finish_reason == "length"
+                attempt_records.append({
+                    "max_tokens": max_tokens_try,
+                    "finish_reason": finish_reason,
+                    "truncated": truncated_flag,
+                    "completion_tokens": completion_tokens,
+                    "parsed_ok": tasks_ok,
+                })
+                last_finish_reason = finish_reason
+                last_truncated = truncated_flag
+                last_completion_tokens = completion_tokens
+                if tasks_ok and not is_truncated:
+                    schedule = parsed
+                    schedule_source = "model"
+                    fallback_reason = ""
+                    break
+                fallback_reason = _classify_resource_planning_failure(
+                    parsed, truncated_flag, finish_reason,
+                )
+                logger.warning(
+                    "Stage 11: resource planning attempt %d/%d failed (%s) "
+                    "max_tokens=%d finish_reason=%s truncated=%s "
+                    "completion_tokens=%d parsed_keys=%s",
+                    attempt_index + 1,
+                    max_attempts,
+                    fallback_reason,
+                    max_tokens_try,
+                    finish_reason or "unknown",
+                    str(truncated_flag).lower(),
+                    completion_tokens,
+                    sorted(parsed.keys()) if isinstance(parsed, dict) else [],
+                )
+            if schedule is None:
+                degraded = True
+        else:
+            resp = _chat_with_prompt(
+                llm,
+                sp.system,
+                sp.user,
+                json_mode=sp.json_mode,
+                max_tokens=sp.max_tokens,
             )
+            finish_reason, truncated_flag, completion_tokens = (
+                _resource_planning_response_fields(resp)
+            )
+            parsed = _safe_json_loads(resp.content, {})
+            tasks = parsed.get("tasks") if isinstance(parsed, dict) else None
+            tasks_ok = isinstance(tasks, list) and len(tasks) > 0
+            attempt_records.append({
+                "max_tokens": sp.max_tokens,
+                "finish_reason": finish_reason,
+                "truncated": truncated_flag,
+                "completion_tokens": completion_tokens,
+                "parsed_ok": tasks_ok,
+            })
+            last_finish_reason = finish_reason
+            last_truncated = truncated_flag
+            last_completion_tokens = completion_tokens
+            if tasks_ok:
+                schedule = parsed
+                schedule_source = "model"
+            else:
+                degraded = True
+                fallback_reason = _classify_resource_planning_failure(
+                    parsed, truncated_flag, finish_reason,
+                )
+                if isinstance(parsed, dict):
+                    logger.warning(
+                        "Stage 11: model response missing/empty 'tasks' list "
+                        "(received keys: %s); falling back to template",
+                        sorted(parsed.keys()),
+                    )
     if schedule is None:
         schedule = {
             "tasks": [
@@ -131,7 +241,55 @@ def _execute_resource_planning(
             "generated": _utcnow_iso(),
         }
     schedule.setdefault("generated", _utcnow_iso())
-    schedule["_meta"] = {"source": schedule_source}
+    if RESOURCE_PLANNING_DEGRADED_MARKER_ENABLED:
+        max_tokens_tried = [record["max_tokens"] for record in attempt_records]
+        if llm is None:
+            meta: dict[str, Any] = {
+                "source": schedule_source,
+                "degraded": False,
+                "fallback_reason": "llm_unavailable",
+                "attempts": 0,
+                "max_tokens_tried": [],
+                "finish_reason": "",
+                "truncated": False,
+                "completion_tokens": 0,
+            }
+        elif degraded:
+            meta = {
+                "source": schedule_source,
+                "degraded": True,
+                "fallback_reason": fallback_reason,
+                "attempts": len(attempt_records),
+                "max_tokens_tried": max_tokens_tried,
+                "finish_reason": last_finish_reason,
+                "truncated": last_truncated,
+                "completion_tokens": last_completion_tokens,
+            }
+            logger.error(
+                "Stage 11: resource planning fell back to template (%s); "
+                "attempts=%d, max_tokens=%s, finish_reason=%s, truncated=%s, "
+                "completion_tokens=%d",
+                fallback_reason,
+                len(attempt_records),
+                max_tokens_tried,
+                last_finish_reason or "unknown",
+                str(last_truncated).lower(),
+                last_completion_tokens,
+            )
+        else:
+            meta = {
+                "source": schedule_source,
+                "degraded": False,
+                "fallback_reason": "",
+                "attempts": len(attempt_records),
+                "max_tokens_tried": max_tokens_tried,
+                "finish_reason": last_finish_reason,
+                "truncated": last_truncated,
+                "completion_tokens": last_completion_tokens,
+            }
+        schedule["_meta"] = meta
+    else:
+        schedule["_meta"] = {"source": schedule_source}
     (stage_dir / "schedule.json").write_text(
         json.dumps(schedule, indent=2), encoding="utf-8"
     )

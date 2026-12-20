@@ -1,7 +1,7 @@
 ---
 id: arc-stage10-identifiability-condition-keys-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-20
 depends: [arc-stage10-identifiability-condition-keys-DESIGN, arc-stage10-identifiability-condition-keys-RESEARCH]
@@ -12,7 +12,7 @@ upstream: arc-stage10-identifiability-condition-keys-DESIGN
 
 > **Feature**: arc-stage10-identifiability-condition-keys（P-397 根因立项调研 + 机制设计 + 同批 T1 小范围实施）
 > **创建日期**: 2026-12-20
-> **状态**: verified（S-1/S-2 已落盘，Step 10 读数见 §5-§6）
+> **状态**: verified（S-1/S-2 已落盘，Step 10 读数见 §5-§6；C-20 现场复验见 §7）
 > **Spec 步骤**: Step 5-6（实施文档）→ Step 7-8（验收清单）→ Step 9（TDD）→ Step 10（审查验收）
 > **基于设计**: [DESIGN.md](./DESIGN.md) §3-§8
 > **基于调研**: [RESEARCH.md](./RESEARCH.md) §3-§7
@@ -94,8 +94,25 @@ upstream: arc-stage10-identifiability-condition-keys-DESIGN
 | `blackbox_check` / `code_agent_wiring_check` / `roadmap_coverage_check` | module=ok/console=skip；wiring PASS；roadmap missing=0 |
 | `git diff --cached --check` | pass |
 
-## 7. 遗留与后续
+## 7. C-20 现场复验记录（2026-12-20）
 
-- P-397 本批完成代码 + 测试 + RESEARCH/DESIGN/IMPLEMENTATION/CHECKLIST + PROGRESS/session/派生视图；C 站现场复验（验证领域随机生成下 `identifiability` 命名漂移是否解决）留待后续按流程执行并登记为 C-20，本批不预填现场结论。
-- C 站复验前若决定同时验证多场景，可观察 `stage10_alignment._plan_conditions` 边界是否仍需另立批次（D-3 / U-4 当前保持不动）。
-- 未执行 commit/push；工作区既有未跟踪 `researchclaw/data/code_search_cache/` 未触碰。
+> 现场：`<C-STATION-HOST>`，`~/arc-p397-src`（commit `a759b84` 的 `git archive` 包），run `~/arc-runs/p397-onsite-stage10`（2026-12-20 01:45:16–02:36:23 CST，3066.7 s / 52,629,645 tokens）。基线：`p396-onsite-stage10`（Stage 01–09 复制，清理 stage-10/attempts/stage-10 与旧 manifest）。只读产物：`stage_verdict.json`、`identifiability_report.json`、`gate_report.json`、`architecture_spec.yaml`、`integration_probe.json`、`decision.json`、`experiment/results.json`、`stage-09/exp_plan.yaml`。
+
+| 项 | 读数 |
+|---|---|
+| 结果 | `status=done`, `verdict=pass`, `exit_class=ok`, `decision=proceed` |
+| Gates | alignment/metric_scan/smoke/probe/entrypoint/evidence/identifiability/grant 全 **pass**（8/8） |
+| 部署自检 | `IDENTIFIABILITY_CONDITION_KEY_NORMALIZATION_ENABLED=True`、`IDENTIFIABILITY_PLAN_REF_MAPPING_ENABLED=True`；`shared.py` 含 `plan_ref` 逐字复制要求与示例 |
+| S-2 现场 | `architecture_spec.yaml` 8 条 `conditions` 均含 `plan_ref`，且 `name`/`plan_ref` 逐字等于 `exp_plan.yaml` 原始条件名（3 proposed + 2 baselines + 3 ablations）；旧 snake_case 命名漂移未复现 |
+| Identifiability | `identifiability_report.json`：`status=pass`, `issue_count=0`, `codes=[]`；旧 C-19 4 条 `not_in_plan` 清零 |
+| Probe | `integration_probe.json` `ok=true` |
+| Repair | accepted `monitors.py`/`main.py`，rejected `config.py`/`data.py`/`models.py`，`last_reason=truncated`，`rounds=9`；入口契约 `main.py` silent_except_pass 已标注修复 |
+| 执行 | `experiment/results.json` 含 8 条件 × 3 seeds |
+
+**结论**：P-397 两开关部署启用；C-20 Stage 10 全 8 门禁通过，`identifiability` 不再报 `not_in_plan`。现场读数详见 [CHECKLIST.md §7](./CHECKLIST.md#7-c-20-现场复验记录2026-12-20)。
+
+## 8. 遗留与后续
+
+- P-397 本批完成代码 + 测试 + RESEARCH/DESIGN/IMPLEMENTATION/CHECKLIST + PROGRESS/session/派生视图；C-20 现场复验已执行并通过（§7）。
+- 若后续出现其他条件引用位置或需统一 alignment 条件计数口径，按 D-3/U-4 另立批次处理。
+- 本地 commit `a759b84`（P-397 代码/测试/文档），未 push；C-20 文档登记改动未提交。工作区既有未跟踪 `researchclaw/data/code_search_cache/` 未触碰。
