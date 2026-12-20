@@ -68,8 +68,132 @@ def is_placeholder_metric(name: str) -> bool:
     return normalize_metric(name) == PLACEHOLDER_METRIC
 
 
+def _plan_metric_names(data: Mapping[str, Any]) -> list[str]:
+    """Ordered, non-empty metric names declared by a parsed Stage 9 plan."""
+    raw = data.get("metrics")
+    if isinstance(raw, list):
+        items = list(raw)
+    elif raw is None:
+        items = []
+    else:
+        items = [raw]
+    names: list[str] = []
+    for item in items:
+        if isinstance(item, Mapping):
+            name = item.get("name") or item.get("metric") or item.get("key")
+        else:
+            name = item
+        text = str(name or "").strip()
+        if text:
+            names.append(text)
+    return names
+
+
+def _canonical_higher_lower(direction: str | None) -> str | None:
+    if direction in ("higher", "maximize", "max"):
+        return "higher"
+    if direction in ("lower", "minimize", "min"):
+        return "lower"
+    return None
+
+
+def _metric_definition_direction(definition: Mapping[str, Any]) -> tuple[str | None, list[tuple[str, str]]]:
+    """Read direction declarations inside ``metric_definition``.
+
+    Returns ``(normalized_direction, declarations)`` where declarations carries
+    ``(field_name, 'higher'|'lower')`` for conflict detection.
+    """
+    declarations: list[tuple[str, str]] = []
+    for key in ("direction", "metric_direction"):
+        if key in definition:
+            normalized = _normalize_expectation_direction(definition.get(key))
+            canonical = _canonical_higher_lower(normalized)
+            if canonical is not None:
+                declarations.append((key, canonical))
+    if "higher_is_better" in definition:
+        value = definition.get("higher_is_better")
+        if isinstance(value, bool):
+            declarations.append(
+                ("higher_is_better", "higher" if value else "lower")
+            )
+    if not declarations:
+        return None, declarations
+    canonical = declarations[0][1]
+    return canonical, declarations
+
+
+def validate_metric_definition(plan: Any) -> list[str]:
+    """P-400 / D-399-2: hard validation errors for ``metric_definition``.
+
+    Missing declarations stay legacy-compatible (old plans never emitted this
+    contract).  Only explicit but invalid/contradictory declarations are
+    errors, so Stage 09 can pause instead of silently guessing a metric.
+    """
+    if isinstance(plan, str):
+        try:
+            plan = yaml.safe_load(plan)
+        except Exception:  # noqa: BLE001 - caller validates readable plans
+            return []
+    if not isinstance(plan, Mapping):
+        return []
+    definition = plan.get("metric_definition")
+    if not isinstance(definition, Mapping):
+        return []
+    errors: list[str] = []
+
+    if "primary_metric" in definition:
+        raw = definition.get("primary_metric")
+        if not isinstance(raw, str) or not raw.strip():
+            errors.append(
+                "metric_definition.primary_metric must be a non-empty string"
+            )
+        elif is_placeholder_metric(raw):
+            errors.append(
+                "metric_definition.primary_metric must not be a placeholder"
+            )
+        else:
+            tokens = _plan_metric_names(plan)
+            if raw.strip() not in tokens:
+                errors.append(
+                    "metric_definition.primary_metric "
+                    f"{raw.strip()!r} is not one of metrics {tokens!r}"
+                )
+
+    for key in ("direction", "metric_direction"):
+        if key in definition:
+            value = definition.get(key)
+            normalized = _normalize_expectation_direction(value)
+            if normalized is None:
+                errors.append(
+                    f"metric_definition.{key} must be maximize|minimize "
+                    f"(got {value!r})"
+                )
+    if "higher_is_better" in definition:
+        value = definition.get("higher_is_better")
+        if not isinstance(value, bool):
+            errors.append(
+                "metric_definition.higher_is_better must be boolean "
+                f"(got {value!r})"
+            )
+
+    _, declarations = _metric_definition_direction(definition)
+    if len({canonical for _, canonical in declarations}) > 1:
+        detail = ", ".join(f"{key}={value}" for key, value in declarations)
+        errors.append(
+            "metric_definition direction declaration conflict: " + detail
+        )
+
+    for key in ("baseline", "baseline_metric", "canary", "canary_score"):
+        if key in definition and _as_float(definition.get(key)) is None:
+            errors.append(
+                f"metric_definition.{key} must be numeric "
+                f"(got {definition.get(key)!r})"
+            )
+    return errors
+
+
 def plan_metric(exp_plan: str) -> str:
-    """First real metric declared by the Stage 9 plan (B-38 M2-A).
+    """Primary metric declared by the Stage 9 plan (B-38 M2-A).
 
     The config key used to be the only source, so a scenario-specific metric
     (``auroc_delta``) was replaced by the ``primary_metric`` default before the
@@ -78,6 +202,9 @@ def plan_metric(exp_plan: str) -> str:
 
     P-348: promoted from ``_code_generation._plan_metric`` so Stage 10 and
     Stage 12 share one plan parser (no second YAML implementation).
+    P-400 / D-399-2: when ``metric_definition.primary_metric`` is declared it is
+    authoritative and must match an entry in ``metrics``; an invalid declaration
+    returns "" instead of silently falling back to ``metrics[0]``.
     """
     text = str(exp_plan or "").strip()
     if not text:
@@ -89,19 +216,19 @@ def plan_metric(exp_plan: str) -> str:
         return ""
     if not isinstance(data, dict):
         return ""
-    raw = data.get("metrics")
-    if isinstance(raw, list):
-        items = list(raw)
-    elif raw is None:
-        items = []
-    else:
-        items = [raw]
-    for item in items:
-        if isinstance(item, dict):
-            name = item.get("name") or item.get("metric") or item.get("key")
-        else:
-            name = item
-        name = str(name or "").strip()
+    definition = data.get("metric_definition")
+    if isinstance(definition, Mapping) and "primary_metric" in definition:
+        declared = definition.get("primary_metric")
+        declared_text = declared.strip() if isinstance(declared, str) else ""
+        tokens = _plan_metric_names(data)
+        if (
+            not declared_text
+            or is_placeholder_metric(declared_text)
+            or declared_text not in tokens
+        ):
+            return ""
+        return declared_text
+    for name in _plan_metric_names(data):
         if name and not is_placeholder_metric(name):
             return name
     return ""
@@ -355,12 +482,64 @@ def parse_metric_expectation(exp_plan: str) -> dict:
             for item in node:
                 walk(item)
 
-    walk(data)
+    if isinstance(data, dict):
+        # P-400 / A2: scan only declared scopes instead of the entire tree, so
+        # unrelated nested mappings cannot inject a stray metric/direction.
+        # Legacy top-level fields and the legacy ``experiment`` subtree stay
+        # compatible; the canonical ``metric_definition`` block is handled
+        # below under the current-schema switch.
+        for key, value in data.items():
+            lowered = str(key).lower()
+            if lowered in ("experiment", "metric_definition"):
+                continue
+            _take(lowered, value)
+            if lowered == "metrics" and isinstance(value, list):
+                walk(value)
+        experiment = data.get("experiment")
+        if isinstance(experiment, (dict, list)):
+            walk(experiment)
+    elif isinstance(data, list):
+        walk(data)
     names = {name for name in conditions if name}
     if names:
         expectation["expected_conditions"] = len(names)
+    definition = data.get("metric_definition") if isinstance(data, dict) else None
     if METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED:
-        if expectation["metric"] is None:
+        primary_declared = False
+        if isinstance(definition, Mapping):
+            if "primary_metric" in definition:
+                primary_declared = True
+                raw_primary = definition.get("primary_metric")
+                primary_text = (
+                    raw_primary.strip() if isinstance(raw_primary, str) else ""
+                )
+                if (
+                    primary_text
+                    and not is_placeholder_metric(primary_text)
+                    and primary_text in _plan_metric_names(data)
+                ):
+                    expectation["metric"] = primary_text
+                else:
+                    expectation["metric"] = None
+                    logger.warning(
+                        "Stage 11: invalid metric_definition.primary_metric %r; "
+                        "not silently falling back to metrics[0]",
+                        raw_primary,
+                    )
+            for field_name, keys in (
+                ("baseline", ("baseline", "baseline_metric")),
+                ("canary", ("canary", "canary_score")),
+            ):
+                for key in keys:
+                    if key in definition:
+                        value = _as_float(definition.get(key))
+                        if value is not None:
+                            expectation[field_name] = value
+                        break
+            canonical_direction, _ = _metric_definition_direction(definition)
+            if canonical_direction is not None:
+                expectation["direction"] = canonical_direction
+        if expectation["metric"] is None and not primary_declared:
             plan_metric_name = ""
             try:
                 plan_metric_name = str(plan_metric(exp_plan) or "").strip()
@@ -368,16 +547,14 @@ def parse_metric_expectation(exp_plan: str) -> dict:
                 plan_metric_name = ""
             if plan_metric_name and not is_placeholder_metric(plan_metric_name):
                 expectation["metric"] = plan_metric_name
-            elif isinstance(data, dict):
-                definition = data.get("metric_definition")
-                if isinstance(definition, Mapping):
-                    candidate = definition.get("name")
-                    if (
-                        isinstance(candidate, str)
-                        and candidate.strip()
-                        and not is_placeholder_metric(candidate)
-                    ):
-                        expectation["metric"] = candidate.strip()
+            elif isinstance(definition, Mapping):
+                candidate = definition.get("name")
+                if (
+                    isinstance(candidate, str)
+                    and candidate.strip()
+                    and not is_placeholder_metric(candidate)
+                ):
+                    expectation["metric"] = candidate.strip()
         if expectation["expected_conditions"] is None and isinstance(data, dict):
             schema_conditions: set[str] = set()
             for list_key in ("baselines", "proposed_methods", "ablations"):
@@ -398,7 +575,6 @@ def parse_metric_expectation(exp_plan: str) -> dict:
                 expectation["expected_conditions"] = len(schema_conditions)
         if expectation["direction"] is None and isinstance(data, dict):
             scopes: list[Mapping] = [data]
-            definition = data.get("metric_definition")
             if isinstance(definition, Mapping):
                 scopes.append(definition)
             for scope in scopes:
@@ -650,6 +826,12 @@ def _plan_direction(run_dir: Path) -> str:
         return ""
     if not isinstance(data, dict):
         return ""
+    definition = data.get("metric_definition")
+    if isinstance(definition, Mapping):
+        for key in ("direction", "higher_is_better", "metric_direction"):
+            direction = _normalize_direction(definition.get(key))
+            if direction:
+                return direction
     for key in ("higher_is_better", "direction", "metric_direction"):
         direction = _normalize_direction(data.get(key))
         if direction:

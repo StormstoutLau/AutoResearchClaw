@@ -1,7 +1,7 @@
 ---
 id: arc-stage11-resource-planning-degradation-IMPLEMENTATION
 type: design
-version: 1.0
+version: 1.1
 status: verified
 date: 2026-12-20
 depends: [arc-stage11-resource-planning-degradation-DESIGN, arc-stage11-resource-planning-degradation-RESEARCH]
@@ -157,3 +157,25 @@ upstream: arc-stage11-resource-planning-degradation-DESIGN
 - T1 代码 + 测试 + RESEARCH/DESIGN/IMPLEMENTATION/CHECKLIST + PROGRESS/session/派生视图；U-1（fail-closed/严格模式）、U-2（`metric_definition.name` vs `metrics[0]` 与方向声明契约）、U-3（邻近阶段预算审计/helper 归属）、U-4（预算档位/continuation/thinking 配置）仍待契约 owner 裁决；P-399 已补充 20 条外部/社区锚点 S-13..S-32 与建议（含 D-399-1..4 证据充分性复核，见 [RESEARCH.md](./RESEARCH.md) §6.3 / §6.3.4、[DESIGN.md](./DESIGN.md) §10），不阻塞本批。
 - 未 commit/push；C 站复验使用工作树源码归档部署到新目录 `~/arc-p398-src`，未触碰既有 `~/arc-p397-src` 与旧 run 目录。
 - 工作区既有未跟踪 `researchclaw/data/code_search_cache/` 未触碰。
+
+
+## 9. P-400 实施：U-2 主指标与方向声明契约（Stage 09/10/11/12）
+
+### 9.1 代码改动
+
+- `researchclaw/prompts/ml.py` / `hep.py` / `biology.py`：`experiment_design` 要求 `metric_definition`（`primary_metric` 必须与 `metrics` 精确匹配；单一 `direction` 为 `maximize|minimize`；可选数值 `baseline`/`canary`；`name` 仅描述），并明确不再使用 legacy 方向别名。
+- `researchclaw/pipeline/stage_impls/_experiment_design.py`：strict retry 提示词同步；导入 `validate_metric_definition`；在既有 `identifiability_gate` 分支先执行 metric_definition 校验，非法/冲突时 PAUSED（`plan_meta.json` outcome=`metric_contract_invalid`，error=`E_METRIC_CONTRACT_INVALID: ...`，decision=`metric_contract_invalid`），缺失字段保持 legacy 兼容。
+- `researchclaw/pipeline/metric_contract.py`：
+  - 新增 `_plan_metric_names()`、`_canonical_higher_lower()`、`_metric_definition_direction()`、`validate_metric_definition()`；
+  - `plan_metric()` 优先且校验 `metric_definition.primary_metric`，非法/占位/不在 `metrics` 返回空串，不回退 `metrics[0]`；
+  - `parse_metric_expectation()` 改为限定 scope 扫描（顶层直接键 / legacy `experiment` / 顶层 `metrics` 项 / `metric_definition`），支持 `primary_metric` 权威覆盖、非法置空 + WARNING、`baseline`/`canary` 显式覆盖、`direction` 读取并兼容旧别名；
+  - `_plan_direction()` 优先读取 `metric_definition` 方向字段；Stage 12 `resolve_contract_metric()` 四档顺序不变，经 `plan_metric()` 自动继承主指标。
+- 新增 `tests/test_p400_metric_definition_contract.py`（18 个用例）：plan_metric、validate_metric_definition、Stage 11 expectation、Stage 12 解析、condition helper 等价、Stage 09 PAUSED 集成、三域 prompt 断言。
+- 未改动：Stage 12 四档优先级、U-1 默认行为、U-3 邻近阶段预算、U-4 预算档位；未新增依赖。
+
+### 9.2 验证结果（本地）
+
+- 定向回归：`python -m pytest tests/test_p400_metric_definition_contract.py tests/test_metric_contract.py tests/test_p398_resource_planning_degradation.py tests/test_p348_metric_contract.py tests/test_p374_stage09_plan_recovery.py -q` → **95 passed**（P-400 新增 18 个，既有 P-398/P-348/P-374 零回归）。
+- 全量非重型 pytest：**5586 passed / 6 failed（与基线相同的 Windows 环境性失败集：test_hitl_advanced shell hook WinError 193、test_memory_system 4 条 Keras3/tf-keras、test_rc_sentinel bash 路径）/ 111 skipped**；无新增失败。
+- spec/repo 门禁全部通过：dc_validator、P-400/P-398/P-399 step-gate、verify-anchor、step_enforce（本地与 --base origin/main）、console_gen/repo_stats、private_config_check、grandfather_gate、ci_coverage_check、rework_graph_check、blackbox_check、code_agent_wiring_check、roadmap_coverage_check、git diff --check。
+- C 站现场复验未在本批自动执行，列为可选下一轮现场验证。

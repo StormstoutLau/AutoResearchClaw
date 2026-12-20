@@ -1,7 +1,7 @@
 ---
 id: arc-stage11-resource-planning-degradation-CHECKLIST
 type: design
-version: 1.0
+version: 1.1
 status: accepted
 date: 2026-12-20
 depends: [arc-stage11-resource-planning-degradation-IMPLEMENTATION]
@@ -164,3 +164,20 @@ S-1 提示词显式预算 8192、S-2 截断检测与 8192→16384 有界恢复�
 | 实验执行 | `runs/run-1.json`: `status=completed`, `returncode=0`, `elapsed_sec=51.27`, 26 metrics；stdout 8 条件 × 3 seeds，`use Euclidean...` mean=0.1667、其余 mean=0.0 |
 
 **结论**：S-1..S-4 在现场生效：Stage 11 从五键全 null + 模板静默回退 → 升级 16384 成功输出 27 任务模型计划（`source=model/degraded=false/attempts=2`）+ `metric_expectation` 五键部分恢复（`precision`/8 条件）；Stage 12 `metric_contract` pass、无 `metric_condition_count` 误报；方向 `minimize` 回退与声明告警为 U-2 既有缺口，非本批回归。旧 run/部署树保持不变。
+
+
+## 8. P-400 / U-2 验收清单（2026-12-20）
+
+- [x] owner 裁决/签核 D-399-1..4 与 A1–A6（DESIGN §10.7）；A1 严格模式失败语义=FAILED；A2 规范字段=`primary_metric`+`direction(maximize|minimize)`；A5 U-2/U-3 分 PR、helper 测试随 P-400。
+- [x] Stage 09 三域 + strict retry 提示词要求 `metric_definition.primary_metric`（与 `metrics` 精确匹配）+ 单一 `direction` + 可选 `baseline`/`canary`。
+- [x] `plan_metric()`：有效 `primary_metric` 优先于 `metrics[0]`；非法/占位/非成员返回空串，不静默回退。
+- [x] `validate_metric_definition()`：合法通过；缺失字段 legacy 兼容；非成员/占位/非法方向/非布尔别名/方向冲突/非数值 baseline/canary 报错。
+- [x] Stage 09 集成：非法声明返回 PAUSED、decision=`metric_contract_invalid`、error 含 `E_METRIC_CONTRACT_INVALID`、`plan_meta.json` 记录 outcome/errors；受 `identifiability_gate` 控制。
+- [x] Stage 11 `parse_metric_expectation()`：`metric_definition.primary_metric` 权威；非法不回退且 WARNING；`baseline/canary` 覆盖；`direction` 读取（兼容旧别名）；无关嵌套映射隔离；legacy `experiment`/top-level 兼容。
+- [x] Stage 12 解析：`resolve_contract_metric()` 返回 `primary_metric`（source=exp_plan）且不静默取 `metrics[0]`；`resolve_contract_direction()` 返回 `metric_definition` 方向（source=exp_plan）。
+- [x] condition helper 等价测试：`plan_conditions` 归一化去重集合与 `parse_metric_expectation` `expected_conditions` 计数一致（重复项/字典 condition_ref 样本）。
+- [x] 定向测试：95 passed（新增 18）；全量非重型 pytest：**5586 passed / 6 failed（既有 Windows 环境性失败集，无新增）/ 111 skipped**。
+- [x] 全部 spec/repo 门禁通过：dc_validator、P-400/P-398/P-399 step-gate、verify-anchor、step_enforce（本地与 --base origin/main）、console_gen/repo_stats、private_config_check、grandfather_gate、ci_coverage_check、rework_graph_check、blackbox_check、code_agent_wiring_check、roadmap_coverage_check、git diff --check。
+- [ ] C 站现场复验（可选后续）：应用 P-400 后重跑 Stage 11/12，核对 `metric_expectation.direction != null`、Stage 12 `metric_declaration.source == exp_plan`（不出现 `config_fallback`/`direction_declaration_missing=warn`）、`metric_condition_count` 无误报。
+
+**验收结论**：U-2 核心契约与本地证据闭合；U-1/U-3/U-4 按签核的触发条件/后续批次保持 open；C 站现场复验作为可选遗留项记录，不阻塞本地契约批。

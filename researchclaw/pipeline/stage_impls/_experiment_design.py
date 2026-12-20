@@ -25,6 +25,7 @@ from researchclaw.pipeline._helpers import (
     _utcnow_iso,
 )
 from researchclaw.pipeline.codegen_evidence import is_placeholder_metric
+from researchclaw.pipeline.metric_contract import validate_metric_definition
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 
@@ -267,8 +268,9 @@ def _strict_yaml_retry_prompt(topic: str) -> str:
         "proposed_methods/ablations, expected_direction: increase|no_effect}.\n"
         "- ground_truth: object with definition (how the label is produced) "
         "and ambiguity_rule (how near misses are judged).\n"
-        "- metric_definition: object with name (string) and tolerance "
-        "(number).\n"
+        "- metric_definition: object with primary_metric (must exactly match "
+        "one entry in metrics), direction (maximize|minimize), optional "
+        "baseline/canary (numbers), name (string) and tolerance (number).\n"
         "- power: object with seeds (integer).\n"
     )
 
@@ -626,6 +628,43 @@ def _execute_experiment_design(
     # fallback, so they are only recorded (provenance) and never judged.
     _ident_gate = bool(getattr(config.experiment, "identifiability_gate", True))
     if _ident_gate and _plan_source == "llm":
+        # P-400 / D-399-2 + A2: an explicit but invalid metric_definition
+        # declaration is a hard contract error (pause), never a silent
+        # fallback to metrics[0]. Missing declarations stay legacy-compatible.
+        _metric_contract_errors = validate_metric_definition(plan)
+        if _metric_contract_errors:
+            (stage_dir / "plan_meta.json").write_text(
+                json.dumps(
+                    {
+                        "outcome": "metric_contract_invalid",
+                        "metric_contract_errors": _metric_contract_errors,
+                        "received_keys": sorted(plan.keys()),
+                        "next_action": (
+                            "Fix metric_definition.primary_metric (must be one of "
+                            "metrics), use a single direction (maximize|minimize), "
+                            "or set experiment.identifiability_gate=false and "
+                            "resume stage 09."
+                        ),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            logger.warning(
+                "Stage 9: metric_definition contract invalid (%s) — pausing",
+                "; ".join(_metric_contract_errors),
+            )
+            return StageResult(
+                stage=Stage.EXPERIMENT_DESIGN,
+                status=StageStatus.PAUSED,
+                artifacts=("plan_meta.json",),
+                error=(
+                    "E_METRIC_CONTRACT_INVALID: "
+                    + "; ".join(_metric_contract_errors)
+                ),
+                evidence_refs=("stage-09/plan_meta.json",),
+                decision="metric_contract_invalid",
+            )
         _unrecoverable, _recoverable = identifiability_gaps(plan)
         if _unrecoverable:
             (stage_dir / "plan_meta.json").write_text(
