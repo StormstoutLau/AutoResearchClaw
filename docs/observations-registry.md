@@ -3,7 +3,7 @@
 ---
 id: observations-registry
 type: design
-version: 1.1
+version: 1.2
 status: active
 date: 2026-11-25
 depends: [arc-g7-soak-review-20261125, arc-g7-orchestration-review-20261125, arc-g7-review-fixes-review-20261125, arc-g7-drift-guard-review-20261125]
@@ -14,7 +14,7 @@ upstream: arc-master-roadmap
 > **状态词表**：`open`（已识别未解决）/ `resolved`（已修）/ `deferred`（明确不修，附理由）。
 > **纪律**：本表只登记，不承诺修复；承接时另开 P 批次，并在此表回填 `resolved` 或 `deferred`。
 > **优先级**：`high` = 有覆盖缺口或可能影响验收判据；`medium` = 语义/口径风险；`low` = 可读性/数据卫生。
-> **修订**：v1.1（2026-11-25，P-169 审计批：补登 P-162/P-167 自审 P3、扩 O-161-4 适用面、新增未决项索引与 D 表关闭记录）。
+> **修订**：v1.1（2026-11-25，P-169 审计批：补登 P-162/P-167 自审 P3、扩 O-161-4 适用面、新增未决项索引与 D 表关闭记录）；v1.2（2026-12-20，P-399 登记批：§2.5 增补 P-398 U-1..U-4 → U-398-1..U-398-4，附 P-399 建议与触发条件）。
 
 ## 1. 登记表
 
@@ -61,6 +61,10 @@ upstream: arc-master-roadmap
 | U-162-6 | P-162 DESIGN §11 | `run_baseline.py` 字面 OB-2 与 F-1/F-2 修复（五域 topic 加载 + 通用 adapter/judge 分派） | 下一次 ARC-Bench runner 修复批 | [../spec/arc-g7-orchestration/DESIGN.md §11](../spec/arc-g7-orchestration/DESIGN.md) |
 | U-162-7 | P-162 DESIGN §11 | LLM judge 语义残差校准（≥30 条人工标注一致率）；本段 residual 默认关闭不产读数 | 首次接真实 LLM judge 前 | 同上 |
 | U-167-5 | P-167 RESEARCH §4 | 漂移阈值校准（≥30 条人工标注上报告 PAUSE/WARN 精确率/召回率）；当前阈值为经验初值 | 首次接入真实运行前 | [../spec/arc-g7-drift-guard/RESEARCH.md §4](../spec/arc-g7-drift-guard/RESEARCH.md) |
+| U-398-1 | P-398 DESIGN §8.2 / P-399 RESEARCH §6.3（原 U-1） | Stage 11 非恢复性降级的默认终态：保持可见 DONE + `schedule._meta.degraded` + ERROR（P-399 建议 D-399-1 方案 A），预留严格模式开关 C；不默认 fail-closed、不新增默认 gate | 审计要求「零模板 run」、Stage 12 `mode=="simulated"` 需要真实 schedule，或 owner 裁决启用严格模式时另立批次 | [DESIGN §8.2 / §10.1](../spec/arc-stage11-resource-planning-degradation/DESIGN.md) · [RESEARCH §6.3](../spec/arc-stage11-resource-planning-degradation/RESEARCH.md) |
+| U-398-2 | P-398 DESIGN §8.2 / P-399 RESEARCH §6.3（原 U-2） | 指标主口径与方向声明契约：`metric_definition.name`（描述名）与 `metrics[0]`/`plan_metric()`（`precision`）口径冲突，且 Stage 09/10 无方向声明；P-399 建议 D-399-2 由 Stage 09 `metric_definition` 单一 owner 显式声明 `primary_metric`+方向（可选 baseline/canary），Stage 10 继承、Stage 11/12 消费，不猜测 | 下一次修改 Stage 09/10 plan/blueprint/metric 契约时，或需消除 Stage 12 `direction=minimize/config_fallback` 告警时 | [DESIGN §8.2 / §10.2](../spec/arc-stage11-resource-planning-degradation/DESIGN.md) · [RESEARCH §6.3](../spec/arc-stage11-resource-planning-degradation/RESEARCH.md) |
+| U-398-3 | P-398 DESIGN §8.2 / P-399 RESEARCH §6.3（原 U-3） | 邻近提示词阶段缺 `max_tokens` 批量治理与条件并集 helper 归属：三域各 20 阶段中 9 阶段缺预算；P-399 建议 D-399-3 另立预算批逐项定预算并加全表参数化契约测试（不改全局默认），condition helper 暂保留本地纯函数+语义等价测试，待第三调用方或规则漂移再抽中性模块 | 下一次提示词预算/治理批；condition helper 出现第三个调用方或规则漂移时 | [DESIGN §8.2 / §10.3](../spec/arc-stage11-resource-planning-degradation/DESIGN.md) · [RESEARCH §6.3](../spec/arc-stage11-resource-planning-degradation/RESEARCH.md) |
+| U-398-4 | P-398 DESIGN §8.2 / P-399 RESEARCH §6.3（原 U-4） | 截断恢复预算档位与 continuation/thinking 配置边界：P-399 建议 D-399-4 保留 8192→16384 基线（C 站 16384 成功、余量 6302；QwenCloud 开启思考合法上限 32768），不引入 continuation/json_repair、不默认关思考；后续可补采 `reasoning_tokens` | C 站或现场再次出现 16384 仍截断/空响应时再评估升档 32768、provider `thinking_budget`/`enable_thinking`（`extra_body` 能力开关）或 continuation（仅 partial JSON 非空截断） | [DESIGN §8.2 / §10.4](../spec/arc-stage11-resource-planning-degradation/DESIGN.md) · [RESEARCH §6.3](../spec/arc-stage11-resource-planning-degradation/RESEARCH.md) |
 
 ## 2.6 D 表关闭记录
 
@@ -76,5 +80,5 @@ upstream: arc-master-roadmap
 
 ## 3. 本批范围声明
 
-- 本表由 P-167 批次先行登记（Layer-0），P-168 追加 O-168-*，P-169 审计批补登自审发现并新增索引；均不改变代码/门禁。
+- 本表由 P-167 批次先行登记（Layer-0），P-168 追加 O-168-*，P-169 审计批补登自审发现并新增索引，P-399 登记批将 P-398 未决项 U-1..U-4 补入 §2.5（索引为 U-398-1..U-398-4，附 P-399 建议与触发条件）；均不改变代码/门禁。
 - P-167 的漂移护栏（FA-1..FA-3）与 O 表无依赖关系；O-165-3/O-165-6 仍待下个 orchestration 批次承接。
