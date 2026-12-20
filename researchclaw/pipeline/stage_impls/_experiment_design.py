@@ -31,6 +31,26 @@ from researchclaw.prompts import PromptManager
 
 logger = logging.getLogger(__name__)
 
+# P-401 (U-1..U-4): Stage 09 experiment-plan truncation recovery and diagnostics.
+EXPERIMENT_DESIGN_TRUNCATION_RECOVERY_ENABLED = True
+EXPERIMENT_DESIGN_DEFAULT_MAX_TOKENS = 16384
+EXPERIMENT_DESIGN_RECOVERY_MAX_TOKENS = 32768
+EXPERIMENT_DESIGN_MAX_CALL_ATTEMPTS = 2
+
+
+def _is_truncated_response(resp: Any) -> bool:
+    """P-401: detect a truncated Stage 09 plan response."""
+    return bool(getattr(resp, "truncated", False)) or (
+        getattr(resp, "finish_reason", None) == "length"
+    )
+
+
+def _write_plan_meta(stage_dir: Path, payload: dict[str, Any]) -> None:
+    (stage_dir / "plan_meta.json").write_text(
+        json.dumps(payload, indent=2),
+        encoding="utf-8",
+    )
+
 
 def _write_plan_search_report(
     run_dir: Path, plan: Any, budget_usd: float
@@ -293,6 +313,9 @@ def _execute_experiment_design(
     # 对它跑可识别性门只会把「LLM 输出 YAML 失败」升级成一次暂停，因此
     # 兜底路径只留痕、不判档（判档只针对模型自己生成的计划）。
     _plan_source = "llm"
+    # P-401: generation diagnostics (only populated on the LLM path when the
+    # truncation-recovery switch is enabled).
+    _generation_meta: dict[str, Any] = {}
 
     # ── Domain detection ──────────────────────────────────────────────────
     # Detect the research domain early so we can adapt experiment design
@@ -420,13 +443,160 @@ def _execute_experiment_design(
             per_condition_budget_sec=_per_condition_sec,
             available_tier1_datasets=_tier1,
         )
+        _recovery_enabled = bool(EXPERIMENT_DESIGN_TRUNCATION_RECOVERY_ENABLED)
+        _attempt_max_tokens = (
+            max(int(sp.max_tokens or 0), EXPERIMENT_DESIGN_DEFAULT_MAX_TOKENS)
+            if _recovery_enabled
+            else sp.max_tokens
+        )
+        _plan_attempts = 0
+        _max_tokens_tried: list[int] = []
+        if _recovery_enabled:
+            _generation_meta = {
+                "attempts": 0,
+                "max_tokens_tried": [],
+                "finish_reason": None,
+                "truncated": False,
+                "completion_tokens": 0,
+                "truncation_detected": False,
+                "truncation_recovered": False,
+            }
+
+        def _record_plan_response(response: Any) -> None:
+            if not _recovery_enabled:
+                return
+            _generation_meta["finish_reason"] = (
+                getattr(response, "finish_reason", None) or None
+            )
+            _generation_meta["truncated"] = _is_truncated_response(response)
+            _generation_meta["completion_tokens"] = int(
+                getattr(response, "completion_tokens", 0) or 0
+            )
+
+        def _truncated_exhausted_result(stage_dir: Path, detail: str) -> StageResult:
+            payload = {
+                "outcome": "truncated_exhausted",
+                "error_code": "E_PLAN_TRUNCATED",
+                "attempts": _plan_attempts,
+                "max_tokens_tried": list(_max_tokens_tried),
+                "finish_reason": _generation_meta.get("finish_reason"),
+                "truncated": True,
+                "completion_tokens": _generation_meta.get("completion_tokens", 0),
+                "truncation_detected": True,
+                "truncation_recovered": False,
+                "next_action": (
+                    "Retry Stage 09 after checking output budget/provider limits; "
+                    "a truncated plan is never passed to the identifiability or "
+                    "metric_contract gates."
+                ),
+            }
+            _write_plan_meta(stage_dir, payload)
+            logger.error(
+                "Stage 09: experiment plan output truncated (attempts=%d, "
+                "max_tokens_tried=%s, finish_reason=%s, completion_tokens=%s) — %s",
+                _plan_attempts,
+                _max_tokens_tried,
+                _generation_meta.get("finish_reason"),
+                _generation_meta.get("completion_tokens", 0),
+                detail,
+            )
+            return StageResult(
+                stage=Stage.EXPERIMENT_DESIGN,
+                status=StageStatus.PAUSED,
+                artifacts=("plan_meta.json",),
+                error=(
+                    "E_PLAN_TRUNCATED: experiment plan output was truncated "
+                    f"({detail}); attempts={_plan_attempts}, "
+                    f"max_tokens_tried={_max_tokens_tried}, "
+                    f"finish_reason={_generation_meta.get('finish_reason')!r}"
+                ),
+                evidence_refs=("stage-09/plan_meta.json",),
+                decision="plan_truncated",
+            )
+
         resp = _chat_with_prompt(
             llm,
             sp.system,
             sp.user,
             json_mode=sp.json_mode,
-            max_tokens=sp.max_tokens,
+            max_tokens=_attempt_max_tokens,
         )
+        _plan_attempts += 1
+        _max_tokens_tried.append(_attempt_max_tokens)
+        _record_plan_response(resp)
+        if _recovery_enabled and _is_truncated_response(resp):
+            _generation_meta["truncation_detected"] = True
+            while (
+                _plan_attempts < EXPERIMENT_DESIGN_MAX_CALL_ATTEMPTS
+                and int(_attempt_max_tokens or 0) < EXPERIMENT_DESIGN_RECOVERY_MAX_TOKENS
+            ):
+                logger.warning(
+                    "Stage 09: experiment plan output truncated (attempt %d/%d, "
+                    "max_tokens=%s, finish_reason=%s, completion_tokens=%s) — "
+                    "retrying with max_tokens=%d",
+                    _plan_attempts,
+                    EXPERIMENT_DESIGN_MAX_CALL_ATTEMPTS,
+                    _attempt_max_tokens,
+                    _generation_meta.get("finish_reason"),
+                    _generation_meta.get("completion_tokens", 0),
+                    EXPERIMENT_DESIGN_RECOVERY_MAX_TOKENS,
+                )
+                _attempt_max_tokens = EXPERIMENT_DESIGN_RECOVERY_MAX_TOKENS
+                try:
+                    resp = _chat_with_prompt(
+                        llm,
+                        sp.system,
+                        sp.user,
+                        json_mode=sp.json_mode,
+                        max_tokens=_attempt_max_tokens,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _write_plan_meta(
+                        stage_dir,
+                        {
+                            "outcome": "truncated_retry_error",
+                            "error_code": "E_PLAN_TRUNCATED",
+                            "attempts": _plan_attempts,
+                            "max_tokens_tried": list(_max_tokens_tried)
+                            + [_attempt_max_tokens],
+                            "finish_reason": _generation_meta.get("finish_reason"),
+                            "truncated": True,
+                            "completion_tokens": _generation_meta.get(
+                                "completion_tokens", 0
+                            ),
+                            "truncation_detected": True,
+                            "truncation_recovered": False,
+                            "retry_error": str(exc),
+                        },
+                    )
+                    logger.error(
+                        "Stage 09: truncation recovery call failed: %s", exc
+                    )
+                    return StageResult(
+                        stage=Stage.EXPERIMENT_DESIGN,
+                        status=StageStatus.PAUSED,
+                        artifacts=("plan_meta.json",),
+                        error=(
+                            "E_PLAN_TRUNCATED: truncation recovery call failed: "
+                            f"{exc}"
+                        ),
+                        evidence_refs=("stage-09/plan_meta.json",),
+                        decision="plan_truncated",
+                    )
+                _plan_attempts += 1
+                _max_tokens_tried.append(_attempt_max_tokens)
+                _record_plan_response(resp)
+                if not _is_truncated_response(resp):
+                    _generation_meta["truncation_recovered"] = True
+                    break
+        if _recovery_enabled:
+            _generation_meta["attempts"] = _plan_attempts
+            _generation_meta["max_tokens_tried"] = list(_max_tokens_tried)
+        if _recovery_enabled and _is_truncated_response(resp):
+            return _truncated_exhausted_result(
+                stage_dir,
+                "retry ladder exhausted",
+            )
         raw_yaml = _extract_yaml_block(resp.content)
         try:
             parsed = yaml.safe_load(raw_yaml)
@@ -494,12 +664,27 @@ def _execute_experiment_design(
             if llm is not None:
                 logger.info("Stage 09: Retrying with strict YAML-only prompt...")
                 _retry_prompt = _strict_yaml_retry_prompt(config.research.topic)
+                _strict_budget = (
+                    EXPERIMENT_DESIGN_DEFAULT_MAX_TOKENS
+                    if _recovery_enabled
+                    else 8192
+                )
                 _retry_resp = _chat_with_prompt(
                     llm,
                     "You output ONLY valid YAML. Nothing else.",
                     _retry_prompt,
-                    max_tokens=8192,
+                    max_tokens=_strict_budget,
                 )
+                if _recovery_enabled and _is_truncated_response(_retry_resp):
+                    _record_plan_response(_retry_resp)
+                    _generation_meta["truncation_detected"] = True
+                    _generation_meta["truncation_recovered"] = False
+                    _generation_meta["attempts"] = _plan_attempts
+                    _generation_meta["max_tokens_tried"] = list(_max_tokens_tried)
+                    return _truncated_exhausted_result(
+                        stage_dir,
+                        "strict YAML retry also truncated",
+                    )
                 try:
                     _retry_parsed = yaml.safe_load(_retry_resp.content)
                     if isinstance(_retry_parsed, dict):
@@ -581,6 +766,7 @@ def _execute_experiment_design(
         (stage_dir / "plan_meta.json").write_text(
             json.dumps(
                 {
+                    **_generation_meta,
                     "outcome": "model_response_schema_deficient",
                     "missing_required_keys": _missing,
                     "metric_gap": _metric_gap,
@@ -636,6 +822,7 @@ def _execute_experiment_design(
             (stage_dir / "plan_meta.json").write_text(
                 json.dumps(
                     {
+                        **_generation_meta,
                         "outcome": "metric_contract_invalid",
                         "metric_contract_errors": _metric_contract_errors,
                         "received_keys": sorted(plan.keys()),
@@ -670,6 +857,7 @@ def _execute_experiment_design(
             (stage_dir / "plan_meta.json").write_text(
                 json.dumps(
                     {
+                        **_generation_meta,
                         "outcome": "unidentifiable_design",
                         "missing_unrecoverable": _unrecoverable,
                         "missing_recoverable": _recoverable,
@@ -722,6 +910,7 @@ def _execute_experiment_design(
         (stage_dir / "plan_meta.json").write_text(
             json.dumps(
                 {
+                    **_generation_meta,
                     "outcome": "identifiability_not_gated",
                     "plan_source": _plan_source,
                     "received_keys": sorted(plan.keys()),
@@ -738,6 +927,18 @@ def _execute_experiment_design(
         logger.warning(
             "Stage 9: identifiability gate skipped for %s plan", _plan_source,
         )
+
+    if _plan_source == "llm" and _generation_meta:
+        _success_meta = dict(_generation_meta)
+        _success_meta["outcome"] = (
+            "truncated_recovered"
+            if _success_meta.get("truncation_detected")
+            else "ok"
+        )
+        _success_meta["received_keys"] = (
+            sorted(plan.keys()) if isinstance(plan, dict) else []
+        )
+        _write_plan_meta(stage_dir, _success_meta)
 
     if _metric_gap:
         # P-348 (Q1 = option 2): the experiment-design prompt never asks the

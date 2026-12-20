@@ -213,8 +213,9 @@ STAGES["experiment_design"] = {
         "'essentiality_heatmap', 'escher_central_carbon']).\n\n"
         "Hypotheses:\n{hypotheses}"
     ),
-    # P-374: same output budget as the ml bank (long plan YAML).
-    "max_tokens": 8192,
+    # P-374: same output budget as the ml bank.  P-401: 16384 (thinking
+    # runs truncated at 8192 on the C station).
+    "max_tokens": 16384,
 }
 
 
