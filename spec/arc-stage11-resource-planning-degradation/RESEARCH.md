@@ -1,7 +1,7 @@
 ---
 id: arc-stage11-resource-planning-degradation-RESEARCH
 type: design
-version: 1.2
+version: 1.3
 status: verified
 date: 2026-12-20
 depends: [arc-stage10-identifiability-condition-keys-RESEARCH, arc-stage10-identifiability-condition-keys-DESIGN, arc-stage10-identifiability-condition-keys-IMPLEMENTATION, arc-stage10-identifiability-condition-keys-CHECKLIST, arc-metric-contract-resolution-RESEARCH]
@@ -12,8 +12,8 @@ upstream: arc-stage10-identifiability-condition-keys-CHECKLIST
 
 > **Feature**: arc-stage11-resource-planning-degradation（P-398 根因立项调研 + 修复方案设计 + 同批 T1 实施，T1/T3 / Layer-0；S2 机制型；零门禁 / 零新依赖）
 > **创建日期**: 2026-12-20
-> **状态**: verified（Step 1-2 根因调研与外部社区案例检索完成；修复方案见 [DESIGN.md](./DESIGN.md) 并已按同批 T1 落地，见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) / [CHECKLIST.md](./CHECKLIST.md)；P-399 已补充 U-1..U-4 外部/社区案例决策锚点与建议，见 §6.3，仍待契约 owner 裁决）
-> **Spec 步骤**: Step 1-2（根因调研 + 修复方案设计）→ Step 5-10（同批 T1 实施与 C 站复验，见 IMPLEMENTATION/CHECKLIST）→ P-399 T3（U-1..U-4 决策锚点补充，见 §6.3 与 DESIGN §10）
+> **状态**: verified（Step 1-2 根因调研与外部社区案例检索完成；修复方案见 [DESIGN.md](./DESIGN.md) 并已按同批 T1 落地，见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) / [CHECKLIST.md](./CHECKLIST.md)；P-399 已补充 U-1..U-4 外部/社区案例决策锚点与建议并完成证据充分性复核（S-13..S-32），见 §6.3，仍待契约 owner 裁决）
+> **Spec 步骤**: Step 1-2（根因调研 + 修复方案设计）→ Step 5-10（同批 T1 实施与 C 站复验，见 IMPLEMENTATION/CHECKLIST）→ P-399 T3（U-1..U-4 决策锚点补充与证据复核，见 §6.3 与 DESIGN §10）
 > **上游**: [P-397 CHECKLIST §7 C-20 现场复验](../arc-stage10-identifiability-condition-keys/CHECKLIST.md#7-c-20-现场复验记录2026-12-20)
 
 ---
@@ -356,10 +356,10 @@ baselines ∪ proposed_methods ∪ ablations:
 |---|---|---|
 | C 站 P-398 T1 复验产物（只读复用，不新增远端写入） | 读 [CHECKLIST.md](./CHECKLIST.md) §7 / [IMPLEMENTATION.md](./IMPLEMENTATION.md) §7 的 `p398-onsite-stage11`、`p398-onsite-stage12` 读数 | 命中：Stage 11 8192 截断（completion=8192/length/truncated/120.9 s）→ 16384 成功（completion=10082/stop/truncated=false/135.8 s），`schedule._meta.source=model/degraded=false/attempts=2`、27 任务；`metric_expectation=precision/8/null`；Stage 12 `metric_contract` pass，方向 fallback `minimize` |
 | 本仓只读审计 | 提示词表预算缺口（ML/HEP/biology 三域）、Stage 11 默认终态与 Stage 12 消费边界、condition helper 双实现、LLM client `extra_body`/`max_completion_tokens` 支持面 | 命中：三域各 20 阶段、9 阶段缺 `max_tokens`（`topic_init`/`problem_decompose`/`search_strategy`/`literature_collect`/`literature_screen`/`knowledge_extract`/`hypothesis_gen`/`research_decision`/`quality_gate`）；`_execute_resource_planning` 仍无条件 DONE（[_execution.py L296-L301](../../researchclaw/pipeline/stage_impls/_execution.py#L296-L301)）；`plan_conditions` [identifiability.py L477-L494](../../researchclaw/pipeline/identifiability.py#L477-L494) 与 `_condition_identity` [metric_contract.py L277-L287](../../researchclaw/pipeline/metric_contract.py#L277-L287) 语义相近但分属两模块；`LLMClient.chat` 支持 `extra_body`（[client.py L336/L350/L369](../../researchclaw/llm/client.py#L336)）但 `_chat_with_prompt`/`LLMConfig` 未暴露 |
-| 外部检索（WebSearch + WebFetch） | 检索社区/官方案例：优雅降级 vs fail-closed/可见降级、指标主口径与方向契约、prompt 预算治理与抽象边界、思考模型预算/thinking 配置 | 新增 17 条锚点 **S-13..S-29**（T1 官方/文档 7 条 + T2 社区/工程案例 10 条；§6.3.2）；WebFetch 抓取全文 12 条，其余为检索摘要级核验 |
+| 外部检索（WebSearch + WebFetch） | 检索社区/官方案例：优雅降级 vs fail-closed/可见降级、指标主口径与方向契约、prompt 预算治理与抽象边界、思考模型预算/thinking 配置 | 新增 20 条锚点 **S-13..S-32**（T1 官方/文档 10 条 + T2 社区/工程案例 10 条；§6.3.2）；WebFetch 抓取全文 14 条，其余为检索摘要级核验 |
 | StackExchange MCP | 尝试检索 graceful degradation / reasoning empty content 社区问答 | **降级未取证**：`mcp_stackexchange_search_questions` 返回 `total=0 / quota_remaining=-1`（连续 3 次）；按要求记降级，不以 0 命中推断“无案例”，改用上述 T2 社区/工程案例 |
 
-#### 6.3.2 新增外部/社区锚点（S-13..S-29）
+#### 6.3.2 新增外部/社区锚点（S-13..S-32）
 
 | 编号 | 等级 | 来源 | 关键事实（核验摘要） | 映射到 U-1..U-4 |
 |---|---|---|---|---|
@@ -380,13 +380,16 @@ baselines ∪ proposed_methods ∪ ablations:
 | S-27 | T2 社区实测 | [Sonexlabs: Empty replies from reasoning models in voice agents: thinking tokens eat your max_tokens](https://www.sonexlabs.com/blog/reasoning-model-empty-response-voice-agent)（2026-10-24） | `finish_reason=length` 且 content 空几乎总是预算被隐藏推理耗尽；应先查 `finish_reason` 与 reasoning token usage；提高 cap 给答案留空间；实时场景可关闭思考 | **U-4**：与 C 站 8192 截断同构；支持升档与记录 `completion_tokens`；边界：语音 agent 场景，关闭思考属场景权衡 |
 | S-28 | T2 社区指南 | [CloudGPU: Why is the reply empty when I call a thinking model through an OpenAI-compatible API?](https://cloudgpu.app/guides/why-is-the-reply-empty-from-a-thinking-model)（updated 2026-11-02） | 空 content + `finish_reason=length` 常因 reasoning 吃光 `max_tokens`；建议提高 `max_tokens`（或取消上限后重试并确认 `finish_reason=stop`）；reasoning tokens 计入 `completion_tokens`；文中引用 goose #11142、vLLM #52640、LM Studio #1990 同类 issue | **U-4**：支持 8192→16384 有界升级并以 `finish_reason`/`completion_tokens` 观察；不采纳“取消上限”（本仓需显式成本边界） |
 | S-29 | T2 社区实测 | [Steve Scargall: Is Thinking Mode Affecting Your Agentic Workflows?](https://stevescargall.com/blog/2026/05/is-thinking-mode-affecting-your-agentic-workflows/)（2026-05-07） | thinking 开启且 `max_tokens` 过小时会返回空/部分内容并 `finish_reason=length`；应按该次调用是否开启 thinking 设 `max_tokens`；应在 agent/proxy 层控制而非只靠 server 默认；本地 agent 可在 server 默认关闭 thinking | **U-4**：支持“预算按调用/模型能力”原则；其“默认关思考”只作可选策略，规划质量场景不默认采用；不全局改 server 默认 |
+| S-30 | T1 官方文档 | [AWS Well-Architected Reliability Pillar REL05-BP01: Implement graceful degradation to transform applicable hard dependencies into soft dependencies](https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_mitigate_interaction_failure_graceful_degradation.html) | 组件在依赖不可用时仍应维持核心功能；按 failure mode 交付最关键能力，失败操作应记录 succeeded/failed/why；失败路径须更简单且经过测试；同时明确“Generally, fallback strategies should be avoided” | **U-1**：支持非核心/非致命路径的可见降级（A）与失败日志化，但反对把回退当正常主路径；关键消费方/核心功能应 fail-closed 或严格模式（C/B），与 D-399-1 的 A 默认+C 严格开关一致 |
+| S-31 | T1 官方文档 | [Microsoft Foundry: Azure OpenAI reasoning models — Control costs](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/reasoning) | reasoning tokens 按输出 token 计费；`max_output_tokens`（Responses API）或 `max_completion_tokens`（Chat Completions API）上限同时覆盖 reasoning tokens、可见输出 token 与 formatting tokens；即使可见答案很短，思考更久成本更高 | **U-4/U-3**：跨 provider 官方证据表明输出预算包含隐藏思考，不能只按可见答案估预算；支持按调用/stage 显式设上限并为 thinking+answer 留足空间（D-399-4 基线及 D-399-3） |
+| S-32 | T1 官方文档 | [Microsoft Foundry: Work with chat completion models — finish_reason](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/chatgpt) | 每个响应含 `finish_reason`：`stop` 表示完整输出；`length` 表示因 `max_tokens` 参数或 token 上限导致输出不完整；`content_filter` 表示内容过滤省略；建议将 `max_tokens` 设为略高的值以避免提前停止 | **U-4/U-1**：跨 provider 官方语义确认 `length` 是“不完整/不可当成功解析”的信号；支持先检查 `finish_reason` 再解析、耗尽时显式降级或升档，而非静默回退 |
 
 **新增锚点对 U-1..U-4 的共同指向**：
 
-1. **U-1**：降级本身不是错，**静默**才是错（S-14/S-15/S-16）；非致命产物优先 graceful degradation（S-13），但必须显式宣告模式、可计数留痕并保留按 action 选择 fail-closed 的能力（S-14）。本仓 T1 的 `_meta.degraded`/ERROR 只是最小可见化，严格模式属“按场景可配置”而非全局默认。
+1. **U-1**：降级本身不是错，**静默**才是错（S-14/S-15/S-16）；非致命产物优先 graceful degradation（S-13），官方可靠性最佳实践（S-30）也强调仅对适用的非核心依赖降级、失败操作必须日志化且回退路径需更简单/经过测试；同时必须显式宣告模式、可计数留痕并保留按 action 选择 fail-closed 的能力（S-14）。本仓 T1 的 `_meta.degraded`/ERROR 只是最小可见化，严格模式属“按场景可配置”而非全局默认。
 2. **U-2**：主指标与方向应**由单一 owner 显式声明并与指标定义同处**（S-17/S-18/S-19）；未声明会静默默认（Optuna minimize 与现场 Stage 12 minimize 同构），社区错配案例（S-20）证明“复用代码忘改 direction”是真实故障模式；`metric_definition.name` 是描述名而非结果键，不宜作主口径。
 3. **U-3**：提示词/配置应在边界做 schema 校验（S-21）并在 CI/测试中逐项断言（S-22），输出上限按 stage 配置（S-23）；helper 抽取遵循 AHA/避免错误抽象（S-24/S-25），当前两个消费方语义不完全相同，先用等价测试锁定，不急于跨层耦合。
-4. **U-4**：现场证据 + 社区案例一致指向“thinking 与 answer 共享输出预算，先查 `finish_reason`/token usage，再给足预算”（S-26/S-27/S-28/S-29）；16384 已成功且离 provider 上限 32768 仍有空间。在未出现新截断前不引入 continuation/partial JSON 或默认关闭思考；provider 级 `thinking_budget`/`enable_thinking` 需要配置通道与质量评估，列为下一档备选。
+4. **U-4**：现场证据 + 官方/社区案例一致指向“thinking 与 answer 共享输出预算，先查 `finish_reason`/token usage，再给足预算”（S-2/S-3/S-6/S-26/S-27/S-28/S-29/S-31/S-32）；S-31 明确 `max_completion_tokens`/`max_output_tokens` 同时计入 reasoning 与可见输出，S-32 明确 `finish_reason=length` 为不完整输出；16384 已成功且离 provider 上限 32768 仍有空间。在未出现新截断前不引入 continuation/partial JSON 或默认关闭思考；provider 级 `thinking_budget`/`enable_thinking` 需要配置通道与质量评估，列为下一档备选。
 
 #### 6.3.3 U-1..U-4 建议摘要（详版见 DESIGN §10）
 
@@ -397,10 +400,21 @@ baselines ∪ proposed_methods ∪ ablations:
 | **U-3** | 提示词预算批量治理另立批次：三域各 20 阶段中 9 阶段缺 `max_tokens`，逐项按输出规模/推理需求定预算并加全表参数化契约测试（禁改全局默认）；condition helper 暂保持本地纯函数+新增语义等价测试，不抽跨层共享，待第三个调用方/规则漂移再抽中性模块 | 提示词预算批；helper 等价测试批（可与 U-2 契约批合并） |
 | **U-4** | 保留 8192→16384 默认基线（现场 16384 成功，completion=10082，余量 6302）；不引入 continuation/json_repair、默认关闭思考；下一档备选 32768（provider 上限内）或 provider `thinking_budget`/`enable_thinking`（经 `extra_body` 能力开关，需另接入 `_chat_with_prompt`/config）；若出现 partial JSON 非空截断再评估 continuation；后续采集 `reasoning_tokens` 供观测 | 若复验再出现 16384 截断或新模型截断 → P1 升档 32768 或 provider 能力配置批次 |
 
+#### 6.3.4 D-399-1..4 证据充分性复核（2026-12-20 补充）
+
+| 决策 | 支撑锚点 | 内部事实 | 充分性结论与补强 |
+|---|---|---|---|
+| **D-399-1** | S-13/S-14/S-15/S-16/**S-30** + 既有 S-5/S-10 | 现场 sandbox 下 schedule 不被 Stage 12 消费；模拟模式消费模板；T1 已有 `_meta.degraded`/ERROR | **充分**：原 4 条覆盖 graceful degradation、按 action 选模式、silent fallback 计数告警；补 S-30 官方架构最佳实践（仅非核心依赖降级、失败操作日志化、回退路径需简化测试、fallback 一般应避免）支撑 A 默认 + C 严格开关 |
+| **D-399-2** | S-17/S-18/S-19/S-20 + 既有 S-10/S-12 | 现场 `metric_definition.name` vs `metrics[0]` 冲突 + 无方向声明 | **充分**：已有方向同处声明、显式 direction、指标单一事实源与方向错配反例；无新增锚点必要 |
+| **D-399-3** | S-21/S-22/S-23/S-24/S-25 + S-15/**S-31** | 三域各 9/20 阶段缺 `max_tokens`；helper 双实现；`_duplicate_helper_groups` 盲区 | **充分**：覆盖配置边界校验、CI prompt 断言、按用途预算、AHA/避免错误抽象；S-31 旁证输出预算包含思考且须显式配置 |
+| **D-399-4** | S-26/S-27/S-28/S-29/**S-31/S-32** + 既有 S-2/S-3/S-6 | C 站 8192 截断→16384 成功（余量 6302）；QwenCloud 上限 32768；client 支持 extra_body | **充分**：原 4 条含 provider 官方文档与社区实测；补 S-31/S-32 跨 provider 官方证据（reasoning tokens 计入输出上限；`finish_reason=length` 为不完整输出） |
+
+**复核结论**：D-399-1..4 在补充后均有 ≥4 条外部/社区锚点（至少 1 条 T1 官方 + 1 条 T2 社区/工程）并叠加内部 E1 事实；未发现仍需外部检索才能裁决的缺口，剩余分歧属契约 owner 的产品/契约取舍（U-1 严格模式默认值、U-2 schema 字段命名/归属、U-3 批次排序、U-4 触发阈值）。
+
 ## 7. 结论
 
 1. **退化 A 根因**：`resource_planning` 两套提示词缺 `max_tokens` → `PromptManager` 返回 None → `LLMClient` 默认 4096；现场思考模型把 4096 输出预算耗尽在 reasoning（`finish_reason=length`, `truncated=true`, completion=4096, 59.696 s），经 `strip_thinking_tags` 后内容为空/不可解析，`_safe_json_loads` 返回 `{}`，`_execute_resource_planning` 不检查截断信号、静默回退 2 任务模板并返回 DONE；Stage 11 无门禁，故 verdict 仍 pass。**非 P-397 回归**（P-397 未改该路径；`cost_log` 12-03/12-11 同模型同 stage 已见 completion=4096 线索）。
 2. **退化 B 根因**：`parse_metric_expectation` 仅识别旧单数/嵌套键（`primary_metric/metric_direction/baseline.../conditions`），与现场 Stage 09 当前 schema（`metric_definition/metrics/controls/baselines/proposed_methods/ablations`）不匹配，导致 `metric_expectation.json` 五键全 null。P-348 R-3/E-8 已识别该结构因但只修 Stage 12 四档解析链；Metric 主路径本轮被 `metric_source.json`/`plan_metric()`（`precision`）遮蔽，但 `expected_conditions`（本应 8，与现场 results 8 一致）与兜底价值丢失；方向回退 `minimize` 另有 Stage 09 无方向声明的独立缺口。
 3. **社区/框架案例结论**：S-1/S-2/S-3/S-4/S-5/S-6 一致表明思考模型下 `finish_reason=length`/空 `content` 是已知失败模式，必须先检查截断信号并留足预算；S-7/S-8/S-9/S-10/S-12 支持有界验证重试、把约束落到 schema/代码校验、避免静默默认值；S-11 的 partial JSON 修复不能恢复空 `content` 且需新依赖，拒绝作为主方案。
 4. **修复方案输入**：[DESIGN.md](./DESIGN.md) 推荐 S-1（提示词预算 8192）+ S-2（截断检测 + 有界升级重试）+ S-3（显式降级标记/日志，fail-closed 留 U-1）+ S-4（指标期望当前 schema 适配，保留旧键兼容，方向不猜测，U-2 后续契约）。T3 调研/设计批未修改生产代码；同批 T1 已按设计落地 S-1..S-4 与 15 个新测试/断言（见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) §4、[CHECKLIST.md](./CHECKLIST.md) §1 与 §7 C 站复验），**未 commit/push**。
-5. **U-1..U-4 决策锚点补充（P-399）**：在 T1 C 站复验事实（Stage 11 8192 截断→16384 成功、Stage 12 pass；metric_expectation precision/8/null）与仓内审计（三域各 9 阶段缺 `max_tokens`、helper 双实现、`extra_body` 能力面）之上，新增 17 条外部/社区锚点 S-13..S-29（T1 官方 7 + T2 社区/工程 10；StackExchange MCP 返回 total=0/quota=-1 记降级未取证），形成 U-1..U-4 建议：U-1 默认可见降级 + 预留严格开关；U-2 主指标/方向由 Stage 09 `metric_definition` 单一 owner 显式声明；U-3 提示词预算另立批全表治理、condition helper 暂保留本地+等价测试；U-4 保留 8192→16384（provider 上限 32768，不引入 continuation/json_repair/默认关思考）。详版与触发条件见 §6.3 与 [DESIGN.md](./DESIGN.md) §10；本批仍不替 owner 裁决、零代码/零门禁。
+5. **U-1..U-4 决策锚点补充（P-399）**：在 T1 C 站复验事实（Stage 11 8192 截断→16384 成功、Stage 12 pass；metric_expectation precision/8/null）与仓内审计（三域各 9 阶段缺 `max_tokens`、helper 双实现、`extra_body` 能力面）之上，新增 20 条外部/社区锚点 S-13..S-32（T1 官方 10 + T2 社区/工程 10；含证据复核补强 S-30..S-32；StackExchange MCP 返回 total=0/quota=-1 记降级未取证），形成 U-1..U-4 建议：U-1 默认可见降级 + 预留严格开关；U-2 主指标/方向由 Stage 09 `metric_definition` 单一 owner 显式声明；U-3 提示词预算另立批全表治理、condition helper 暂保留本地+等价测试；U-4 保留 8192→16384（provider 上限 32768，不引入 continuation/json_repair/默认关思考）。详版与触发条件见 §6.3 与 [DESIGN.md](./DESIGN.md) §10；本批仍不替 owner 裁决、零代码/零门禁。

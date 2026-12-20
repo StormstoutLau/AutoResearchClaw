@@ -154,6 +154,6 @@ upstream: arc-stage11-resource-planning-degradation-DESIGN
 
 ## 8. 遗留与后续
 
-- T1 代码 + 测试 + RESEARCH/DESIGN/IMPLEMENTATION/CHECKLIST + PROGRESS/session/派生视图；U-1（fail-closed/严格模式）、U-2（`metric_definition.name` vs `metrics[0]` 与方向声明契约）、U-3（邻近阶段预算审计/helper 归属）、U-4（预算档位/continuation/thinking 配置）仍待契约 owner 裁决；P-399 已补充 17 条外部/社区锚点 S-13..S-29 与建议（见 [RESEARCH.md](./RESEARCH.md) §6.3、[DESIGN.md](./DESIGN.md) §10），不阻塞本批。
+- T1 代码 + 测试 + RESEARCH/DESIGN/IMPLEMENTATION/CHECKLIST + PROGRESS/session/派生视图；U-1（fail-closed/严格模式）、U-2（`metric_definition.name` vs `metrics[0]` 与方向声明契约）、U-3（邻近阶段预算审计/helper 归属）、U-4（预算档位/continuation/thinking 配置）仍待契约 owner 裁决；P-399 已补充 20 条外部/社区锚点 S-13..S-32 与建议（含 D-399-1..4 证据充分性复核，见 [RESEARCH.md](./RESEARCH.md) §6.3 / §6.3.4、[DESIGN.md](./DESIGN.md) §10），不阻塞本批。
 - 未 commit/push；C 站复验使用工作树源码归档部署到新目录 `~/arc-p398-src`，未触碰既有 `~/arc-p397-src` 与旧 run 目录。
 - 工作区既有未跟踪 `researchclaw/data/code_search_cache/` 未触碰。
