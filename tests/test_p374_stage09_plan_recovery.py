@@ -118,16 +118,16 @@ def _run_stage9(tmp_path: Path, llm: _ScriptedLLM):
 
 
 @pytest.mark.parametrize("domain", ["ml", "hep_ph", "biology_metabolic"])
-def test_experiment_design_prompt_declares_8192_budget(domain: str) -> None:
-    """P-374: the long plan YAML gets 8192 output tokens (was client default 4096)."""
+def test_experiment_design_prompt_declares_16384_budget(domain: str) -> None:
+    """P-401: Stage 09 plan prompt now declares 16384 (was 8192; C station truncated)."""
     pm = PromptManager(domain=domain)
-    assert pm.max_tokens("experiment_design") == 8192
+    assert pm.max_tokens("experiment_design") == 16384
 
 
 def test_primary_stage9_call_uses_the_prompt_budget(tmp_path: Path) -> None:
     llm = _ScriptedLLM([_COMPLETE_PLAN_YAML])
     result, _stage_dir = _run_stage9(tmp_path, llm)
-    assert llm.calls[0]["kwargs"].get("max_tokens") == 8192
+    assert llm.calls[0]["kwargs"].get("max_tokens") == 16384
     assert result.status.value == "done"
 
 
@@ -153,11 +153,14 @@ def test_strict_retry_plan_satisfies_the_stage9_gate(tmp_path: Path) -> None:
     retry_prompt = llm.calls[1]["messages"][0]["content"]
     for key in ("controls", "ground_truth", "metric_definition", "power"):
         assert key in retry_prompt
-    assert llm.calls[1]["kwargs"].get("max_tokens") == 8192
+    assert llm.calls[1]["kwargs"].get("max_tokens") == 16384
 
     assert result.status.value == "done"
     plan = yaml.safe_load(
         (stage_dir / "exp_plan.yaml").read_text(encoding="utf-8")
     )
     assert identifiability_gaps(plan) == ([], [])
-    assert not (stage_dir / "plan_meta.json").exists()
+    meta = __import__("json").loads(
+        (stage_dir / "plan_meta.json").read_text(encoding="utf-8")
+    )
+    assert meta["outcome"] == "ok"

@@ -393,7 +393,8 @@ def test_t15_stage09_records_missing_metric_without_pausing(tmp_path: Path) -> N
     assert payload["metric_declaration_missing"] == "warn"
     assert payload["gap"] == "metrics_missing"
     assert not (stage_dir / "stage_health.json").exists()
-    assert not (stage_dir / "plan_meta.json").exists()
+    meta = json.loads((stage_dir / "plan_meta.json").read_text(encoding="utf-8"))
+    assert meta["outcome"] == "ok"
 
 
 def test_t15_stage12_rejects_placeholder_key(tmp_path: Path) -> None:
