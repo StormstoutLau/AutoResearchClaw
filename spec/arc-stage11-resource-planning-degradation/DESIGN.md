@@ -1,7 +1,7 @@
 ---
 id: arc-stage11-resource-planning-degradation-DESIGN
 type: design
-version: 1.1
+version: 1.2
 status: draft
 date: 2026-12-20
 depends: [arc-stage11-resource-planning-degradation-RESEARCH, arc-stage10-identifiability-condition-keys-CHECKLIST, arc-metric-contract-resolution-RESEARCH]
@@ -12,9 +12,9 @@ upstream: arc-stage11-resource-planning-degradation-RESEARCH
 
 > **Feature**: arc-stage11-resource-planning-degradation（P-398 根因立项调研 + 机制设计 + 同批 T1 小范围实施；T1/T3 / Layer-0；S2 机制型；零门禁 / 零新依赖）
 > **创建日期**: 2026-12-20
-> **状态**: draft（Step 2 方案设计完成；同批 T1 实施见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) / [CHECKLIST.md](./CHECKLIST.md)；P-399 补充 U-1..U-4 外部/社区决策锚点与建议见 §8.2 / §10，仍待 owner 裁决）
-> **上游**: [RESEARCH.md](./RESEARCH.md)（根因现场 E1、代码缺口 G-1..G-8、外部锚点 S-1..S-12；P-399 新增 S-13..S-29 见 RESEARCH §6.3）
-> **下游**: [IMPLEMENTATION.md](./IMPLEMENTATION.md)、[CHECKLIST.md](./CHECKLIST.md)（S-1..S-4 已落地；C 站 Stage 11/12 复验见 CHECKLIST §7；U-1..U-4 决策锚点补充见 §10）
+> **状态**: draft（Step 2 方案设计完成；同批 T1 实施见 [IMPLEMENTATION.md](./IMPLEMENTATION.md) / [CHECKLIST.md](./CHECKLIST.md)；P-399 补充 U-1..U-4 外部/社区决策锚点与建议并完成证据充分性复核（RESEARCH §6.3.4，S-13..S-32）见 §8.2 / §10，仍待 owner 裁决）
+> **上游**: [RESEARCH.md](./RESEARCH.md)（根因现场 E1、代码缺口 G-1..G-8、外部锚点 S-1..S-12；P-399 新增 S-13..S-32 见 RESEARCH §6.3）
+> **下游**: [IMPLEMENTATION.md](./IMPLEMENTATION.md)、[CHECKLIST.md](./CHECKLIST.md)（S-1..S-4 已落地；C 站 Stage 11/12 复验见 CHECKLIST §7；U-1..U-4 决策锚点与证据复核见 §10）
 
 ---
 
@@ -378,7 +378,7 @@ METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED = True
   - **触发条件**：T1-a 落 S-3 行为前
   - **当前倾向**：默认 A（sandbox 下 schedule 非必需；不因 advisory 产物截断误伤昂贵 Stage 10 run；通过 `_meta.degraded`/日志实现“零静默”）；若 C 站复验或用户要求 fail-closed，再选 B/C
   - **证据等级**：E1（现场 G-8 模式 + 既有测试契约）；外部 S-5/S-10（不把静默当正常）
-  - **P-399 补充锚点/建议**：新增 S-13（部分失败优先 graceful degradation）、S-14（按 action 选择模式 + 禁止 silent fallback）、S-15/S-16（静默回退需独立计数/告警，monitored fallback 才是韧性）；建议保持 A 默认并预留严格开关（C），见 §10.1
+  - **P-399 补充锚点/建议**：新增 S-13（部分失败优先 graceful degradation）、S-14（按 action 选择模式 + 禁止 silent fallback）、S-15/S-16（静默回退需独立计数/告警，monitored fallback 才是韧性）、S-30（AWS REL05-BP01：仅适用的非核心依赖可降级、失败操作须日志化、回退路径需简化测试且一般应避免）；建议保持 A 默认并预留严格开关（C），见 §10.1
 
 - **U-2 指标主口径与方向声明契约（`metric_definition.name` vs `metrics[0]`；Stage 09/10 谁声明方向）**
   - **判据**：确定 `metric_expectation.metric` 的权威来源（当前建议 `plan_metric()`=`metrics` 首个非占位符，现场 `precision`，`metric_definition.name` 仅作回退），以及方向/baseline/canary 是否由 Stage 09 `metric_definition` 增加字段（如 `higher_is_better`/`direction`）并在 Stage 10 blueprint 顶层承载
@@ -399,7 +399,7 @@ METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED = True
   - **触发条件**：C 站复验 Stage 11（实施 T1 后）若仍出现截断/空 `content`；或新模型/部署复现同类退化
   - **当前倾向**：先按 8192→16384 验证；不预置 json_repair/思考开关/模型特判（provider 语义不确定，见 RESEARCH §5.3）；若新证据显示仍截断，再按 provider 能力矩阵立项评估 continuation/thinking budget
   - **证据等级**：E1（现场 4096 截断；P-398 T1 C 站 8192 截断→16384 成功，completion=10082，余量 6302）；外部 S-2/S-3/S-4/S-5/S-6
-  - **P-399 补充锚点/建议**：新增 S-26（QwenCloud：开启思考时 `max_tokens` 合法范围 [1,32768]、`thinking_budget`/`enable_thinking` 为 provider 能力、关闭思考降 token/时延约 60-75%）、S-27/S-28/S-29（空 content + length 为推理吃光预算；提高 cap/按调用定预算/不默认关思考）；建议保留 8192→16384 基线，下一档 32768 或 provider 能力开关，见 §10.4
+  - **P-399 补充锚点/建议**：新增 S-26（QwenCloud：开启思考时 `max_tokens` 合法范围 [1,32768]、`thinking_budget`/`enable_thinking` 为 provider 能力、关闭思考降 token/时延约 60-75%）、S-27/S-28/S-29（空 content + length 为推理吃光预算；提高 cap/按调用定预算/不默认关思考）、S-31（Microsoft Foundry：reasoning tokens 计入 max_completion_tokens/max_output_tokens 上限）、S-32（Microsoft Foundry：finish_reason=length 表示输出不完整）；建议保留 8192→16384 基线，下一档 32768 或 provider 能力开关，见 §10.4
 
 ---
 
@@ -407,19 +407,19 @@ METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED = True
 
 - T3 调研/设计批交付：`RESEARCH.md` + `DESIGN.md`（本文件）+ `docs/PROGRESS.md` P-398 行 + P-398 session + `docs/CONSOLE.md`/`docs/REPO_STATS.md` 派生视图（零生产代码/零测试/零门禁）。
 - 同批 T1 实施批（用户后续指令）交付：S-1..S-4 代码与 15 个新测试/断言（`ml.py`/`hep.py` `resource_planning` 预算、`_execution.py` 截断恢复与降级标记/ERROR、`metric_contract.py` 当前 schema 适配/全 null 告警）、`IMPLEMENTATION.md` + `CHECKLIST.md`、P-398 session verify/finalize 与 digest 绑定、派生视图刷新；零门禁/CI/退出码改动、零新依赖；C 站复验使用新目录 `~/arc-p398-src` 与新建 run 目录，不触碰既有 run/部署树；不 commit/push。
-- P-399 决策锚点批交付（本文件 v1.1 / RESEARCH v1.2）：只读调研 + 外部/社区案例 S-13..S-29 + U-1..U-4 建议（§10）+ P-399 PROGRESS 行/session/digest 重绑；**零生产代码/零测试/零门禁/零 C 站写入**；不替契约 owner 裁决。
+- P-399 决策锚点批交付（本文件 v1.2 / RESEARCH v1.3）：只读调研 + 外部/社区案例 S-13..S-32（含 D-399-1..4 证据充分性复核 §6.3.4）+ U-1..U-4 建议（§10）+ P-399 PROGRESS 行/session/digest 重绑；**零生产代码/零测试/零门禁/零 C 站写入**；不替契约 owner 裁决。
 - 后续动作：U-1..U-4 仍待契约 owner 裁决（P-399 已补锚点与建议）；C 站 Stage 11/12 复验读数已在 [CHECKLIST.md](./CHECKLIST.md) §7 与 [IMPLEMENTATION.md](./IMPLEMENTATION.md) §7。
 
 ---
 
 ## 10. U-1..U-4 决策锚点补充与建议（P-399，2026-12-20）
 
-> **性质**：决策建议（draft），不替代契约 owner 裁决；本批零代码改动。锚点全文与核验摘要见 [RESEARCH.md](./RESEARCH.md) §6.3.2（S-13..S-29；累计 S-1..S-29）；现场事实见 [CHECKLIST.md](./CHECKLIST.md) §7。
+> **性质**：决策建议（draft），不替代契约 owner 裁决；本批零代码改动。锚点全文与核验摘要见 [RESEARCH.md](./RESEARCH.md) §6.3.2（S-13..S-32；累计 S-1..S-32）与证据充分性复核 §6.3.4；现场事实见 [CHECKLIST.md](./CHECKLIST.md) §7。复核结论：D-399-1..4 均已有 ≥4 条外部/社区锚点 + 内部 E1 支撑，剩余为契约 owner 取舍。
 
 ### 10.1 U-1：Stage 11 非恢复性降级默认终态（建议 D-399-1）
 
 - **现场/内部事实**：T1 后 Stage 11 可恢复路径现场为 `source=model/degraded=false/attempts=2`；不可恢复时已写 `degraded=true/fallback_reason/finish_reason/truncated/completion_tokens` + ERROR 且默认 DONE（[_execution.py L270-L301](../../researchclaw/pipeline/stage_impls/_execution.py#L270-L301)）；Stage 11 契约仍无 gate（[contracts.py L110-L116](../../researchclaw/pipeline/contracts.py#L110-L116)），Stage 12 仅在 `mode=="simulated"` 消费 schedule（[_execution.py L996/L1515](../../researchclaw/pipeline/stage_impls/_execution.py#L996)）。
-- **外部/社区锚点**：S-13（部分失败场景优先 graceful degradation，避免级联）；S-14（按 action 选择 fail-closed/cached/degraded/fail-open/break-glass，宣告 active mode、禁止 silent fallback）；S-15/S-16（静默回退是“confidently wrong”，每次 fallback 须独立计数/可告警，按趋势而非单次 page）；既有 S-5/S-10（零静默）。
+- **外部/社区锚点**：S-13（部分失败场景优先 graceful degradation，避免级联）；S-14（按 action 选择 fail-closed/cached/degraded/fail-open/break-glass，宣告 active mode、禁止 silent fallback）；S-15/S-16（静默回退是“confidently wrong”，每次 fallback 须独立计数/可告警，按趋势而非单次 page）；S-30（AWS REL05-BP01：仅适用的非核心依赖降级，失败操作须日志化，回退路径应更简单/测试且一般应避免）；既有 S-5/S-10（零静默）。
 - **选项比较**：A 默认可见 DONE+标记（零破坏、零静默、sandbox advisory 产物不误伤昂贵 run） vs B 默认 FAILED/暂停（会阻断真实 sandbox 流程/Stage 12，除非严格场景） vs C 显式严格开关（默认 A、严格场景 opt-in；需新行为+测试+配置面）。
 - **建议 D-399-1**：**保持 A 默认**（P-398 T1 已实现），**预留 C 的严格开关扩展点**（独立批次实现，禁止把 B 变默认）；严格模式触发条件：Stage 12 `mode=="simulated"` 显式要求真实 schedule，或契约 owner 要求“零模板 run”。若启用严格模式，应显式失败/pause 并把 `degraded/fallback_reason` 写入 stage verdict/日志（而非新增默认 gate）。
 - **边界与触发**：本建议不新增门禁/退出码/CI；若未来出现“模板回退仍被下游当作有效实验计划”的现场事故，立即 P1 评估 C/B。
@@ -444,7 +444,7 @@ METRIC_EXPECTATION_CURRENT_SCHEMA_ENABLED = True
 ### 10.4 U-4：预算档位与 continuation/thinking 配置边界（建议 D-399-4）
 
 - **现场/内部事实**：C 站 P-398 T1：8192 首呼 `completion_tokens=8192/finish_reason=length/truncated=true/120.911s`；16384 重试成功 `completion_tokens=10082/finish_reason=stop/truncated=false/135.78s`（余量 6302，约 38.5%）；Stage 11 默认仍返回 DONE + `_meta` 记录两档；[_execution.py L70-L74](../../researchclaw/pipeline/stage_impls/_execution.py#L70-L74) 常量 8192/16384/2；`LLMClient.chat` 支持 `extra_body`（[client.py L336-L369](../../researchclaw/llm/client.py#L336)）且新参数模型有 `max_completion_tokens` 映射（[client.py L829](../../researchclaw/llm/client.py#L829)），但 `_chat_with_prompt`/`LLMConfig` 未暴露 extra_body/thinking 配置。
-- **外部/社区锚点**：S-26（QwenCloud：Qwen3.8-Flash hybrid 默认思考；开启思考时 `max_tokens` 合法范围 `[1,32768]`；`thinking_budget` 可限思考 token；`enable_thinking=false` 可降 token/时延约 60-75%，但文档提醒仅无需推理时使用；`qwen3.8-max` 不支持 `reasoning_effort` 与 `thinking_budget` 同传）；S-27/S-28/S-29（空 content+length 是思考吃光预算的典型签名；检查 `finish_reason`/reasoning usage 后升档或按调用定预算；不默认关闭思考）；既有 S-2/S-3/S-4/S-6（thinking_budget/streaming /provider 差异）。
+- **外部/社区锚点**：S-26（QwenCloud：Qwen3.8-Flash hybrid 默认思考；开启思考时 `max_tokens` 合法范围 `[1,32768]`；`thinking_budget` 可限思考 token；`enable_thinking=false` 可降 token/时延约 60-75%，但文档提醒仅无需推理时使用；`qwen3.8-max` 不支持 `reasoning_effort` 与 `thinking_budget` 同传）；S-27/S-28/S-29（空 content+length 是思考吃光预算的典型签名；检查 `finish_reason`/reasoning usage 后升档或按调用定预算；不默认关闭思考）；S-31（Microsoft Foundry：`max_output_tokens`/`max_completion_tokens` 同时覆盖 reasoning tokens、可见输出与 formatting tokens，reasoning 按输出计费）；S-32（Microsoft Foundry：`finish_reason=length` 表示因上限导致输出不完整）；既有 S-2/S-3/S-4/S-6（thinking_budget/streaming /provider 差异）。
 - **建议 D-399-4**：
   1. **保持 8192→16384 默认有界升级为基线**（C 站证据 16384 成功，且未触及 provider 上限 32768）；不引入 `_chat_continuation`/partial JSON 续写/json_repair，不默认 `enable_thinking=false`/`thinking_budget`（质量风险与 provider 差异）。
   2. **下一档备选（按触发）**：若再次复验在 16384 截断/空 content，先评估升档到 **32768**（QwenCloud 文档合法上限内，仍远低于模型最大输出）；或增加**按模型能力开关**的 provider 配置（`extra_body` 的 `enable_thinking`/`thinking_budget`），需在 `_chat_with_prompt`/config 层增加显式能力配置并做 A/B 质量评估；不把 server 默认改全局。

@@ -126,7 +126,7 @@ upstream: arc-stage11-resource-planning-degradation-IMPLEMENTATION
 - Stage 11 仍默认返回 DONE + 显式降级标记（不 fail-closed/不新增门禁）为 U-1 的当前建议（A），未替用户单边改终态；C 站复验结果用于验证该可见降级。
 - 方向声明缺口（Stage 09 当前 schema 无方向键 → `direction=None`、Stage 12 仍回退 `minimize` 并落 `metric_declaration.json`）与 `metric_definition.name`（"hierarchical drift detection F1"）vs `metrics[0]`（"precision"）口径冲突仍归 U-2，本批只保证 `expectation.metric` 与 `plan_metric()`/Stage 10 `metric_source` 同口径（`precision`）。
 - 邻近提示词阶段缺 `max_tokens` 的批量治理及条件并集 helper 是否上提公共层归 U-3；8192/16384 预算档位与 continuation/thinking 配置归 U-4，按 C 站复验证据再评估。
-- P-399 已补充 U-1..U-4 外部/社区案例锚点 S-13..S-29 与决策建议（见 [RESEARCH.md](./RESEARCH.md) §6.3、[DESIGN.md](./DESIGN.md) §10，含三域 9 阶段缺预算审计与 C 站 8192→16384 证据）；U-1..U-4 仍待契约 owner 裁决，本批不替用户单边落决定。
+- P-399 已补充 U-1..U-4 外部/社区案例锚点 S-13..S-32 与决策建议（含 D-399-1..4 证据充分性复核 §6.3.4，见 [RESEARCH.md](./RESEARCH.md) §6.3、[DESIGN.md](./DESIGN.md) §10，含三域 9 阶段缺预算审计与 C 站 8192→16384 证据）；U-1..U-4 仍待契约 owner 裁决，本批不替用户单边落决定。
 - 未 commit/push；C 站复验使用新部署目录与新建 run 目录，旧 `p397-onsite-stage10`/`p397-onsite-stage11` 保持不变。
 
 ## 5. 测试与门禁读数
