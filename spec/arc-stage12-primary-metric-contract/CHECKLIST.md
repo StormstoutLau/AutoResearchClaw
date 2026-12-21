@@ -141,7 +141,7 @@ python -m pytest tests -m "not heavy" -q --tb=short
 - [x] `python scripts/spec/console_gen.py --check`、`python scripts/spec/repo_stats.py --check`（一致，exit 0）；
 - [x] `private_config_check.py`、`grandfather_gate.py`、`ci_coverage_check.py --check`、`rework_graph_check.py`、`blackbox_check.py`、`code_agent_wiring_check.py`、`roadmap_coverage_check.py`、`git diff --cached --check`（全部 exit 0）；
 - [x] `git diff --cached --name-only` 确认不含 `researchclaw/data/code_search_cache/`；
-- [ ] PR CI 8 项全部通过（packaging、extras、tests 3.11–3.14、roadmap-coverage、spec-gates；PR 创建后确认）。
+- [x] PR CI 8 项全部通过（packaging、extras、tests 3.11–3.14、roadmap-coverage、spec-gates；PR #191 run 50739786884 全部 pass）。
 
 ## 7. 风险/回退验收
 
@@ -161,6 +161,6 @@ python -m pytest tests -m "not heavy" -q --tb=short
 | C 站静态 fail-closed 验证 | 通过（仅报 `entrypoint_metric_value_missing` + `entrypoint_metrics_json_missing`） | `~/arc-p402-src` preflight 输出 |
 | C 站结构读取验证 | 通过（`runs/results.json` conditions=6；`metric_contract.per_condition_count=6`；无 fallback WARNING） | `~/arc-runs/p402-onsite-stage12/stage-12/` |
 | C 站受控入口 Stage 12 | 契约路径通过（真实基线运行仅余既有 P-247 `metric_not_better_than_baseline` 失败，见偏差 D-1；隔离基线门副本 `ok=true` 且产出 `metric_declaration.json`） | `p402-onsite-stage12`（真实基线）/ `p402-contract-smoke-stage12`（隔离契约） |
-| PR CI | 见提交后 CI 结果 | GitHub checks |
+| PR CI | **8/8 通过**（packaging、extras、tests 3.11–3.14、roadmap-coverage、spec-gates） | PR #191 run 50739786884 |
 
 **当前结论**：P-402 S-1..S-6 已实施并完成本地定向/全量回归与 C 站静态/结构/受控入口验证；P-402 三条根因缺口闭合。偏差 D-1：C 站真实实验宏观主指标 264.139 劣于 Stage 11 `baseline=35.0`，Stage 12 在修复契约后正确到达既有 P-247 科学基线门并失败；P-402 不伪造数值、不改该门，后续实验质量/基线口径问题建议另批跟进。

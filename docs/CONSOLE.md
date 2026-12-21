@@ -6582,7 +6582,7 @@ flowchart LR
 | design | DESIGN.md ✓ | P-402 设计：最终裁决 U-1..U-4 与 S-1..S-6 机制设计 | 2026-12-21 13:25 | DESIGN v1.0 完成，U-1..U-4 全部最终裁决无未决项；IMPLEMENTATIO… | #1 2026-12-21 |
 | implement | IMPLEMENTATION.md ✓ | P-402 实施：S-1..S-6 代码/TDD 落盘 | 2026-12-21 13:40 | S-1..S-6 落地；定向集合 235 passed；全量非重型 5629 passed/6 … | #1 2026-12-21 |
 | verify | CHECKLIST.md ✓ | P-402 验证：本地回归 + C 站复用 p400-e2e-onsite Stage 01-1… | 2026-12-21 13:56 | P-402 三条根因缺口闭合；C 站特殊偏差 D-1 已如实登记并归因既有 P-247 科学基线… | #1 2026-12-21 |
-| finalize | —（finalize 不新增制品） | P-402 收口：四文档版本/验收读数、PROGRESS 与 digest 绑定、派生视图与门禁 | 2026-12-21 14:00 | P-402 完成并绑定 digest；待门禁/提交/PR。 | #1 2026-12-21 |
+| finalize | —（finalize 不新增制品） | P-402 收口：四文档版本/验收读数、PROGRESS 与 digest 绑定、派生视图与门禁 | 2026-12-21 14:00 | P-402 完成并绑定 digest；commit c26bbb1 + PR #191；PR C… | #1 2026-12-21 |
 
 **决策链**（sessions 机械重数）：research → design → implement → verify → finalize
 
