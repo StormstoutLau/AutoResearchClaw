@@ -19,6 +19,12 @@ from researchclaw.pipeline.stage_impls import _code_generation
 from researchclaw.pipeline.stage_impls._code_generation import _ensure_entrypoint
 from researchclaw.prompts import PromptManager
 
+METRICS_JSON_LINE = (
+    "    print('METRICS_JSON: {\"metric\": \"accuracy\", \"value\": 0.5, "
+    "\"n_eval\": 1, \"per_condition\": {\"main\": 0.5}, "
+    "\"source\": \"measured\", \"aggregation\": \"mean\"}')\n"
+)
+
 RUNNABLE_MAIN = (
     "import numpy as np\n"
     "\n"
@@ -27,7 +33,8 @@ RUNNABLE_MAIN = (
     "    score = float(np.mean([1.0, 2.0]))\n"
     "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
     "    print(f'accuracy: {score:.6f}')\n"
-    "\n"
+    + METRICS_JSON_LINE
+    + "\n"
     "\n"
     "if __name__ == '__main__':\n"
     "    run()\n"
@@ -51,7 +58,8 @@ SILENT_MAIN = (
     "        pass\n"
     "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
     "    print(f'accuracy: {score:.6f}')\n"
-    "\n"
+    + METRICS_JSON_LINE
+    + "\n"
     "\n"
     "if __name__ == '__main__':\n"
     "    run()\n"
@@ -67,7 +75,8 @@ SILENT_INLINE_MAIN = (
     "    except Exception: pass\n"
     "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
     "    print(f'accuracy: {score:.6f}')\n"
-    "\n"
+    + METRICS_JSON_LINE
+    + "\n"
     "\n"
     "if __name__ == '__main__':\n"
     "    run()\n"

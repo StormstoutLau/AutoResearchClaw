@@ -321,6 +321,8 @@ class ExperimentSandbox:
         self.workdir: Path = workdir.resolve()
         self.workdir.mkdir(parents=True, exist_ok=True)
         self._run_counter: int = 0
+        # P-402: exact per-call project staging dir for Stage 12 structured reads.
+        self.last_project_dir: Path | None = None
 
     def run(self, code: str, *, timeout_sec: int = 300,
             run_id: str | None = None) -> SandboxResult:
@@ -385,6 +387,7 @@ class ExperimentSandbox:
         if sandbox_project.exists():
             shutil.rmtree(sandbox_project)
         sandbox_project.mkdir(parents=True, exist_ok=True)
+        self.last_project_dir = sandbox_project
 
         # Pre-copy syntax validation — fail fast before any I/O
         err = validate_entry_point(entry_point)

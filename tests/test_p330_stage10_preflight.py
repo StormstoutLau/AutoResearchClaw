@@ -24,13 +24,26 @@ GOOD_MODEL = '''class Model:
         return 0.5
 '''
 
-GOOD_MAIN = '''from model import Model
+GOOD_MAIN = '''import json
+
+from model import Model
 
 
 def run() -> dict:
     print("METRIC_DEF: accuracy | direction=higher | desc=test")
     value = Model().score()
     print(f"accuracy: {value:.6f}")
+    print(
+        "METRICS_JSON: "
+        + json.dumps({
+            "metric": "accuracy",
+            "value": value,
+            "n_eval": 1,
+            "per_condition": {"main": value},
+            "source": "measured",
+            "aggregation": "mean",
+        })
+    )
     return {"accuracy": value}
 
 

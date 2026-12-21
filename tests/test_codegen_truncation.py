@@ -38,6 +38,9 @@ def run() -> None:
     score = float(np.mean([1.0, 2.0]))
     print(f"METRIC_DEF: accuracy | direction=higher | desc=mean score")
     print(f"accuracy: {score:.6f}")
+    print('METRICS_JSON: {"metric": "accuracy", "value": 1.5, "n_eval": 1, '
+          '"per_condition": {"main": 1.5}, "source": "measured", '
+          '"aggregation": "mean"}')
 
 
 if __name__ == "__main__":

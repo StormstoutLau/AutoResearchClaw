@@ -80,6 +80,9 @@ def main():
     value = float(scores[len(scores) // 2])
     print("METRIC_DEF: f1")
     print(f"f1: {value:.6f}")
+    print('METRICS_JSON: {"metric": "f1", "value": 0.5, "n_eval": 1, '
+          '"per_condition": {"proposed": 0.5}, "source": "measured", '
+          '"aggregation": "mean"}')
     print(f"WARN: history={len(history)}")
 
 

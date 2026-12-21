@@ -475,6 +475,9 @@ class TestBlueprintMetricPropagation:
             'def main() -> None:\n'
             '    print("METRIC_DEF: early_detection_roc_auc | direction=higher")\n'
             '    print("early_detection_roc_auc: 0.8")\n'
+            '    print(\'METRICS_JSON: {"metric": "early_detection_roc_auc", '
+            '"value": 0.8, "n_eval": 1, "per_condition": {"main": 0.8}, '
+            '"source": "measured", "aggregation": "mean"}\')\n'
             "\n\n"
             'if __name__ == "__main__":\n'
             "    main()\n"

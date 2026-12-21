@@ -555,6 +555,7 @@ def _journal_alignment(
 
 def _extract_valid_repair_files(
     content: str, known_files: set[str], *, promote_main: bool = True,
+    metric: str = "",
 ) -> dict[str, str]:
     """B-28: accept only complete, syntactically valid files from a repair reply.
 
@@ -581,7 +582,7 @@ def _extract_valid_repair_files(
             )
             continue
         if name == "main.py":
-            issues = _entrypoint_issues(code)
+            issues = _entrypoint_issues(code, metric=metric or None)
             if issues:
                 logger.warning(
                     "Stage 10 repair: ignoring main.py that breaks the entrypoint "
@@ -605,6 +606,7 @@ def _extract_mergeable_repair_files(
     resp: Any,
     *,
     promote_main: bool = True,
+    metric: str = "",
 ) -> dict[str, str]:
     """P-375: reject a still-truncated repair reply as a whole before merging.
 
@@ -623,7 +625,7 @@ def _extract_mergeable_repair_files(
         )
         return {}
     return _extract_valid_repair_files(
-        content, known_files, promote_main=promote_main,
+        content, known_files, promote_main=promote_main, metric=metric,
     )
 
 
@@ -806,7 +808,7 @@ def _run_deep_repair_targeted_fallback(
         extracted = (
             {} if truncated
             else _extract_mergeable_repair_files(
-                content, {target}, resp, promote_main=False,
+                content, {target}, resp, promote_main=False, metric=metric,
             )
         )
         candidate = extracted.get(target)
@@ -986,6 +988,7 @@ def _accept_ablation_repair(
     files: dict[str, str],
     blueprint: dict[str, Any] | None,
     truncated: bool,
+    metric: str = "",
 ) -> dict[str, str]:
     """P-267: accept only complete, valid, symbol-preserving ablation files.
 
@@ -999,7 +1002,7 @@ def _accept_ablation_repair(
     if truncated:
         return {}
     accepted = _extract_valid_repair_files(
-        content, set(files), promote_main=False,
+        content, set(files), promote_main=False, metric=metric,
     )
     if not accepted or not blueprint:
         return accepted
@@ -1149,6 +1152,12 @@ def _entrypoint_skeleton(
         f"def {name}(...):\n    ...  # implement {name}\n" for name in names
     )
     metric_line, value_line = canonical_metric_lines(metric)
+    metrics_json_example = (
+        'print("METRICS_JSON: " + json.dumps({"metric": '
+        f'{metric!r}, "value": value, "n_eval": n_eval, '
+        '"per_condition": per_condition, "source": "measured", '
+        '"aggregation": "mean"}))'
+    )
     return (
         "\n## Required skeleton (keep every name and the guard)\n"
         "```python\n"
@@ -1160,6 +1169,11 @@ def _entrypoint_skeleton(
         "```python\n"
         f"{metric_line}\n"
         f"{value_line}\n"
+        "```\n"
+        "## METRICS_JSON line (one compact JSON line; macro mean over "
+        "plan conditions)\n"
+        "```python\n"
+        f"{metrics_json_example}\n"
         "```\n"
         f"Before running, print one line starting with `METRIC_DEF: {metric}`.\n"
     )
@@ -1445,6 +1459,7 @@ def _probe_repair_code(content: str, target: str) -> str:
 
 def _contract_issues(
     files: dict[str, str], blueprint: dict[str, Any] | None,
+    metric: str = "",
 ) -> list[str]:
     """P-231 (D-4): syntax + entrypoint + symbol checks in one place.
 
@@ -1464,7 +1479,10 @@ def _contract_issues(
                 f"{name}: syntax error ({exc.msg}, line {exc.lineno})"
             )
     problems.extend(
-        f"main.py: {issue}" for issue in _entrypoint_issues(files.get("main.py", ""))
+        f"main.py: {issue}"
+        for issue in _entrypoint_issues(
+            files.get("main.py", ""), metric=metric or None,
+        )
     )
     if blueprint:
         problems.extend(
@@ -2132,7 +2150,7 @@ class _ResponseView:
         self.__dict__.update(fields)
 
 
-def _valid_single_file(name: str, code: str) -> bool:
+def _valid_single_file(name: str, code: str, metric: str = "") -> bool:
     """Syntax + entrypoint validation for a single per-file repair reply."""
     if not str(code or "").strip():
         return False
@@ -2142,7 +2160,7 @@ def _valid_single_file(name: str, code: str) -> bool:
         )
         return False
     if name == "main.py":
-        issues = _entrypoint_issues(code)
+        issues = _entrypoint_issues(code, metric=metric or None)
         if issues:
             logger.warning(
                 "Stage 10 repair: ignoring main.py that breaks the entrypoint "
@@ -2278,6 +2296,7 @@ def _repair_large_file_for_symbols(
     stage_dir: Path,
     llm: LLMClient,
     pm: PromptManager,
+    metric: str = "",
 ) -> str | None:
     """P-236 (D-5): add missing definitions with ``@@INSERT``, never rewrite.
 
@@ -2334,7 +2353,7 @@ def _repair_large_file_for_symbols(
                     result = patch_edit.apply_edits(
                         source, specs, file_name=name,
                     )
-                    if _valid_single_file(name, result.text):
+                    if _valid_single_file(name, result.text, metric=metric):
                         code = result.text
                         reason = "repaired"
                 else:
@@ -2377,7 +2396,7 @@ def _repair_large_file_for_symbols(
         _sliced = _symbol_slice_repair(
             name, source, _symbol_names(symbols), llm=llm, pm=pm,
         )
-        if _sliced and _valid_single_file(name, _sliced):
+        if _sliced and _valid_single_file(name, _sliced, metric=metric):
             code = _sliced
             reason = "repaired_by_symbol_slices"
             logger.warning(
@@ -2397,6 +2416,7 @@ def _repair_one_file_for_symbols(
     llm: LLMClient,
     pm: PromptManager,
     force_rewrite: bool = False,
+    metric: str = "",
 ) -> str | None:
     """Ask for one complete file that satisfies the declared contract.
 
@@ -2440,7 +2460,7 @@ def _repair_one_file_for_symbols(
         # P-236 (D-5): a large file gets @@INSERT definitions, not a rewrite.
         return _repair_large_file_for_symbols(
             name, files, symbols, contract_block,
-            stage_dir=stage_dir, llm=llm, pm=pm,
+            stage_dir=stage_dir, llm=llm, pm=pm, metric=metric,
         )
     if not force_rewrite:
         # P-286 / D-286-4: do not repeat a protocol that just failed for this
@@ -2475,7 +2495,7 @@ def _repair_one_file_for_symbols(
                 )
                 return _repair_large_file_for_symbols(
                     name, files, symbols, contract_block,
-                    stage_dir=stage_dir, llm=llm, pm=pm,
+                    stage_dir=stage_dir, llm=llm, pm=pm, metric=metric,
                 )
         if _selection.get("action") == "abort":
             logger.error(
@@ -2506,7 +2526,7 @@ def _repair_one_file_for_symbols(
         # single block, which the extractor renames to main.py) is read back
         # as the file we asked about instead of being discarded.
         rescued = _extract_named_block(resp.content, name)
-        if rescued is not None and _valid_single_file(name, rescued):
+        if rescued is not None and _valid_single_file(name, rescued, metric=metric):
             code = rescued
     try:
         _record_repair_trace(
@@ -2593,6 +2613,7 @@ def _ensure_symbol_contract(
                 "signature" in item or "call " in item
                 for item in violations[name]
             ),
+            metric=metric,
         )
         if code is not None:
             repaired[name] = code
@@ -2604,7 +2625,9 @@ def _ensure_symbol_contract(
     for name, code in repaired.items():
         if file_contract_violations(blueprint, name, code):
             continue
-        if name == "main.py" and _entrypoint_issues(code):
+        if name == "main.py" and _entrypoint_issues(
+            code, metric=metric or None,
+        ):
             continue
         accepted[name] = code
 
@@ -4548,6 +4571,7 @@ def _execute_code_generation_impl(
                 )
                 repaired = _extract_mergeable_repair_files(
                     repair_resp.content, set(files), repair_resp,
+                    metric=metric,
                 )
                 _repair_truncated = _repair_reply_is_truncated(repair_resp)
                 _record_repair_trace(
@@ -4841,6 +4865,7 @@ def _execute_code_generation_impl(
                         )
                         fixed_files = _extract_mergeable_repair_files(
                             fix_resp.content, set(files), fix_resp,
+                            metric=metric,
                         )
                         if fixed_files:
                             files = _merge_repair_files(files, fixed_files)
@@ -5155,6 +5180,7 @@ def _execute_code_generation_impl(
                         files=files,
                         blueprint=load_blueprint(stage_dir) or {},
                         truncated=_abl_truncated,
+                        metric=metric,
                     )
                     if repaired_files:
                         files = _merge_repair_files(files, repaired_files)
@@ -5865,12 +5891,13 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
     _main_code = _mem_main
     if _disk_main and (
         not _mem_main
-        or len(_entrypoint_issues(_disk_main)) <= len(_entrypoint_issues(_mem_main))
+        or len(_entrypoint_issues(_disk_main, metric=metric or None))
+        <= len(_entrypoint_issues(_mem_main, metric=metric or None))
     ):
         _main_code = _disk_main
         if _disk_main != _mem_main:
             logger.info("Stage 10: entrypoint gate uses experiment/main.py from disk")
-    _entry_issues = _entrypoint_issues(_main_code)
+    _entry_issues = _entrypoint_issues(_main_code, metric=metric or None)
     _restored_entry = False
     if _entry_issues:
         # P-342: one last chance — restore the last contract-complete entrypoint
@@ -5888,7 +5915,7 @@ Multi-file experiment project with {len(files)} file(s): {file_list}
                 _main_code = (exp_dir / "main.py").read_text(encoding="utf-8")
             except OSError:
                 pass
-            _entry_issues = _entrypoint_issues(_main_code)
+            _entry_issues = _entrypoint_issues(_main_code, metric=metric or None)
             _record_repair_trace(
                 stage_dir, phase="entrypoint_restored", file="main.py",
                 reason=_restore_reason,

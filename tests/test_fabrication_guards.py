@@ -239,7 +239,7 @@ class TestStage12HardGuards:
         """P-247 W2: zero with a zero baseline is a real result, not a failure."""
         cfg = _make_config()
         cfg.experiment.metric_direction = "minimize"
-        project = stage_dir / "runs" / "sandbox" / "_project"
+        project = stage_dir / "runs" / "sandbox" / "_project_1"
         project.mkdir(parents=True)
         (project / "results.json").write_text(
             json.dumps({"baseline": 0.0, "n_eval": 3}), encoding="utf-8",

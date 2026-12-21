@@ -20,6 +20,9 @@ from researchclaw.prompts import PromptManager
 WRONG_METRIC_MAIN = '''def run() -> None:
     print("METRIC_DEF: condition monitor seed")
     print("condition: 0.5")
+    print('METRICS_JSON: {"metric": "primary_metric", "value": 0.5, '
+          '"n_eval": 1, "per_condition": {"main": 0.5}, '
+          '"source": "measured", "aggregation": "mean"}')
 
 
 if __name__ == "__main__":
@@ -29,6 +32,9 @@ if __name__ == "__main__":
 FIXED_METRIC_MAIN = '''def run() -> None:
     print("METRIC_DEF: primary_metric | direction=higher | desc=check")
     print("primary_metric: 0.5")
+    print('METRICS_JSON: {"metric": "primary_metric", "value": 0.5, '
+          '"n_eval": 1, "per_condition": {"main": 0.5}, '
+          '"source": "measured", "aggregation": "mean"}')
 
 
 if __name__ == "__main__":
