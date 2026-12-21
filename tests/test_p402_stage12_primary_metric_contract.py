@@ -426,9 +426,52 @@ def test_complete_canonical_main_passes_metric_output_checks() -> None:
             "if __name__ == '__main__':\n"
             "    run()\n"
         ),
+        (
+            "NAME = 'accuracy'\n"
+            "\n\n"
+            "def run() -> None:\n"
+            "    print('METRIC_DEF: accuracy | direction=higher')\n"
+            "    value = 0.5\n"
+            "    print('{}: {:.4f}'.format(NAME, value))\n"
+            "    print('METRICS_JSON: {}'.format('{\"metric\": \"accuracy\"}'))\n"
+            "\n\n"
+            "if __name__ == '__main__':\n"
+            "    run()\n"
+        ),
     ],
 )
 def test_entrypoint_metric_output_variants_pass(code: str) -> None:
+    assert entrypoint_issue_details(code, metric="accuracy") == []
+
+
+def test_entrypoint_metric_lines_written_to_file_are_rejected() -> None:
+    code = (
+        "def run() -> None:\n"
+        "    print('METRIC_DEF: accuracy | direction=higher')\n"
+        "    with open('results.txt', 'w', encoding='utf-8') as fh:\n"
+        "        fh.write('accuracy: 0.5\\n')\n"
+        "        fh.write('METRICS_JSON: {\"metric\": \"accuracy\"}\\n')\n"
+        "\n\n"
+        "if __name__ == '__main__':\n"
+        "    run()\n"
+    )
+    assert {
+        issue.code for issue in metric_output_issues(code, "accuracy")
+    } == {ENTRYPOINT_METRIC_VALUE_MISSING, ENTRYPOINT_METRICS_JSON_MISSING}
+
+
+def test_entrypoint_metric_lines_written_to_stdout_are_accepted() -> None:
+    code = (
+        "import sys\n"
+        "\n\n"
+        "def run() -> None:\n"
+        "    print('METRIC_DEF: accuracy | direction=higher')\n"
+        "    sys.stdout.write('accuracy: 0.5\\n')\n"
+        "    sys.stdout.write('METRICS_JSON: {\"metric\": \"accuracy\"}\\n')\n"
+        "\n\n"
+        "if __name__ == '__main__':\n"
+        "    run()\n"
+    )
     assert entrypoint_issue_details(code, metric="accuracy") == []
 
 
@@ -479,6 +522,20 @@ def test_synthesize_entrypoint_with_metric_passes_gate() -> None:
     assert "METRICS_JSON:" in code
     assert entrypoint_issue_details(code, metric="accuracy") == []
     compile(code, "main.py", "exec")
+
+
+def test_synthesized_driver_does_not_fabricate_contract_fields() -> None:
+    from researchclaw.pipeline.entrypoint_contract import synthesize_entrypoint
+
+    code = synthesize_entrypoint(
+        {"models.py": "def main():\n    return {'accuracy': 0.5}\n"},
+        "accuracy",
+    )
+    assert code is not None
+    assert '"n_eval"' not in code
+    assert '"per_condition"' not in code
+    assert '"aggregation"' not in code
+    assert '"source": "synthesized_driver"' in code
 
 
 def test_checkpoint_save_with_metric_rejects_legacy_main(tmp_path: Path) -> None:

@@ -139,6 +139,53 @@ def _string_constants(tree: ast.AST) -> dict[str, str]:
     return constants
 
 
+_FORMAT_FIELD_RE = re.compile(r"\{\{|\}\}|\{([^{}]*)\}")
+
+
+def _format_call_text(
+    node: ast.Call, constants: dict[str, str],
+) -> str | None:
+    """Render ``template.format(...)`` with static argument literals.
+
+    P-402 review: ``"{}: {}".format(name, value)`` carries the metric name in
+    a positional argument, so concatenating receiver + args loses the
+    ``<metric>:`` adjacency.  Substituting each format field with its
+    argument's literal text keeps that adjacency when the name is static.
+    Returns ``None`` when the receiver has no static template.
+    """
+    if not isinstance(node.func, ast.Attribute) or node.func.attr != "format":
+        return None
+    template = "".join(_expr_literals(node.func.value, constants))
+    if not template:
+        return None
+    positional = ["".join(_expr_literals(arg, constants)) for arg in node.args]
+    keywords = {
+        kw.arg: "".join(_expr_literals(kw.value, constants))
+        for kw in node.keywords
+        if kw.arg is not None
+    }
+    auto_index = [0]
+
+    def _field(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token == "{{":
+            return "{"
+        if token == "}}":
+            return "}"
+        spec = match.group(1) or ""
+        field_name = re.split(r"[!:]", spec, maxsplit=1)[0]
+        if field_name == "":
+            index = auto_index[0]
+            auto_index[0] += 1
+        elif field_name.isdigit():
+            index = int(field_name)
+        else:
+            return keywords.get(field_name, "")
+        return positional[index] if 0 <= index < len(positional) else ""
+
+    return _FORMAT_FIELD_RE.sub(_field, template)
+
+
 def _expr_literals(node: ast.AST, constants: dict[str, str]) -> list[str]:
     """Ordered string fragments an output call can emit."""
     if isinstance(node, ast.Constant):
@@ -165,6 +212,9 @@ def _expr_literals(node: ast.AST, constants: dict[str, str]) -> list[str]:
             + _expr_literals(node.orelse, constants)
         )
     if isinstance(node, ast.Call):
+        formatted = _format_call_text(node, constants)
+        if formatted is not None:
+            return [formatted] if formatted else []
         parts = []
         if isinstance(node.func, ast.Attribute):
             parts.extend(_expr_literals(node.func.value, constants))
@@ -189,8 +239,23 @@ def _expr_literals(node: ast.AST, constants: dict[str, str]) -> list[str]:
     return []
 
 
+def _is_stdout_write(func: ast.AST) -> bool:
+    """True only for ``sys.stdout.write`` / ``sys.stderr.write`` calls.
+
+    P-402 review: any ``.write(...)`` receiver (a file handle, a builder) does
+    not reach stdout, so counting its literals let a script satisfy the
+    Stage-10 gate while Stage 12's stdout parser saw nothing.
+    """
+    if not (isinstance(func, ast.Attribute) and func.attr == "write"):
+        return False
+    receiver = func.value
+    if isinstance(receiver, ast.Attribute) and receiver.attr in ("stdout", "stderr"):
+        return isinstance(receiver.value, ast.Name) and receiver.value.id == "sys"
+    return isinstance(receiver, ast.Name) and receiver.id in ("stdout", "stderr")
+
+
 def _output_call_texts(code: str) -> list[str]:
-    """Text each ``print`` / ``write`` call can emit (static literals only)."""
+    """Text each ``print`` / stdout ``write`` call can emit (static literals only)."""
     try:
         tree = ast.parse(code)
     except SyntaxError:
@@ -202,9 +267,7 @@ def _output_call_texts(code: str) -> list[str]:
             continue
         func = node.func
         is_print = isinstance(func, ast.Name) and func.id == "print"
-        is_write = (
-            isinstance(func, ast.Attribute) and func.attr == "write"
-        ) or (isinstance(func, ast.Name) and func.id == "write")
+        is_write = _is_stdout_write(func)
         if not (is_print or is_write):
             continue
         fragments: list[str] = []
@@ -617,13 +680,14 @@ def main() -> None:
     except (TypeError, ValueError):
         _numeric = float("nan")
     print(f"%(metric)s: {_numeric:.6f}")
+    # P-402 review: the fallback driver measures one scalar from a single
+    # call; it has no evaluation-record count or per-condition breakdown, so
+    # it must not invent ``n_eval`` / ``per_condition`` that Stage 12 would
+    # record as contract evidence.
     print("METRICS_JSON: " + _json.dumps({
         "metric": METRIC,
         "value": _numeric,
-        "n_eval": 1,
-        "per_condition": {METRIC: _numeric},
-        "source": "measured",
-        "aggregation": "mean",
+        "source": "synthesized_driver",
     }))
 
 
