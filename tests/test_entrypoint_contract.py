@@ -23,6 +23,12 @@ from researchclaw.pipeline.stage_impls._code_generation import (
 )
 from researchclaw.prompts import PromptManager
 
+METRICS_JSON_LINE = (
+    "    print('METRICS_JSON: {\"metric\": \"accuracy\", \"value\": 0.5, "
+    "\"n_eval\": 1, \"per_condition\": {\"main\": 0.5}, "
+    "\"source\": \"measured\", \"aggregation\": \"mean\"}')\n"
+)
+
 RUNNABLE_MAIN = (
     "import numpy as np\n"
     "\n"
@@ -31,7 +37,8 @@ RUNNABLE_MAIN = (
     "    score = float(np.mean([1.0, 2.0]))\n"
     "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
     "    print(f'accuracy: {score:.6f}')\n"
-    "\n"
+    + METRICS_JSON_LINE
+    + "\n"
     "\n"
     "if __name__ == '__main__':\n"
     "    run()\n"
@@ -42,6 +49,15 @@ NO_GUARD_MAIN = (
     "\n"
     "def run() -> None:\n"
     "    print(np.mean([1.0, 2.0]))\n"
+)
+
+NO_GUARD_CANONICAL_MAIN = (
+    "import numpy as np\n"
+    "\n"
+    "def run() -> None:\n"
+    "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
+    "    print('accuracy: 1.500000')\n"
+    + METRICS_JSON_LINE
 )
 
 SILENT_MAIN = (
@@ -55,7 +71,8 @@ SILENT_MAIN = (
     "        pass\n"
     "    print('METRIC_DEF: accuracy | direction=higher | desc=score')\n"
     "    print(f'accuracy: {score:.6f}')\n"
-    "\n"
+    + METRICS_JSON_LINE
+    + "\n"
     "\n"
     "if __name__ == '__main__':\n"
     "    run()\n"
@@ -204,7 +221,7 @@ class TestEnsureEntrypoint:
 
     def test_patches_missing_guard_without_llm(self, tmp_path: Path) -> None:
         llm = _FakeLLM([_fenced(RUNNABLE_MAIN)])
-        files = {"main.py": NO_GUARD_MAIN}
+        files = {"main.py": NO_GUARD_CANONICAL_MAIN}
         out = _ensure_entrypoint(
             files,
             llm=llm,
@@ -372,6 +389,9 @@ class TestEntrypointSymbolAware:
             "def main() -> None:\n"
             "    print('METRIC_DEF: accuracy | direction=higher')\n"
             "    print(f'accuracy: {ExperimentRunner().run():.6f}')\n"
+            "    print('METRICS_JSON: {\"metric\": \"accuracy\", \"value\": 0.5, "
+            "\"n_eval\": 1, \"per_condition\": {\"main\": 0.5}, "
+            "\"source\": \"measured\", \"aggregation\": \"mean\"}')\n"
             "\n"
             "\n"
             "if __name__ == '__main__':\n"
@@ -507,7 +527,7 @@ class TestEntrypointWithBrokenSibling:
     def test_preexisting_broken_module_does_not_block(self, tmp_path: Path) -> None:
         llm = _FakeLLM([_fenced(RUNNABLE_MAIN)])
         files = {
-            "main.py": "def run():\n    return 1\n",
+            "main.py": NO_GUARD_CANONICAL_MAIN,
             "data.py": "def broken(:\n",
         }
         out = _ensure_entrypoint(

@@ -391,6 +391,9 @@ def main():
         json.dump(results, handle)
     print("METRIC_DEF: f1")
     print("f1: 0.000000")
+    print('METRICS_JSON: {"metric": "f1", "value": 0.0, "n_eval": 1, '
+          '"per_condition": {"proposed": 0.0}, "source": "measured", '
+          '"aggregation": "mean"}')
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ def save(
     is persisted; when present, declared ``main.py`` symbols are required too.
     """
     text = str(code or "")
-    if not text.strip() or entrypoint_issues(text):
+    if not text.strip() or entrypoint_issues(text, metric=metric or None):
         return None
     if blueprint is not None and missing_symbols(blueprint, "main.py", text):
         return None
@@ -134,7 +134,7 @@ def load(
         return None
     if _digest(text) != str(raw.get("sha256") or ""):
         return None
-    if entrypoint_issues(text):
+    if entrypoint_issues(text, metric=metric or None):
         return None
     if blueprint is not None and missing_symbols(blueprint, "main.py", text):
         return None

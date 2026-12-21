@@ -19,7 +19,11 @@ import re
 from dataclasses import dataclass
 from typing import Mapping
 
+from researchclaw.pipeline.metric_contract import normalize_metric
 from researchclaw.pipeline.metric_scan import scan_source as _scan_metric_source
+
+ENTRYPOINT_METRIC_VALUE_MISSING = "entrypoint_metric_value_missing"
+ENTRYPOINT_METRICS_JSON_MISSING = "entrypoint_metrics_json_missing"
 
 # A main.py rarely needs more than a few thousand tokens; 32768 leaves room
 # for models that emit long preamble before the code block.
@@ -107,11 +111,168 @@ class EntrypointIssue:
     detail: str
 
 
-def entrypoint_issue_details(main_code: str) -> list[EntrypointIssue]:
+def _string_constants(tree: ast.AST) -> dict[str, str]:
+    """Simple module/local string assignments that resolve f-string names."""
+    constants: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for node in ast.walk(tree):
+        targets: list[ast.Name] = []
+        value: ast.AST | None = None
+        if isinstance(node, ast.Assign):
+            targets = [t for t in node.targets if isinstance(t, ast.Name)]
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets = [node.target]
+            value = node.value
+        if not targets or not isinstance(value, ast.Constant):
+            continue
+        if not isinstance(value.value, str):
+            continue
+        for target in targets:
+            previous = constants.get(target.id)
+            if previous is not None and previous != value.value:
+                ambiguous.add(target.id)
+            else:
+                constants[target.id] = value.value
+    for name in ambiguous:
+        constants.pop(name, None)
+    return constants
+
+
+def _expr_literals(node: ast.AST, constants: dict[str, str]) -> list[str]:
+    """Ordered string fragments an output call can emit."""
+    if isinstance(node, ast.Constant):
+        return [node.value] if isinstance(node.value, str) else []
+    if isinstance(node, ast.Name):
+        resolved = constants.get(node.id)
+        return [resolved] if resolved is not None else []
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            if isinstance(value, ast.FormattedValue):
+                parts.extend(_expr_literals(value.value, constants))
+            else:
+                parts.extend(_expr_literals(value, constants))
+        return parts
+    if isinstance(node, ast.BinOp):
+        return (
+            _expr_literals(node.left, constants)
+            + _expr_literals(node.right, constants)
+        )
+    if isinstance(node, ast.IfExp):
+        return (
+            _expr_literals(node.body, constants)
+            + _expr_literals(node.orelse, constants)
+        )
+    if isinstance(node, ast.Call):
+        parts = []
+        if isinstance(node.func, ast.Attribute):
+            parts.extend(_expr_literals(node.func.value, constants))
+        for arg in node.args:
+            parts.extend(_expr_literals(arg, constants))
+        for keyword in node.keywords:
+            parts.extend(_expr_literals(keyword.value, constants))
+        return parts
+    if isinstance(node, ast.Dict):
+        parts = []
+        for key in node.keys:
+            if key is not None:
+                parts.extend(_expr_literals(key, constants))
+        for value in node.values:
+            parts.extend(_expr_literals(value, constants))
+        return parts
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        parts = []
+        for element in node.elts:
+            parts.extend(_expr_literals(element, constants))
+        return parts
+    return []
+
+
+def _output_call_texts(code: str) -> list[str]:
+    """Text each ``print`` / ``write`` call can emit (static literals only)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    constants = _string_constants(tree)
+    texts: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_print = isinstance(func, ast.Name) and func.id == "print"
+        is_write = (
+            isinstance(func, ast.Attribute) and func.attr == "write"
+        ) or (isinstance(func, ast.Name) and func.id == "write")
+        if not (is_print or is_write):
+            continue
+        fragments: list[str] = []
+        for arg in node.args:
+            fragments.extend(_expr_literals(arg, constants))
+        if fragments:
+            texts.append("".join(fragments))
+    return texts
+
+
+def metric_output_issues(
+    main_code: str, metric: str,
+) -> list[EntrypointIssue]:
+    """P-402: require the declared primary-metric value line and METRICS_JSON.
+
+    The prompt asks every entrypoint to print the canonical
+    ``<metric>: <float>`` line and a ``METRICS_JSON:`` line.  Previously only
+    the ``METRIC_DEF`` marker was enforced, so a script that printed per-
+    condition names could pass Stage 10 and fail at Stage 12 with
+    ``metric_missing``.  Literal, f-string, ``.format`` and name-assignment
+    variants are accepted; comparisons use ``normalize_metric``.
+    """
+    name = str(metric or "").strip()
+    code = str(main_code or "")
+    if not name or not code.strip():
+        return []
+    try:
+        ast.parse(code)
+    except SyntaxError:
+        return []
+    outputs = _output_call_texts(code)
+    normalized_metric = normalize_metric(name)
+    value_re = re.compile(
+        r"(?<![0-9a-z_])" + re.escape(normalized_metric) + r"\s*:"
+    )
+    has_value = False
+    has_json = False
+    for text in outputs:
+        collapsed = re.sub(r"\s*:\s*", ":", text)
+        normalized = normalize_metric(collapsed)
+        if value_re.search(normalized):
+            has_value = True
+        if "METRICS_JSON:" in collapsed:
+            has_json = True
+    issues: list[EntrypointIssue] = []
+    if not has_value:
+        issues.append(EntrypointIssue(
+            ENTRYPOINT_METRIC_VALUE_MISSING,
+            f"main.py never prints the primary metric value line for {name!r}",
+        ))
+    if not has_json:
+        issues.append(EntrypointIssue(
+            ENTRYPOINT_METRICS_JSON_MISSING,
+            "main.py never prints a METRICS_JSON: line",
+        ))
+    return issues
+
+
+def entrypoint_issue_details(
+    main_code: str, *, metric: str | None = None,
+) -> list[EntrypointIssue]:
     """Structured form of :func:`entrypoint_issues` (B-38 M1).
 
     The detail strings are unchanged; the new module maps them to stable codes
     so the unified preflight and this helper cannot drift apart.
+
+    P-402: when *metric* is supplied, also enforce the primary-metric value
+    line and ``METRICS_JSON:`` output lines.
     """
     code = str(main_code or "")
     if not code.strip():
@@ -147,17 +308,22 @@ def entrypoint_issue_details(main_code: str) -> list[EntrypointIssue]:
             "fallback with an explicit fallback value and a `WARN:` line on "
             "stderr; silent handlers are rejected.",
         ))
+    if metric is not None:
+        issues.extend(metric_output_issues(code, metric))
     return issues
 
 
-def entrypoint_issues(main_code: str) -> list[str]:
+def entrypoint_issues(main_code: str, *, metric: str | None = None) -> list[str]:
     """Reasons why ``main.py`` cannot serve as an experiment entrypoint.
 
     Empty list means the file satisfies the contract:
     it parses, has a ``__main__`` guard, prints ``METRIC_DEF``, and has no
-    hard silent-failure handler (P-263).
+    hard silent-failure handler (P-263).  When *metric* is supplied, the
+    primary-metric value line and ``METRICS_JSON:`` output are also required.
     """
-    return [issue.detail for issue in entrypoint_issue_details(main_code)]
+    return [
+        issue.detail for issue in entrypoint_issue_details(main_code, metric=metric)
+    ]
 
 
 _ENTRYPOINT_MARKER_RE = re.compile(
@@ -393,8 +559,15 @@ def build_entrypoint_prompt(
         "9. After the final metric line, print exactly one machine-readable "
         "`METRICS_JSON:` line with compact JSON: "
         '{\"metric\": <name>, \"value\": <float>, \"n_eval\": <int>, '
-        '\"per_condition\": {<name>: <float>}, \"source\": \"measured\"}. '
-        "The value MUST be measured; never print a fallback zero.",
+        '\"per_condition\": {<name>: <float>}, \"source\": \"measured\", '
+        '\"aggregation\": \"mean\"}. '
+        "Compute value as the macro mean of per-condition means over the "
+        "plan's declared conditions; per_condition must contain those condition "
+        "names; n_eval is the total number of underlying evaluation records. "
+        "The value MUST be measured; never print a fallback zero. Both the "
+        f"`{metric}: <float>` line and the `METRICS_JSON:` line are required; "
+        "omitting either is rejected by the entrypoint gate and returned for "
+        "repair.",
         "10. If a module defines monitor hooks (`fit_calibration`/`score` or "
         "`evaluate_monitor`), call it using the dict returned by that "
         "module's `build_monitor_inputs(dataset, config)` when the helper "
@@ -423,6 +596,7 @@ The model did not produce a runnable main.py, so this thin driver imports
 """
 from __future__ import annotations
 
+import json as _json
 import %(module)s as _impl
 
 METRIC = %(metric_repr)s
@@ -439,9 +613,18 @@ def main() -> None:
     if isinstance(value, dict):
         value = value.get(METRIC, next(iter(value.values()), float("nan")))
     try:
-        print(f"{METRIC}: {float(value):.6f}")
+        _numeric = float(value)
     except (TypeError, ValueError):
-        print(METRIC + ": nan")
+        _numeric = float("nan")
+    print(f"%(metric)s: {_numeric:.6f}")
+    print("METRICS_JSON: " + _json.dumps({
+        "metric": METRIC,
+        "value": _numeric,
+        "n_eval": 1,
+        "per_condition": {METRIC: _numeric},
+        "source": "measured",
+        "aggregation": "mean",
+    }))
 
 
 if __name__ == "__main__":
@@ -480,7 +663,7 @@ def synthesize_entrypoint(
     zero-argument callables are eligible (``train_model(config, dataset)`` is
     skipped rather than called with guessed arguments).
     """
-    if last_good and not entrypoint_issues(last_good):
+    if last_good and not entrypoint_issues(last_good, metric=metric or None):
         return last_good
     candidates: list[tuple[int, str, str]] = []
     for name, code in files.items():

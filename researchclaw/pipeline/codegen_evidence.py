@@ -1255,6 +1255,14 @@ def file_generation_contract_block(
             "existing zero-argument entry).",
             "- Print exactly one line starting with `METRIC_DEF:` and the "
             f"metric name `{metric_name}`.",
+            f"- Print the primary metric value line `{metric_name}: <float>` "
+            "so Stage 12 can parse the scalar.",
+            "- Print exactly one `METRICS_JSON:` line with compact JSON: "
+            "metric, value, n_eval, per_condition, source, aggregation. "
+            "value is the macro mean of per-condition means over the plan's "
+            "declared conditions; per_condition uses the plan condition "
+            "names; n_eval is the total number of underlying evaluation "
+            "records; aggregation is \"mean\".",
             "- Import project modules explicitly; never re-implement their "
             "functions.",
         ])
@@ -1384,7 +1392,7 @@ def entrypoint_contract_issues(code: str, metric: str = "") -> list[str]:
     here).  The metric comparison is exact after ``normalize_metric`` — never a
     fuzzy match (P-328 semantics).
     """
-    issues = list(entrypoint_issues(code))
+    issues = list(entrypoint_issues(code, metric=metric or None))
     if not metric:
         return issues
     actual = entrypoint_metric_name(code)

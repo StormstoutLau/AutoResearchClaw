@@ -37,7 +37,11 @@ from researchclaw.pipeline.codegen_evidence import (
     normalize_metric,
     signature_mismatches,
 )
-from researchclaw.pipeline.entrypoint_contract import entrypoint_issue_details
+from researchclaw.pipeline.entrypoint_contract import (
+    ENTRYPOINT_METRIC_VALUE_MISSING,
+    ENTRYPOINT_METRICS_JSON_MISSING,
+    entrypoint_issue_details,
+)
 from researchclaw.utils.paths import safe_join
 
 PREFLIGHT_NAME = "preflight.json"
@@ -68,6 +72,8 @@ CODES = frozenset({
     ENTRYPOINT_METRIC_MISSING,
     ENTRYPOINT_METRIC_UNPARSEABLE,
     ENTRYPOINT_METRIC_MISMATCH,
+    ENTRYPOINT_METRIC_VALUE_MISSING,
+    ENTRYPOINT_METRICS_JSON_MISSING,
     ENTRYPOINT_SILENT_HANDLER,
     DECLARED_FILE_MISSING,
     SYMBOL_MISSING,
@@ -153,7 +159,7 @@ def _entrypoint_issues(
         return [PreflightIssue(ENTRYPOINT_MISSING, "main.py is empty or missing", "main.py")]
     code = str(files.get(main_name) or "")
     issues: list[PreflightIssue] = []
-    for item in entrypoint_issue_details(code):
+    for item in entrypoint_issue_details(code, metric=metric):
         # A syntax error is reported once by the per-file loop; skip the
         # duplicate that the shared entrypoint helper would add.
         if item.code == SYNTAX_ERROR:

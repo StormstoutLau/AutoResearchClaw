@@ -27,6 +27,9 @@ def run() -> None:
     print("METRIC_DEF: accuracy | direction=higher | desc=check")
     score = evaluate.run_evaluation(cfg={"seed": 0})
     print(f"accuracy: {score:.6f}")
+    print('METRICS_JSON: {"metric": "accuracy", "value": 0.5, "n_eval": 1, '
+          '"per_condition": {"main": 0.5}, "source": "measured", '
+          '"aggregation": "mean"}')
 
 
 if __name__ == "__main__":
@@ -40,6 +43,9 @@ def run() -> None:
     print("METRIC_DEF: accuracy | direction=higher | desc=check")
     score = evaluate.run_evaluation(config={"seed": 0})
     print(f"accuracy: {score:.6f}")
+    print('METRICS_JSON: {"metric": "accuracy", "value": 0.5, "n_eval": 1, '
+          '"per_condition": {"main": 0.5}, "source": "measured", '
+          '"aggregation": "mean"}')
 
 
 if __name__ == "__main__":

@@ -221,6 +221,9 @@ def _agent(tmp_path: Path, llm, **overrides) -> CodeAgent:
 MAIN_OK = '''def main() -> None:
     print("METRIC_DEF: auroc | direction=higher")
     print("auroc: 0.7")
+    print('METRICS_JSON: {"metric": "auroc", "value": 0.7, "n_eval": 1, '
+          '"per_condition": {"main": 0.7}, "source": "measured", '
+          '"aggregation": "mean"}')
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ from researchclaw.pipeline.metric_contract import (
     load_metric_expectation,
     metric_values,
     metric_values_tagged,
+    normalize_metric,
     resolve_contract_direction,
     resolve_contract_metric,
     select_layer,
@@ -560,6 +561,61 @@ def _metrics_json_payload(stdout: str) -> dict[str, Any] | None:
     return None
 
 
+def _write_metric_declaration(
+    stage_dir: Path,
+    *,
+    metric: str,
+    direction: str,
+    source: str,
+    aggregation: str | None,
+) -> None:
+    """P-402: persist Stage 12's declaration after the contract passes."""
+    payload: dict[str, Any] = {
+        "stage": "12",
+        "metric": metric,
+        "direction": direction,
+        "source": source,
+    }
+    if aggregation:
+        payload["aggregation"] = aggregation
+    try:
+        (stage_dir / "metric_declaration.json").write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        logger.warning(
+            "Stage 12: could not write metric_declaration.json (%s)", exc,
+        )
+
+
+def _resolve_sandbox_project_dir(sandbox: Any, runs_dir: Path) -> Path | None:
+    """P-402: locate this call's sandbox project dir without guessing.
+
+    Prefer the exact directory exposed by the sandbox backend.  Fall back to a
+    unique ``_project_*`` directory only when no interface attribute exists;
+    multiple directories must never be guessed.
+    """
+    project = getattr(sandbox, "last_project_dir", None)
+    if isinstance(project, (str, Path)) and str(project).strip():
+        return Path(project)
+    sandbox_root = Path(runs_dir) / "sandbox"
+    if not sandbox_root.is_dir():
+        return None
+    matches = sorted(
+        p for p in sandbox_root.glob("_project_*") if p.is_dir()
+    )
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        logger.warning(
+            "Stage 12: multiple sandbox project dirs found (%d); refusing to "
+            "guess structured results path",
+            len(matches),
+        )
+    return None
+
+
 def degenerate_metric_reason(
     *,
     stdout: str,
@@ -845,18 +901,19 @@ def _execute_experiment_run(
                 timeout_sec=config.experiment.time_budget_sec,
                 run_id=runs_dir.name,
             )
-        # Try to read structured results.json from sandbox working dir
+        # Try to read structured results.json from this call's sandbox project dir.
         structured_results: dict[str, Any] | None = None
-        sandbox_project = runs_dir / "sandbox" / "_project"
-        results_json_path = sandbox_project / "results.json"
-        if results_json_path.exists():
+        sandbox_project = _resolve_sandbox_project_dir(sandbox, runs_dir)
+        results_json_path = (
+            sandbox_project / "results.json" if sandbox_project else None
+        )
+        if results_json_path is not None and results_json_path.exists():
             try:
-                structured_results = json.loads(
-                    results_json_path.read_text(encoding="utf-8")
-                )
-                # Copy results.json to runs dir for easy access
+                raw_results_json = results_json_path.read_text(encoding="utf-8")
+                structured_results = json.loads(raw_results_json)
+                # Keep the structured file (including nested ``conditions``).
                 (runs_dir / "results.json").write_text(
-                    results_json_path.read_text(encoding="utf-8"),
+                    raw_results_json,
                     encoding="utf-8",
                 )
             except (json.JSONDecodeError, OSError):
@@ -866,6 +923,11 @@ def _execute_experiment_run(
         effective_metrics = result.metrics
         if not effective_metrics and result.stdout:
             effective_metrics = _parse_metrics_from_stdout(result.stdout)
+        if structured_results is None and effective_metrics:
+            logger.warning(
+                "Stage 12: structured results.json not found; falling back to "
+                "stdout_parsed metrics",
+            )
         # P-256 (R-253d): keep a second, independent parse for recomputation.
         stdout_metrics = (
             _parse_metrics_from_stdout(result.stdout) if result.stdout else {}
@@ -1147,6 +1209,15 @@ def _execute_experiment_run(
             )
 
         _expectation = load_metric_expectation(run_dir)
+        _metrics_json = _metrics_json_payload(result.stdout or "")
+        _payload_aggregation = None
+        if isinstance(structured_results, dict):
+            _structured_aggregation = structured_results.get("aggregation")
+            if (
+                isinstance(_structured_aggregation, str)
+                and _structured_aggregation.strip()
+            ):
+                _payload_aggregation = _structured_aggregation.strip().lower()
         _contract_n_eval = _payload_number(structured_results, "n_eval", "n_seeds")
         _contract_baseline = _payload_number(
             structured_results, "baseline", "baseline_metric",
@@ -1165,6 +1236,9 @@ def _execute_experiment_run(
                     _per_condition = structured_results[_key]
                     break
         _effective = effective_metrics or {}
+        _metrics_json_exact = False
+        _direction = ""
+        _direction_source = ""
         # P-348 (U-1..U-3): the config key used to be the only source, so a
         # blueprint-declared name never matched the short result keys and the
         # default placeholder failed as ``metric_missing``.  Resolve through
@@ -1197,6 +1271,54 @@ def _execute_experiment_run(
             _contract_metrics = {}
             _metric_key = ""
         else:
+            if isinstance(_metrics_json, dict):
+                _payload_metric = str(_metrics_json.get("metric", "") or "").strip()
+                _payload_value = _metrics_json.get("value")
+                if _payload_metric and (
+                    normalize_metric(_payload_metric)
+                    == normalize_metric(_resolution.key)
+                ):
+                    if (
+                        isinstance(_payload_value, (int, float))
+                        and not isinstance(_payload_value, bool)
+                        and math.isfinite(float(_payload_value))
+                    ):
+                        _effective = dict(_effective)
+                        _effective[_resolution.key] = float(_payload_value)
+                        _metrics_json_exact = True
+                        if _contract_n_eval is None:
+                            _contract_n_eval = _payload_number(
+                                _metrics_json, "n_eval",
+                            )
+                        if _per_condition is None:
+                            for _key in ("per_condition", "conditions"):
+                                if isinstance(_metrics_json.get(_key), dict):
+                                    _per_condition = _metrics_json[_key]
+                                    break
+                        if _payload_aggregation is None:
+                            _raw_aggregation = _metrics_json.get("aggregation")
+                            if (
+                                isinstance(_raw_aggregation, str)
+                                and _raw_aggregation.strip()
+                            ):
+                                _payload_aggregation = (
+                                    _raw_aggregation.strip().lower()
+                                )
+                            else:
+                                _payload_aggregation = "mean"
+                    else:
+                        logger.warning(
+                            "Stage 12: METRICS_JSON value %r is not a finite "
+                            "number; ignoring payload",
+                            _payload_value,
+                        )
+                elif _payload_metric:
+                    logger.warning(
+                        "Stage 12: METRICS_JSON metric %r does not match "
+                        "resolved metric %r; ignoring payload",
+                        _payload_metric,
+                        _resolution.key,
+                    )
             _tagged = metric_values_tagged(_effective, _resolution.candidates)
             _groups: dict[str, set[float]] = {}
             for _candidate, _layer_name, _value in _tagged:
@@ -1236,12 +1358,18 @@ def _execute_experiment_run(
                     if _selection.matched_key
                     else _effective
                 )
-                _direction, _ = resolve_contract_direction(run_dir, config)
+                _direction, _direction_source = resolve_contract_direction(
+                    run_dir, config,
+                )
                 _contract = _validate_metrics(
                     _contract_metrics,
                     metric_key=_metric_key,
                     direction=_direction,
-                    source="stdout_parsed" if effective_metrics else "unknown",
+                    source=(
+                        "stdout_parsed"
+                        if (effective_metrics or _metrics_json_exact)
+                        else "unknown"
+                    ),
                     n_eval=(
                         int(_contract_n_eval)
                         if _contract_n_eval is not None else None
@@ -1300,6 +1428,13 @@ def _execute_experiment_run(
             "layer": _selection.layer,
             "matched_candidate": _selection.matched_key,
             "placeholder_seen": _resolution.placeholder_seen,
+            "n_eval": (
+                int(_contract_n_eval) if _contract_n_eval is not None else None
+            ),
+            "per_condition_count": (
+                len(_per_condition) if isinstance(_per_condition, dict) else 0
+            ),
+            "aggregation": _payload_aggregation,
         })
         (stage_dir / "metric_contract.json").write_text(
             json.dumps(_contract_payload, indent=2), encoding="utf-8",
@@ -1337,6 +1472,14 @@ def _execute_experiment_run(
                 _contract_reason,
             )
         else:
+            if _direction and _direction_source != "config_fallback":
+                _write_metric_declaration(
+                    stage_dir,
+                    metric=_resolution.key,
+                    direction=_direction,
+                    source=_direction_source,
+                    aggregation=_payload_aggregation,
+                )
             _record_gate(
                 stage_dir, "metric_contract", "pass",
                 extra={

@@ -229,6 +229,8 @@ class DockerSandbox:
         self.workdir = workdir.resolve()
         self.workdir.mkdir(parents=True, exist_ok=True)
         self._run_counter = 0
+        # P-402: exact per-call project staging dir for Stage 12 structured reads.
+        self.last_project_dir: Path | None = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -268,6 +270,7 @@ class DockerSandbox:
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True, exist_ok=True)
+        self.last_project_dir = staging
 
         # Pre-copy syntax validation — fail fast before any I/O
         err = validate_entry_point(entry_point)

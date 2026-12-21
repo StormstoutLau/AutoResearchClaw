@@ -3552,7 +3552,7 @@ class CodeAgent:
                     system, user, max_tokens=ENTRYPOINT_RETRY_MAX_TOKENS,
                 )
             code = self._extract_single_file_code(resp.content, "main.py")
-            issues = entrypoint_issues(code)
+            issues = entrypoint_issues(code, metric=metric or None)
             if code.strip() and not issues:
                 from researchclaw.pipeline import entrypoint_checkpoint
 
@@ -3569,7 +3569,9 @@ class CodeAgent:
                 # failed it twice.  The deterministic driver is checked by the
                 # same entrypoint/symbol contract before it is accepted.
                 synthesized = synthesize_entrypoint(files, metric)
-                if synthesized and not entrypoint_issues(synthesized):
+                if synthesized and not entrypoint_issues(
+                    synthesized, metric=metric or None,
+                ):
                     if blueprint is None or not missing_symbols(
                         blueprint, "main.py", synthesized,
                     ):
@@ -4020,7 +4022,10 @@ class CodeAgent:
         old_main = before.get("main.py")
         if not new_main or not old_main:
             return after
-        if entrypoint_issues(new_main) and not entrypoint_issues(old_main):
+        _metric = getattr(self, "_metric", "") or None
+        if entrypoint_issues(new_main, metric=_metric) and not entrypoint_issues(
+            old_main, metric=_metric,
+        ):
             self._log_event(
                 "  Review edit rejected for main.py: entrypoint contract "
                 "regression"
@@ -4028,7 +4033,7 @@ class CodeAgent:
             protected = dict(after)
             protected["main.py"] = old_main
             return protected
-        if entrypoint_issues(new_main):
+        if entrypoint_issues(new_main, metric=_metric):
             # P-342: the old copy is already broken (e.g. an earlier exec-fix
             # merge replaced it).  Fall back to the last contract-complete
             # snapshot — validated with the same delta the old main would face
@@ -4039,7 +4044,7 @@ class CodeAgent:
             blueprint = load_blueprint(self._stage_dir)
             loaded = entrypoint_checkpoint.load(
                 self._stage_dir,
-                metric=self._metric,
+                metric=getattr(self, "_metric", ""),
                 blueprint=blueprint,
             )
             if loaded is not None:
@@ -5193,7 +5198,9 @@ class CodeAgent:
                     )
                     continue
             if name == "main.py":
-                issues = entrypoint_issues(code)
+                issues = entrypoint_issues(
+                    code, metric=getattr(self, "_metric", "") or None,
+                )
                 if issues:
                     rejected[name] = (
                         "entrypoint_contract: " + "; ".join(issues)
